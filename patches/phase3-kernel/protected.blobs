@@ -1,0 +1,6 @@
+558d09efab53801fa48d52d11e46df452c4ba0a8  drivers/thermal/msm-tsens.c
+cc2f00b2c3d068dd5aff6ca960e5c1cd419f2761  drivers/thermal/msm_thermal.c
+3c5de162620c11f66e9e4363ce24d5bbd12ff729  arch/arm/boot/dts/qcom/msm8998-gpu.dtsi
+abc0247b447518f1a42a6953110b9a21b67d4d7a  arch/arm/boot/dts/qcom/msm8998-v2.dtsi
+563157df40a81a4be737f5f07b06f34721797178  arch/arm/boot/dts/qcom/msm8998-v2.1.dtsi
+b9a38ddc5ba80275b06fc8842eb665ff72b5304e  arch/arm/boot/dts/qcom/msm8998.dtsi

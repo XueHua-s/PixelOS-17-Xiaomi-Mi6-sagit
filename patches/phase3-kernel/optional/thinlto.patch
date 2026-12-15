@@ -1,0 +1,58 @@
+diff --git a/net/ipv4/Makefile b/net/ipv4/Makefile
+index 9f18e0a77f4fd09fdb6cc7561a259bc6bb8d812d..88788643f446143c6c7f4b0ed2e6c5ed5272c09c 100644
+--- a/net/ipv4/Makefile
++++ b/net/ipv4/Makefile
+@@ -57,6 +57,53 @@
+ obj-$(CONFIG_TCP_CONG_SCALABLE) += tcp_scalable.o
+ obj-$(CONFIG_TCP_CONG_LP) += tcp_lp.o
+ obj-$(CONFIG_TCP_CONG_YEAH) += tcp_yeah.o
++
++# Optional sagit TCP ThinLTO group. Leave all exporting objects, assembly,
++# modules, generated constants and normal symbol versions on stock Kbuild.
++ifeq ($(CONFIG_MACH_SAGIT),y)
++ifneq ($(CONFIG_TCP_CONG_BBR),y)
++$(error The sagit TCP ThinLTO group requires built-in BBR)
++endif
++ifneq ($(strip $(CONFIG_FTRACE_MCOUNT_RECORD)$(CONFIG_TRIM_UNUSED_KSYMS)),)
++$(error The sagit TCP ThinLTO group does not support recordmcount or symbol trimming)
++endif
++ifeq ($(findstring clang,$(shell $(CC) --version)),)
++$(error The sagit TCP ThinLTO group requires Clang)
++endif
++ifeq ($(findstring LLD,$(shell $(LD) --version)),)
++$(error The sagit TCP ThinLTO group requires ld.lld)
++endif
++ifeq ($(findstring LLVM,$(shell $(NM) --version)),)
++$(error The sagit TCP ThinLTO group requires llvm-nm)
++endif
++sagit_lto := $(call cc-option,-flto=thin)
++ifeq ($(strip $(sagit_lto)),)
++$(error The compiler rejects -flto=thin. Revert the optional sagit ThinLTO patch)
++endif
++
++sagit-tcp-y := tcp_rate.o tcp_recovery.o tcp_bbr.o
++obj-y := $(filter-out $(sagit-tcp-y),$(obj-y)) sagit-tcp.o
++CFLAGS_tcp_rate.o += $(sagit_lto)
++CFLAGS_tcp_recovery.o += $(sagit_lto)
++CFLAGS_tcp_bbr.o += $(sagit_lto)
++
++# llvm-objdump -h cannot examine bitcode. These three files export nothing.
++# Fail closed before renaming a .tmp file if an export ever appears.
++ifeq ($(CONFIG_MODVERSIONS),y)
++$(addprefix $(obj)/,$(sagit-tcp-y)): cmd_modversions_c = \
++	symbols=$$($(NM) --defined-only $(@D)/.tmp_$(@F)) || exit 1; \
++	if printf '%s\n' "$$symbols" | grep -q __ksymtab; then \
++		echo 'Unsupported exported symbols in sagit TCP ThinLTO' >&2; exit 1; \
++	fi; \
++	mv $(@D)/.tmp_$(@F) $@;
++endif
++
++# CONFIG_THIN_ARCHIVES normally makes a composite .o another thin archive.
++# Force this one group through LLD so later stages still consume native ELF.
++$(obj)/sagit-tcp.o: quiet_cmd_link_multi-y = ThinLTO $@
++$(obj)/sagit-tcp.o: cmd_link_multi-y = $(LD) $(ld_flags) -r --lto-O2 \
++	--thinlto-jobs=1 -o $@ $(link_multi_deps) $(cmd_secanalysis)
++endif
+ obj-$(CONFIG_TCP_CONG_ILLINOIS) += tcp_illinois.o
+ obj-$(CONFIG_MEMCG_KMEM) += tcp_memcontrol.o
+ obj-$(CONFIG_NETLABEL) += cipso_ipv4.o

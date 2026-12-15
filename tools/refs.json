@@ -60,6 +60,18 @@
     ],
     "url": "https://github.com/PixelOS-AOSP/android_system_core.git"
   },
+  "android_system_logging": {
+    "sha": "e0f7d46a9dbe8525ef36e8428a9ead57e8722186",
+    "sparse": [
+      "/logd/LogListener.cpp",
+      "/logd/LogListener.h",
+      "/logd/Android.bp",
+      "/liblog/include/log/log_id.h",
+      "/liblog/include/android/log.h",
+      "/logd/README.property.md"
+    ],
+    "url": "https://github.com/PixelOS-AOSP/android_system_logging.git"
+  },
   "android_system_sepolicy": {
     "sha": "99c58a7cc9a44fe33c93808452d018e756d84753",
     "sparse": [

@@ -1,0 +1,53 @@
+revision	role	source_or_credit
+c55cc476a6f95c8cafc98533572b3919ba8d82e9	base	https://github.com/XueHua-s/android_kernel_xiaomi_msm8998/commit/c55cc476a6f95c8cafc98533572b3919ba8d82e9
+c55cc476a6f95c8cafc98533572b3919ba8d82e9	local changes	KGSL power levels, Adreno TZ idler, independent cpufreq ceiling, CPU input boost, default BFQ, schedutil and fq_codel configuration
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	source	https://github.com/YYQ97/kernel_for_sagit/commit/78746748c3112b72ac3bd4a60558a8c3a3a870ce
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	subject	[Squash] Net: tcp: Introduce bbr tcp algorithm
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	downloaded .patch SHA256	633d2b2a848bb7b81b3cbf3a157caafeb31e72bf0ffae0571622d7d377f76cd0
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	From	Divyanshu-Modi <divyan.m05@gmail.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	Yuchung Cheng <ycheng@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	Neal Cardwell <ncardwell@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	Eric Dumazet <ncardwell@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	David S. Miller <davem@davemloft.net>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	Oktapra Amtono <oktapra.amtono@gmail.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	Divyanshu-Modi <divyan.m05@gmail.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	Lawrence Brakmo <brakmo@fb.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Acked-by	Yuchung Cheng <ycheng@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	Eric Dumazet <edumazet@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	Tom Herbert <tom@herbertland.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Reported-by	Sara Dickinson <sara@sinodun.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	Martin KaFai Lau <kafai@fb.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Acked-by	Eric Dumazet <edumazet@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Reported-by	Arjun V <arjun@chelsio.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Tested-by	Arjun V <arjun@chelsio.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Acked-by	Neal Cardwell <ncardwell@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	Soheil Hassas Yeganeh <soheil@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Acked-by	Kenneth Klette Jonassen <kennetkl@ifi.uio.no>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	Van Jacobson <vanj@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	Nandita Dukkipati <nanditad@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	iamsaalim <saalimquadri1@gmail.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Acked-by	Stephen Hemminger <stephen@networkplumber.org>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Reported-by	Ilya Lesokhin <ilyal@mellanox.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	Francis Yan <francisyyan@gmail.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	Florian Westphal <fw@strlen.de>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Suggested-by	Eric Dumazet <edumazet@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Tested-by	Paolo Abeni <pabeni@redhat.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Acked-by	Soheil Hassas Yeganeh <soheil@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Suggested-by	Neal Cardwell <ncardwell@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	Cheng Cui <Cheng.Cui@netapp.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Reported-by	Eric Dumazet <edumazet@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Reviewed-by	Yuchung Cheng <ycheng@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Reported-by	Beyers Cronje <bcronje@gmail.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	Priyaranjan Jha <priyarjha@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	Yousuk Seung <ysseung@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Acked-by	Priyaranjan Jha <priyarjha@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Reviewed-by	Eric Dumazet <edumazet@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	Wen Yang <wenyang@linux.alibaba.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	Harsh Shandilya <harsh@prjkt.io>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	Signed-off-by	Adam W. Willis <return.of.octobot@gmail.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	BBR MODULE_AUTHOR	Van Jacobson <vanj@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	BBR MODULE_AUTHOR	Neal Cardwell <ncardwell@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	BBR MODULE_AUTHOR	Yuchung Cheng <ycheng@google.com>
+78746748c3112b72ac3bd4a60558a8c3a3a870ce	BBR MODULE_AUTHOR	Soheil Hassas Yeganeh <soheil@google.com>
+16da9ba083bf8e7fe5c22fd8bf67a839ec22386c	TCP_INFO and BBR UAPI comparison	https://github.com/PixelOS-AOSP/android_system_bpf/blob/16da9ba083bf8e7fe5c22fd8bf67a839ec22386c/include/vmlinux/5.10/arm64/vmlinux.h#L122235-L122292

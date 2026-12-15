@@ -7,11 +7,12 @@ import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 
+import check_perf
 import prepare_refs
 import check_common as base
 from check_common import ROOT, COMMON, SAGIT, KERNEL, REF, GMS, require, run
 
-CHECKPOINT = "checkpoint-phase2-power-mem"
+CHECKPOINT = "checkpoint-phase3-perf-thermal"
 FRAMEWORK = prepare_refs.source("android_frameworks_base")
 
 
@@ -86,6 +87,7 @@ def post_boot():
 
 
 def platform(tree):
+    check_perf.logging(tree)
     google = "common/proprietary/product/etc/sysconfig/google.xml"
     orig = ET.parse(REF / base.PROJECTS[GMS] / google).getroot()
     actual = ET.parse(tree / GMS / google).getroot()
@@ -171,11 +173,15 @@ def kernel_power():
 
 
 def main():
-    base.run_checks(CHECKPOINT, platform, "patches/phase2-kernel/check-kernel.sh")
+    base.run_checks(CHECKPOINT, platform, "patches/phase3-kernel/check-kernel.sh")
     power()
     post_boot()
     memory()
     kernel_power()
+    check_perf.hardware()
+    check_perf.device()
+    check_perf.init_commands()
+    check_perf.scheduling()
     print(f"Static gate passed for {CHECKPOINT}. WSL2 and device tests pending.")
 
 

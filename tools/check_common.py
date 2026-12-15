@@ -25,6 +25,7 @@ KERNEL = REPOS / "kernel/xiaomi/msm8998"
 GMS = "vendor/pixel/gms"
 PROJECTS = {
     "external/freetype": "android_external_freetype",
+    "system/logging": "android_system_logging",
     "system/vold": "android_system_vold",
     "vendor/lineage": "android_vendor_lineage",
     "system/bpf": "android_system_bpf",
@@ -160,11 +161,16 @@ def kernel():
         FS_ENCRYPTION CRYPTO_AES CRYPTO_XTS CRYPTO_CTS BPF BPF_SYSCALL BPF_JIT BPF_JIT_ALWAYS_ON BPF_UNPRIV_DEFAULT_OFF BPF_EVENTS ANDROID_BINDERFS
         NETFILTER_XT_MATCH_BPF NET_CLS_BPF NET_ACT_BPF SECURITY_SELINUX
         CGROUP_FREEZER SWAP ZRAM ZRAM_DEF_COMP_LZ4 CRYPTO_LZ4 CRYPTO_ZSTD ZSTD_COMPRESS
-        ZSTD_DECOMPRESS BOEFFLA_WL_BLOCKER VM_EVENT_COUNTERS"""
+        ZSTD_DECOMPRESS BOEFFLA_WL_BLOCKER VM_EVENT_COUNTERS
+        THERMAL_MONITOR THERMAL_TSENS8974 CPU_THERMAL QCOM_THERMAL_LIMITS_DCVS
+        CPU_FREQ_DEFAULT_GOV_SCHEDUTIL CPU_FREQ_GOV_SCHEDUTIL SCHED_TUNE CPU_BOOST
+        IOSCHED_BFQ DEFAULT_BFQ SCHED_HMP QCOM_KGSL SAGIT_THERMAL_VOTE ADRENO_IDLER TCP_CONG_CUBIC
+        TCP_CONG_BBR DEFAULT_BBR NET_SCH_FQ NET_SCH_FQ_CODEL NET_SCH_DEFAULT_FQ_CODEL"""
     expected.update({"CONFIG_" + option: "y" for option in required.split()})
     expected.update({"CONFIG_" + opt: "n" for opt in
-                     ("PSI_DEFAULT_DISABLED", "LTO_CLANG", "LTO", "CC_OPTIMIZE_FOR_PERFORMANCE_O3",
-                      "ANDROID_LOW_MEMORY_KILLER")})
+                     ("SCSI_MQ_DEFAULT", "PSI_DEFAULT_DISABLED", "LTO_CLANG", "LTO", "CC_OPTIMIZE_FOR_PERFORMANCE_O3",
+                      "SCHED_WALT", "ANDROID_LOW_MEMORY_KILLER")})
+    expected.update({"CONFIG_DEFAULT_IOSCHED": '"bfq"', "CONFIG_DEFAULT_TCP_CONG": '"bbr"'})
     mismatches = [f"{k} expected {v}, got {actual.get(k, 'n')}" for k, v in expected.items()
                   if actual.get(k, "n") != v]
     require(not mismatches, "\n".join(mismatches))

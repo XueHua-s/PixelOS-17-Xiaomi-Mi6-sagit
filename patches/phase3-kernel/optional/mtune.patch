@@ -1,0 +1,19 @@
+diff --git a/arch/arm64/Makefile b/arch/arm64/Makefile
+index dd275470c96b83d64ab7cb61852cd38ca8c1f753..d25de652efc4d1399904db677ffabf5e0ac127a5 100644
+--- a/arch/arm64/Makefile
++++ b/arch/arm64/Makefile
+@@ -89,6 +89,14 @@
+ endif
+ KBUILD_CFLAGS	+= $(lseinstr) $(vdso32)
+ KBUILD_CFLAGS	+= -fno-pic
++
++ifeq ($(CONFIG_MACH_SAGIT),y)
++sagit_tune := $(call cc-option,-mtune=cortex-a73.cortex-a53)
++ifeq ($(strip $(sagit_tune)),)
++$(error This compiler cannot tune for cortex-a73.cortex-a53. Revert the optional sagit mtune patch)
++endif
++KBUILD_CFLAGS += $(sagit_tune)
++endif
+ KBUILD_CFLAGS	+= $(call cc-option, -mpc-relative-literal-loads)
+ KBUILD_CFLAGS	+= -fno-asynchronous-unwind-tables
+ KBUILD_AFLAGS	+= $(lseinstr) $(vdso32)
