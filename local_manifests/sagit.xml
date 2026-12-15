@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <!-- Inherit github, lineageos and gitlab from PixelOS-AOSP/android_manifest. -->
+  <project path="device/xiaomi/sagit" name="XueHua-s/android_device_xiaomi_sagit"
+           remote="github" revision="refs/tags/checkpoint-phase1-bringup" />
+  <project path="device/xiaomi/msm8998-common" name="XueHua-s/android_device_xiaomi_msm8998-common"
+           remote="github" revision="refs/tags/checkpoint-phase1-bringup" />
+  <project path="kernel/xiaomi/msm8998" name="XueHua-s/android_kernel_xiaomi_msm8998"
+           remote="github" revision="refs/tags/checkpoint-phase1-bringup" clone-depth="1" />
+
+  <project path="vendor/xiaomi/sagit" name="TheMuppets/proprietary_vendor_xiaomi_sagit"
+           remote="github" revision="lineage-22.2" clone-depth="1" />
+  <project path="vendor/xiaomi/msm8998-common" name="TheMuppets/proprietary_vendor_xiaomi_msm8998-common"
+           remote="github" revision="lineage-22.2" clone-depth="1" />
+  <project path="hardware/xiaomi" name="LineageOS/android_hardware_xiaomi"
+           remote="lineageos" revision="lineage-24.0" />
+  <!-- The existing HIDL interface generates com.dsi.ant-V1.0-java. -->
+  <project path="external/ant-wireless/ant_client" name="LineageOS/android_external_ant-wireless_ant_client"
+           remote="lineageos" revision="lineage-22.2" groups="qcom" />
+
+  <!-- BoardConfigQcom.mk still selects msm8998 for this 4.4 target. The 24.0
+       manifest no longer includes its non-QSSI namespace or the three HALs. -->
+  <extend-project path="hardware/qcom-caf/common" name="LineageOS/android_hardware_qcom-caf_common">
+    <linkfile src="os_pickup.bp" dest="hardware/qcom-caf/msm8998/Android.bp" />
+  </extend-project>
+  <project path="hardware/qcom-caf/msm8998/audio" name="LineageOS/android_hardware_qcom_audio"
+           remote="lineageos" revision="lineage-23.2-caf-msm8998" groups="qcom,legacy-qcom" />
+  <project path="hardware/qcom-caf/msm8998/display" name="LineageOS/android_hardware_qcom_display"
+           remote="lineageos" revision="lineage-23.2-caf-msm8998" groups="qcom,legacy-qcom" />
+  <project path="hardware/qcom-caf/msm8998/media" name="LineageOS/android_hardware_qcom_media"
+           remote="lineageos" revision="lineage-23.2-caf-msm8998" groups="qcom,legacy-qcom" />
+
+  <!-- Exact platform inputs for scripts/apply_patches.sh. -->
+  <extend-project path="external/freetype" name="PixelOS-AOSP/android_external_freetype"
+                  revision="07e81e3e06eb63858e96a8393c7f615e3d744056" upstream="refs/heads/seventeen" />
+  <extend-project path="system/bpf" name="PixelOS-AOSP/android_system_bpf"
+                  revision="16da9ba083bf8e7fe5c22fd8bf67a839ec22386c" upstream="refs/heads/seventeen" />
+  <extend-project path="packages/modules/Connectivity" name="PixelOS-AOSP/android_packages_modules_Connectivity"
+                  revision="12221cef10c09c64c8af109a5361e65b13c4c794" upstream="refs/heads/seventeen" />
+  <extend-project path="system/core" name="PixelOS-AOSP/android_system_core"
+                  revision="a2eb9b585295d0186a1df81f83feed6ab4b43b67" upstream="refs/heads/seventeen" />
+  <extend-project path="system/vold" name="PixelOS-AOSP/android_system_vold"
+                  revision="11d8982f824d52e8122c7aa732207ba66b8f23c8" upstream="refs/heads/seventeen" />
+  <extend-project path="vendor/custom" name="PixelOS-AOSP/android_vendor_custom"
+                  revision="b33a986edb013073b58e7612bf82f21a9f164fdf" upstream="refs/heads/seventeen" />
+  <extend-project path="vendor/lineage" name="PixelOS-AOSP/android_vendor_lineage"
+                  revision="3f73ef0b60af04cfd20cef3b2ab6c134d16df568" upstream="refs/heads/seventeen" />
+  <extend-project path="vendor/pixel/gms" name="PixelOS-AOSP/proprietary_vendor_pixel_gms-17"
+                  revision="7feb3322ac4a0849f32d8b95e565e73cf6774a20" upstream="refs/heads/seventeen" />
+  <extend-project path="vendor/qcom/opensource/power" name="LineageOS/android_vendor_qcom_opensource_power"
+                  revision="a6984e1ec7774cbd1956346b1f74d8b578138729" upstream="refs/heads/lineage-24.0" />
+</manifest>

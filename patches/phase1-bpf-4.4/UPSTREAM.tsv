@@ -1,0 +1,267 @@
+commit	author	mail	subject
+13109ec4589d49f7d57e2d02e748ba9a6b6bf360	Nanhumly	nanhumly@lineageos.org	Revert "treewide: Squashed revert of psi backports"
+cd2a4d0bfc0697037d1b0f78cc612f062d7d1e7d	Peter Zijlstra	peterz@infradead.org	refcount_t: Introduce a special purpose refcount type
+b5e70df1aeb56e3a9eabfe02d78187b62d719509	Kazuki Hashimoto	kaz205@tuta.io	binder: Import from android11-5.4-lts branch at 5fbf84689f11
+fac80acd0da278b137aab949ea08023c0a00c330	Kazuki Hashimoto	kaz205@tuta.io	binder: Fix 5.4 binder compilation on 4.4
+b2ba17817862141a6ee9c25cfdde54ca6d9a7c76	Divyanshu-Modi	divyan.m05@gmail.com	binder: Remove leftout debug
+b0b1365f1ba1cafd579f78cc0c0d7e02eee61395	Todd Kjos	tkjos@google.com	binder: make sure fd closes complete
+4e8aaac09eee80c43c5698ecfbde1827ff4b241a	Anurag Chouhan	achouhan@codeaurora.org	binder: binder: fix possible UAF when freeing buffer
+1a8e50a38988590964ea22f902d671316216fd83	Marco Ballesio	balejs@google.com	binder: use EINTR for interrupted wait for work
+4591b1149c3390c5fd7c0c675a3c2468203546ee	Zhang Qilong	zhangqilong3@huawei.com	binder: change error code from postive to negative in binder_transaction
+7bbeb0f664431a73a1dc677ca61dd52e97ee2f57	Marco Ballesio	balejs@google.com	binder: BINDER_FREEZE ioctl
+efd72d6da7106f44bf3735b03cfe92fb16af290a	Marco Ballesio	balejs@google.com	binder: BINDER_GET_FROZEN_INFO ioctl
+ec489fc46346ca8348e3aecc4697b0119ea23391	Hang Lu	hangl@codeaurora.org	binder: fix the missing BR_FROZEN_REPLY in binder_return_strings
+ceba17e64c68c153ddd684c1478c0c444be34731	Hang Lu	hangl@codeaurora.org	binder: tell userspace to dump current backtrace when detected oneway spamming
+fba70fd36f48c901461f3b254e6de5aa9f3f9c43	Luca Stefani	luca.stefani.ge1@gmail.com	binder: Return EFAULT if we fail BINDER_ENABLE_ONEWAY_SPAM_DETECTION
+4167fcb0d4e63ae41d890f193835bf3359e5ea2c	Ramji Jiyani	ramjiyani@google.com	binder: Add invalid handle info in user error log
+f8a3ef33dc41afb983ec608b4bd54e9fbb385f42	Panchajanya1999	panchajanya@azure-dev.live	binder: use atomic_inc for atomic variable incrementation
+db853a3e2ff05e54a5210711ca2e2c73573b1582	Li Li	dualli@google.com	binder: fix freeze race
+9484cb613432dae1b9c42543d0e767ba3a426714	Jeferson	jroliveira.oliveira301@gmail.com	binder: Fix incompatible pointer types
+b282e3f463391095769fd5298876d00d8a8efe57	Greg Kroah-Hartman	gregkh@linuxfoundation.org	refcount: change EXPORT_SYMBOL markings
+0c3ffe75f9cc78e055d4f92bc60cb488ccc3730e	Deepa Dinamani	deepa.kernel@gmail.com	vfs: Add current_time() api
+f19093260bdeb13a8d4b68319850cb6167b2c10a	Huexxx	huexxx@gmail.com	f2fs: Remove static current_time() declaration
+29748919ffd8e5569301945a2f08cadbf9384af4	Nguyễn Long	hoanglong.lumi404@gmail.com	Revert "bpf: avoid false sharing of map refcount with max_entries"
+7b4c9e4821c02ba8782f5952060e7a25f2ada8f4	Nguyễn Long	hoanglong.lumi404@gmail.com	Revert "ANDROID: Fix missing uapi headers"
+266c470d577063b546fb0f477814f70bf48bce33	Daniel Borkmann	daniel@iogearbox.net	bpf: add helper for retrieving current numa node id
+7a5fe3347143de82dfa999392ee9f8883e883705	Thomas Graf	tgraf@suug.ch	bpf: Print function name in addition to function id
+92b7c71a73574593cb6e108f0295f3818ceb8213	David Ahern	dsa@cumulusnetworks.com	bpf: Refactor cgroups code in prep for new type
+706ee2e2fb0b484f052b9b455e1a6271575ad880	Robert Shearman	rshearma@brocade.com	lwtunnel: autoload of lwt modules
+cfa765844407d16c4c36da56fdda52474981b2b9	Robert Shearman	rshearma@brocade.com	mpls: autoload lwt module
+1415ab31d33ae6d482aa980e1da295363fdbe01b	Thomas Graf	tgraf@suug.ch	bpf: BPF for lightweight tunnel infrastructure
+b089a17af417a8ecc9aed726da1a5f219266ea53	Daniel Borkmann	daniel@iogearbox.net	bpf: add __must_check attributes to refcount manipulating helpers
+b165fbbe3a1dad794871a25eda47622dd2bd73e2	Daniel Borkmann	daniel@iogearbox.net	bpf: add owner_prog_type and accounted mem to array map's fdinfo
+e051c432ab27e7f5dc2b9cbcb037b6bab3ee655f	Huexxx	huexxx@gmail.com	fixup! BACKPORT: bpf: multi program support for cgroup+bpf
+aacd2df8dadfcf96619ba5f7188a8a6d5f5eb568	Gianluca Borello	g.borello@gmail.com	bpf: Preserve const register type on const OR alu ops
+4079cdfb0b9c7f8af9d6c2786b116ee72a86de35	David Ahern	dsa@cumulusnetworks.com	bpf: Add support for reading socket family, type, protocol
+316be33f43afb5fd5d3d29702941aa19715b0833	Daniel Borkmann	daniel@iogearbox.net	bpf: fix loading of BPF_MAXINSNS sized programs
+9b54d62f454b870566f4499c1dffd9429e2456fa	Martin KaFai Lau	kafai@fb.com	bpf: xdp: Allow head adjustment in XDP prog
+32188242817696e4a16272494ffb26972dcb46fe	Huexxx	huexxx@gmail.com	Revert "BACKPORT: Add support for BPF_FUNC_probe_read_str"
+54dd6440a0748235b647719b09c11bd96f069804	Gianluca Borello	g.borello@gmail.com	bpf: add bpf_probe_read_str helper
+36bb8905ab5123e6eb65507d860afce70431e684	Huexxx	huexxx@gmail.com	Revert "BACKPORT: bpf: Add file mode configuration into bpf maps"
+8109499eb220ca1ee548a7436cec887cb7e863bc	Martin KaFai Lau	kafai@fb.com	bpf: LRU List
+0776188a1831a7fd6afcc6e7203e6f3e6685c0f9	Martin KaFai Lau	kafai@fb.com	bpf: Add percpu LRU list
+42daf4f4a94c2870276e706a79b47c0b9fe48896	Martin KaFai Lau	kafai@fb.com	bpf: Refactor codes handling percpu map
+60dbd22e2892e540be46d9a070dc6adf69a83d26	Martin KaFai Lau	kafai@fb.com	bpf: Add BPF_MAP_TYPE_LRU_HASH
+bf100631071435c0b3e1da98bf518e74a1c5c9e1	Martin KaFai Lau	kafai@fb.com	bpf: Add BPF_MAP_TYPE_LRU_PERCPU_HASH
+6e8d75f4860d64ecc9ef22636f334e515ce86fcb	Daniel Borkmann	daniel@iogearbox.net	bpf: drop useless bpf_fd member from cls/act
+e3fc406ee4749027893d33570cac432bfeb6dc33	Daniel Borkmann	daniel@iogearbox.net	bpf: add prog_digest and expose it via fdinfo/netlink
+d67faa2ad52b05811076bb6ce6521f89776ce135	Mickaël Salaün	mic@digikod.net	bpf: Use u64_to_user_ptr()
+d333d9c53c6364d0135999b087991fb393b29b50	Daniel Borkmann	daniel@iogearbox.net	bpf: dynamically allocate digest scratch buffer
+42a0501cd0dc104036f8f66c426560f591d0a6e6	Daniel Borkmann	daniel@iogearbox.net	bpf: rework prog_digest into prog_tag
+39f7c39dd630176520663cb660e662c205182dcc	Daniel Mack	daniel@zonque.org	bpf: add a longest prefix match trie map implementation
+7e84066e32abfa30789539e2f8768313b3604010	Daniel Borkmann	daniel@iogearbox.net	bpf, lpm: fix kfree of im_node in trie_update_elem
+02007b58dd7d338e94ec720f8b60632c742e5a1e	Daniel Borkmann	daniel@iogearbox.net	bpf, lpm: fix overflows in trie_alloc checks
+c08849fd36dd651130c467634b0c5da5d1edfd27	Alexei Starovoitov	ast@fb.com	bpf: add get_next_key callback to LPM map
+1b53e82a9c88e1fff13d2225e64278daeebcd099	Daniel Borkmann	daniel@iogearbox.net	bpf: fix wrong exposure of map_flags into fdinfo for lpm
+153601e914efc07290ae058dbbdafec64042ec6d	Martin KaFai Lau	kafai@fb.com	bpf: Fix compilation warning in __bpf_lru_list_rotate_inactive
+f356ed098a7f621eab655672b5615ecaf0411080	Tobias Klauser	tklauser@distanz.ch	bpf: Remove unused but set variable in __bpf_lru_list_shrink_inactive()
+27be66ec5e0d4a179df16d6e6dd1e42a9dfc0e51	Tobias Klauser	tklauser@distanz.ch	bpf: Make unnecessarily global functions static
+c3e2255c1766a1b12e944ad1ffdd533347b706e5	Martin KaFai Lau	kafai@fb.com	bpf: lru: Lower the PERCPU_NR_SCANS from 16 to 4
+2cfbd6369c338a51b4dcf07dad7e0d3f33860c98	Marco Elver	elver@google.com	bpf_lru_list: Read double-checked variable once without lock
+408cea6a2e4d6e672bcff1120f662edcf5912a4c	Martin KaFai Lau	kafai@fb.com	bpf: Add array of maps support
+30ba3dd482835c7d9b415c16106c68fd110fa2b9	Martin KaFai Lau	kafai@fb.com	bpf: Add hash of maps support
+af2bfea8969e28f9c9254626b5dd103603812071	Daniel Borkmann	daniel@iogearbox.net	bpf, verifier: fix rejection of unaligned access checks for map_value_adj
+9835530df544dca0b6051a2ecf63033e53ed1946	Daniel Borkmann	daniel@iogearbox.net	bpf: pass original insn directly to convert_ctx_access
+e5f7169a49ee38a9b365ced80cb4433e00c2aa70	Daniel Borkmann	daniel@iogearbox.net	bpf: allow b/h/w/dw access for bpf's cb in ctx
+035310c44547680ad1d0f0c3502745fee41c3d85	Daniel Borkmann	daniel@iogearbox.net	bpf: enable load bytes helper for filter/reuseport progs
+8934b4848755241f2cb52fea05d76dca2e2d272d	Daniel Borkmann	daniel@iogearbox.net	bpf: mark all registered map/prog types as __ro_after_init
+7be68bc6a2dda943e95f7b17762c63f77075cde8	Johannes Berg	johannes.berg@intel.com	bpf: remove struct bpf_prog_type_list
+14c9cc301e47d9e62e1679fd3c50026249f45b02	Johannes Berg	johannes.berg@intel.com	bpf: remove struct bpf_map_type_list
+b358f098b65663f7589953004bd798bc96960eb5	John Fastabend	john.fastabend@gmail.com	bpf: add devmap, a map for storing net device references
+fe5b0aa8de8f414c8fb11a5db07819a3bd9af7d3	Alexei Starovoitov	ast@fb.com	bpf: inline htab_map_lookup_elem()
+2571adf67310d3bb323c57e7409874c8f14bcfa7	Alexei Starovoitov	ast@fb.com	bpf: fix hashmap extra_elems logic
+12388556bc2f97e6ef88af308360a1c30255d145	Martin KaFai Lau	kafai@fb.com	bpf: Allow selecting numa node during map creation
+169deb52fea3efa96a3ef2b5be0eac6874276a32	David S. Miller	davem@davemloft.net	bpf: linux/bpf.h needs linux/numa.h
+da7affb0e30d80a6759389fae4fceb9c533bd85e	Al Viro	viro@zeniv.linux.org.uk	bpf: don't open-code memdup_user()
+6720996d6d5f847853d6fb97beb1ce6c7d3270a4	Lawrence Brakmo	brakmo@fb.com	bpf: BPF support for sock_ops
+c2e6cab68552eed9c81ef57e72d6e75b5155fd18	Nguyễn Long	hoanglong.lumi404@gmail.com	fixup: bpf: convert htab map to hlist_nulls
+1568877d2c4268da66d43b9b9bbf930fb7b22a53	Daniel Borkmann	daniel@iogearbox.net	bpf: add initial bpf tracepoints
+a79c9469af6fb6a7a619489993897bcd86889a33	Daniel Borkmann	daniel@iogearbox.net	bpf: make jited programs visible in traces
+23f8f9383a83e58dbc321c6de1a71177558cc992	Alexei Starovoitov	ast@fb.com	bpf: add helper inlining infra and optimize map_array lookup
+af804f0e4277b9563cb66ad5a79dc3345c308f70	Yonghong Song	yhs@fb.com	bpf: permits narrower load from bpf program context fields
+733067f1fee41d561d4977b51f72ec0531ba8597	Yonghong Song	yhs@fb.com	bpf: possibly avoid extra masking for narrower load in verifier
+617d4cb4d55e38323826766410e9f00a11cbeef6	Lorenzo Colitti	lorenzo@google.com	ANDROID: net: bpf: Allow TC programs to call BPF_FUNC_skb_change_head
+84f460591ae06eadb160d06cc7403e136cb72f2d	Martin KaFai Lau	kafai@fb.com	bpf: Introduce bpf_prog ID
+43f445fc54b61944447bc04448bbb8c08f86f565	Martin KaFai Lau	kafai@fb.com	bpf: Introduce bpf_map ID
+77a50d7b497a96222ebab98e94b6b14ad54ee254	David S. Miller	davem@davemloft.net	bpf: Do per-instruction state dumping in verifier when log_level > 1.
+72f8ed0a191ba94c697783ca0722ffeee24e9e28	Daniel Borkmann	daniel@iogearbox.net	bpf: add bpf_set_hash helper for tc progs
+84943235fe73b0f9951b87c6d2169ab76b8b1823	Lawrence Brakmo	brakmo@fb.com	bpf: Add setsockopt helper function to bpf
+fbd742c899d4e387c091f576749fe28b28c15e1b	Daniel Borkmann	daniel@iogearbox.net	bpf, net: add skb_mac_header_len helper
+f7569655a9e7b0dcfaab0eb05733c55e35757a5d	Daniel Borkmann	daniel@iogearbox.net	bpf: add bpf_skb_adjust_room helper
+26804513a82952699057e53f164c009d37705d0e	John Fastabend	john.fastabend@gmail.com	xdp: add bpf_redirect helper function
+345f6a0b5dd5b38888c5ce5ea126690b176844a0	John Fastabend	john.fastabend@gmail.com	xdp: add trace event for xdp redirect
+c225cdb31002b794d3fcde2c2cd99dac65997fb9	John Fastabend	john.fastabend@gmail.com	bpf: add bpf_redirect_map helper routine
+ff9e52f7d3535f485a8907fad013e3f29ff62111	John Fastabend	john.fastabend@gmail.com	xdp: Add batching support to redirect map
+2be8d745584fbc0dfbbd3477171d0f82e83b34b9	Tobias Klauser	tklauser@distanz.ch	bpf: Remove unused but set variables
+6ebb2ca49b88bf2eb8205122cf1a2f640ec0da97	David S. Miller	davem@davemloft.net	bpf: Track alignment of register values in the verifier.
+02901e57f59f313875b036b6d365a3728a078e8e	David S. Miller	davem@davemloft.net	bpf: Add strict alignment flag for BPF_PROG_LOAD.
+dd66e400edd941c9d658ba1180497095a2228a38	Gianluca Borello	g.borello@gmail.com	bpf: allow adjusted map element values to spill
+b56fa513e8225eac939e264bae8c6500b1cf8ba1	Gianluca Borello	g.borello@gmail.com	bpf: allow helpers access to map element values
+02927c51a9dd78b8129ec45b44f4249c2aa809c6	Gianluca Borello	g.borello@gmail.com	bpf: allow helpers access to variable memory
+5bb8625ea0aec4493190b205daeec40cd38b0ef0	Alexei Starovoitov	ast@fb.com	bpf: rename ARG_PTR_TO_STACK
+fd004b5c804f686bbcda7117f7778a350d4ba7cf	Hannes Frederic Sowa	hannes@stressinduktion.org	bpf: bpf_lock on kallsysms doesn't need to be irqsave
+97b218e4b5f7d808cf166a45e3a411ee4d9e3337	Gianluca Borello	g.borello@gmail.com	bpf: split check_mem_access logic for map values
+3be19f3c289c8fece36d945643bb25d3c4229d32	John Fastabend	john.fastabend@gmail.com	bpf: introduce new program type for skbs on sockets
+62fa51b7928f9cbf8cbab091e157115dc9a7fbe3	John Fastabend	john.fastabend@gmail.com	net: fix build error in devmap helper calls
+61ff8d52f8af6c331c21615c49533c1f452d286e	Martin KaFai Lau	kafai@fb.com	bpf: Add jited_len to struct bpf_prog
+46d9eb7f856ea5a088b0f3f4119c61dbd98ac876	Alexei Starovoitov	ast@fb.com	bpf: introduce BPF_PROG_TEST_RUN command
+cc37bd2f45d3a9ff5acdcee0753d78576f370000	Martin KaFai Lau	kafai@fb.com	bpf: Add BPF_(PROG|MAP)_GET_NEXT_ID command
+1ac5df5b27065641d2fafd516ce769ad0b0db8a2	Martin KaFai Lau	kafai@fb.com	bpf: Add BPF_PROG_GET_FD_BY_ID
+213867195e2ede0629b5789b4546eda7089beef3	Martin KaFai Lau	kafai@fb.com	bpf: Add BPF_MAP_GET_FD_BY_ID
+9e4ab3c91dbffed0322a341d496ff9b6a392b3ce	Martin KaFai Lau	kafai@fb.com	bpf: Add BPF_OBJ_GET_INFO_BY_FD
+497972197e293c78c7d6f3ec4ef313a0f37fac65	Nguyễn Long	hoanglong.lumi404@gmail.com	net: Define MIN_NAPI_ID
+aa056a6e4bdb7e542c8e48cc6a14537d244c4e99	Daniel Borkmann	daniel@iogearbox.net	bpf: simplify __is_valid_access test on cb
+bbabfbb1cd21e7f0e48c93e161fcaa4f7e1519c9	Daniel Borkmann	daniel@iogearbox.net	bpf: add napi_id read access to __sk_buff
+a040116a678d20d0e1f9133cb33936295958e81f	Daniel Borkmann	daniel@iogearbox.net	bpf: simplify narrower ctx access
+51626167038716fd0e7439cea29db65fcfcac94c	Daniel Borkmann	daniel@iogearbox.net	bpf: reset id on spilled regs in clear_all_pkt_pointers
+99223fca8de744119169bcc797b95e9e4d0d1498	John Fastabend	john.fastabend@gmail.com	bpf: export bpf_prog_inc_not_zero
+2f248e1d364554205a460c78a419d1fa0526c8e5	Tom Herbert	tom@quantonium.net	skbuff: Function to send an skbuf on a socket
+40faf5a01cf6a677874a51d2d5adfba945de0592	Tom Herbert	tom@quantonium.net	proto_ops: Add locked held versions of sendmsg and sendpage
+08960839dedf58e5c84ec8ac7c1a3ca0e7d340d0	John Fastabend	john.fastabend@gmail.com	bpf: sockmap with sk redirect support
+04316f4580269c36db4675bd08f0824d0ff77c80	Nguyễn Long	hoanglong.lumi404@gmail.com	fixup: bpf: Allow selecting numa node during map creation
+8edb7e34ecc069bb9f9e1e0dd5e00f1c34696200	John Fastabend	john.fastabend@gmail.com	bpf: sockmap, remove STRPARSER map_flags and add multi-map support
+fa9bcbed63bbabff1c0ece2adead962cd3a1753e	John Fastabend	john.fastabend@gmail.com	bpf: sockmap state change warning fix
+6a9650019390099dc459b906a12f8bd0b2c6078b	Daniel Borkmann	daniel@iogearbox.net	bpf: don't enable preemption twice in smap_do_verdict
+9f731f7d32fea9288d9a0a1f3a37fd810460bc42	Jussi Maki	joamaki@gmail.com	bpf: Set mac_len in bpf_skb_change_head
+ba97f411ea1b0356368da4d49843af2ccd020adc	John Fastabend	john.fastabend@gmail.com	net: add notifier hooks for devmap bpf map
+cf103b1a0f551d00deb3dd87693c64e0b39c8807	Dan Carpenter	dan.carpenter@oracle.com	bpf: dev_map_alloc() shouldn't return NULL
+33bbf010dc0909af61a3174d30d0ec75438e18b0	John Fastabend	john.fastabend@gmail.com	bpf: devmap fix mutex in rcu critical section
+45e13aba32043563c12982e7dc5d20217ffed829	John Fastabend	john.fastabend@gmail.com	bpf: devmap: remove unnecessary value size check
+fd8eb5c23b4866b46c58d351a02a73547a85454f	Daniel Borkmann	daniel@iogearbox.net	bpf: fix double free from dev_map_notification()
+b03137a56a8a35c13dbc393f0e81827686951464	Daniel Borkmann	daniel@iogearbox.net	bpf: minor cleanups for dev_map
+3238cf92390db79c72a6e5ac824e033fae6fb35e	Daniel Borkmann	daniel@iogearbox.net	bpf: netdev is never null in __dev_map_flush
+131442e49a3369b6429f3714d7a65b9fba6f00b7	John Fastabend	john.fastabend@gmail.com	bpf: devmap, use cond_resched instead of cpu_relax
+9380d18b21145b731f9dc83f97894a712ccbcd65	Tobias Klauser	tklauser@distanz.ch	bpf: devmap: pass on return value of bpf_map_precharge_memlock
+718fd16fe44e323d34560b28062750097ee822bc	Daniel Borkmann	daniel@iogearbox.net	bpf: fix splat for illegal devmap percpu allocation
+68b16a9383ba4bd13d1c35652fca9c5cf5c1b157	John Fastabend	john.fastabend@gmail.com	bpf: require CAP_NET_ADMIN when using devmap
+45cbee8f4206e96b78c238de4aca97ba2efe6b81	John Fastabend	john.r.fastabend@gmail.com	bpf: devmap fix arithmetic overflow in bitmap_size calculation
+a9dc0a3fb27dd4853f82251b14df1513dff636ca	Daniel Borkmann	daniel@iogearbox.net	bpf: properly reset caller saved regs after helper call and ld_abs/ind
+4891ef0f1d5d2683d176fa36714fdaf329446fc1	Chenbo Feng	fengc@google.com	BACKPORT: bpf: Add file mode configuration into bpf maps
+9385980b22bca4d2cd68e88b76cbedb4a0017cfc	Jakub Kicinski	jakub.kicinski@netronome.com	BACKPORT: bpf: encapsulate verifier log state into a structure
+e4bd5d1913ee3a9cc0e650137ff39bf54549f195	Martin KaFai Lau	kafai@fb.com	BACKPORT: bpf: Rename bpf_verifer_log
+fc833166ba265fbeb3e648c3da92ae7489ad5f09	Martin KaFai Lau	kafai@fb.com	BACKPORT: bpf: btf: Introduce BPF Type Format (BTF)
+aefe5b9357a5176265834360868842ffc836da11	Tim Zimmermann	tim@linux4.de	bpf: Update logging functions to work with BTF
+4b9d3adff97af626fddc39bafedbea06c3fb0f9d	Martin KaFai Lau	kafai@fb.com	bpf: btf: Validate type reference
+041a43f7804f6cb8ef4dc34c05929b7e9fd24db2	Martin KaFai Lau	kafai@fb.com	bpf: btf: Check members of struct/union
+4fc356df30d88edd68beb70828d4df1fb6ef9daa	Martin KaFai Lau	kafai@fb.com	bpf: btf: Add pretty print capability for data with BTF type info
+f2d3e25b0b11701885ab2fabfb46879613e83c1b	Martin KaFai Lau	kafai@fb.com	BACKPORT: bpf: btf: Add BPF_BTF_LOAD command
+4b41aecdb610c6be3284820907bf634080616966	Martin KaFai Lau	kafai@fb.com	bpf: btf: Add BPF_OBJ_GET_INFO_BY_FD support to BTF fd
+2334420ffdbe115a33319539cce973980a25856d	Martin KaFai Lau	kafai@fb.com	BACKPORT: bpf: btf: Clean up btf.h in uapi
+742426026ce9c0a8c8b680749e707122a65713bd	Martin KaFai Lau	kafai@fb.com	bpf: btf: Avoid WARN_ON when CONFIG_REFCOUNT_FULL=y
+d7298fe6261dc6917dcd25a6fbbb39ebd0107f93	Nguyễn Long	dmgogle123@gmail.com	bpf: btf: Add missing refcount include
+15ae4a57f052136eb40fa140c0be16995491a3f7	Martin KaFai Lau	kafai@fb.com	BACKPORT: bpf: Add name, load_time, uid and map_ids to bpf_prog_info
+aac214cba36e2cf2d8320a28b7ed73a618be2944	Martin KaFai Lau	kafai@fb.com	BACKPORT: bpf: Add map_name to bpf_map_info
+a645e5b78bb00dc09c262a3fbfd6f0944f0ca5c3	Martin KaFai Lau	kafai@fb.com	bpf: Change bpf_obj_name_cpy() to better ensure map's name is init by 0
+ae5c5d9a489d341fd2b504ccd98a8b0ce3ec832b	Martin KaFai Lau	kafai@fb.com	bpf: Fix compiler warning on info.map_ids for 32bit platform
+705f570fd90b6e10b536eee6434bd701ff98fa78	Martin KaFai Lau	kafai@fb.com	bpf: btf: Change how section is supported in btf_header
+117e077a22ba9910b7c308068afb088690555b73	Martin KaFai Lau	kafai@fb.com	bpf: btf: Check array->index_type
+9d2a9ca45f74b8e4932bc6d127b6a82c93878bc8	Martin KaFai Lau	kafai@fb.com	bpf: btf: Remove unused bits from uapi/linux/btf.h
+4c030ddb764819c51e1425292f21db15d34d22e5	Martin KaFai Lau	kafai@fb.com	bpf: btf: Avoid variable length array
+186a6038a1bb4c4f77a058f425c8288fc4f60b86	Arnd Bergmann	arnd@arndb.de	bpf: btf: avoid -Wreturn-type warning
+2f6fda863e4e09e7fc1d5e1d56e7da7a5a65da78	Martin KaFai Lau	kafai@fb.com	bpf: btf: Check array t->size
+1d571f22a2626232293dcbf2096c1e5057f70836	Martin KaFai Lau	kafai@fb.com	bpf: btf: Ensure t->type == 0 for BTF_KIND_FWD
+7127c21a9b38d74bbd6b0b2a628d55ecba0bd7bd	Okash Khawaja	osk@fb.com	bpf: btf: Fix bitfield extraction for big endian
+c46ea0ab903bc219e7ff59bab8fcd214effed56c	Martin KaFai Lau	kafai@fb.com	bpf: btf: Clean up BTF_INT_BITS() in uapi btf.h
+68d427b61d66f08d133a86b8309926eee11e34d4	Martin KaFai Lau	kafai@fb.com	bpf: btf: Ensure the member->offset is in the right order
+f175518bdc4d421f7b0252adb93f7afb2e1e651e	Martin KaFai Lau	kafai@fb.com	bpf: btf: Fix end boundary calculation for type section
+01a9c2392c7d2172e05a64dcd5eeb2252ffba565	Wenwen Wang	wang6495@umn.edu	bpf: btf: Fix a missing check bug
+af3aa98a1baeb0af26a40dbfd4f79919cb1b9651	Martin Lau	kafai@fb.com	bpf, btf: fix a missing check bug in btf_parse
+eed12fdd074db985cea58877d5c38dd3623ad6bb	Yoshiki Komachi	komachi.yoshiki@gmail.com	bpf/btf: Fix BTF verification of enum members in struct/union
+f37debd49089a0f11d61d70bd9904edac536fc50	Lorenz Bauer	oss@lmb.io	bpf: btf: fix truncated last_member_type_id in btf_struct_resolve
+f8d47660b5f1cf94729b9f916301944f83badfa4	Daniel Borkmann	daniel@iogearbox.net	bpf: Fix 32 bit src register truncation on div/mod
+ee27d7b72f3cce6f5c90b95b2c9a23d1affe0543	Daniel Borkmann	daniel@iogearbox.net	bpf: Fix truncation handling for mod32 dst reg wrt zero
+b50274dcd2beb04619947f45bd7ce22ec746a282	Martin KaFai Lau	kafai@fb.com	BACKPORT: bpf: Use char in prog and map name
+0da866386830af00f9c9ca624eef4c5b75dc0c22	Maciej Żenczykowski	maze@google.com	UPSTREAM: net: bpf: Make bpf_ktime_get_ns() available to non GPL programs
+901e81725052dc5dd444b200e7c265f124381445	Maciej Żenczykowski	maze@google.com	BACKPORT: bpf: add bpf_ktime_get_boot_ns()
+f8eca713a52a3a81ce83df9e7c5d072d0c524568	Nguyễn Long	hoanglong.lumi404@gmail.com	net: Allow sk_filter to access get_socket*
+93b6aa01c431f3c6c2b3e3d5b08cb1c643cae593	Chenbo Feng	fengc@google.com	Add uid and cookie bpf helper to cg_skb_func_proto
+34184cc4d16d516a8e6129a728e4544fa0f747e8	Daniel Borkmann	daniel@iogearbox.net	bpf: remove cg_skb_func_proto and use sk_filter_func_proto directly
+88cd983fa003f07e5d5e6dee334defe2c267b6b0	Daniel Borkmann	daniel@iogearbox.net	bpf: drop unnecessary context cast from BPF_PROG_RUN
+5c6ce86ca6265cbfa36a5ea1127baeadadcd2d40	Paolo Abeni	pabeni@redhat.com	ipv6: move stub initialization after ipv6 setup completion
+cc649d400e7475e7d894217d04ddb9bd2923c3d2	David Ahern	dsahern@gmail.com	bpf: Add mark and priority to sock options that can be set
+721e0fc02c7c7c2db142665cff2e59bd282084cf	Daniel Borkmann	daniel@iogearbox.net	BACKPORT: bpf: add skb_load_bytes_relative helper
+1330a82518a9e7828dacf056d7aaf314287facc8	Jakub Kicinski	jakub.kicinski@netronome.com	BACKPORT: net: bpf: rename ndo_xdp to ndo_bpf
+367837e80a32db52cbca96ecabff36a256be7ecc	Jakub Kicinski	jakub.kicinski@netronome.com	BACKPORT: bpf: offload: add infrastructure for loading programs for a specific netdev
+ef43c26e57ca9b1408285e591e349e97867d32a2	Jakub Kicinski	jakub.kicinski@netronome.com	bpf: offload: rename the ifindex field
+f0d52c993b75baf16883e48b9ccc63c40746304a	Andrey Ignatov	rdna@fb.com	BACKPORT: bpf: Check attach type at prog load time
+7e6f73075cde4c80a8cdabfc7ca3d3f0c296d809	Alexei Starovoitov	ast@fb.com	BACKPORT: bpf: introduce BPF_PROG_QUERY command
+aff0db2256f235c772af1950e282fd034b593011	Andrey Ignatov	rdna@fb.com	BACKPORT: bpf: Hooks for sys_bind
+06985ac33f78813d426e704dfe370affcaaa8586	Andrey Ignatov	rdna@fb.com	BACKPORT: net: Introduce __inet_bind() and __inet6_bind
+21cf148d9f567d947fc519626e893e616a86561f	Andrey Ignatov	rdna@fb.com	BACKPORT: bpf: Hooks for sys_connect
+80f417479aaebd1a5af8932fdf96f1fa8461248e	Andrey Ignatov	rdna@fb.com	BACKPORT: bpf: Post-hooks for sys_bind
+c6c1b211f1091ec520f5dfad1864bfb6745cdef8	Nguyễn Long	hoanglong.lumi404@gmail.com	net: inet needs addrconf.h include
+83a4209511bdbd1d2a645c13b49818a185ef0ec1	Nguyễn Long	hoanglong.lumi404@gmail.com	bpf: Fix incompatible function pointer
+ea0c3679ec1ca4aea5eeda98c972e7078cd54696	Jesper Dangaard Brouer	brouer@redhat.com	bpf: Remove MTU check in __bpf_skb_max_len
+642b2bc84d0279674dc518a024fe55075dd22c75	Nguyễn Long	hoanglong.lumi404@gmail.com	bpf: Fix incompatible function poniter
+3fabe990d232989173806c75723bd2039eaa0cc4	Tom Herbert	tom@herbertland.com	strparser: Stream parser for messages
+81f81adfa8c16441cfa0fdf59097d11a16a4a159	Tom Herbert	tom@herbertland.com	strparser: Documentation
+ec8f1582a880e7d0bc86ee9838e2edb69d47027c	Dave Watson	davejwatson@fb.com	net: strparser: fix strparser sk_user_data check
+ba7a4b485d20099908bd85e8330ecf521f126ed5	Tom Herbert	tom@herbertland.com	strparser: Queue work when being unpaused
+fc3bb6828a841f8cf8d179b117e879d68e9add9f	Tom Herbert	tom@herbertland.com	net: Add read_sock proto_op
+9fc79c6ada043020eba342a48b356feeb68e415d	Tom Herbert	tom@herbertland.com	tcp: Set read_sock and peek_len proto_ops
+b7803853998aab524f2cde1840d0eab4ea68aec5	Tom Herbert	tom@herbertland.com	kcm: Remove TCP specific references from kcm and strparser
+42a1da7d8ce5f56520473f24c0d5e2a943252c2c	Geert Uytterhoeven	geert@linux-m68k.org	strparser: Propagate correct error code in strp_recv()
+6cd0d35dbea2ebce2e81ad6ba1eea8192505ddd3	WANG Cong	xiyou.wangcong@gmail.com	strparser: destroy workqueue on module exit
+37bb2ed66da8dc1d81d65486a949890a804c7983	Tom Herbert	tom@quantonium.net	strparser: Generalize strparser
+79f4b648638e4bddf4a00fd4d0ddb68d4e766091	John Fastabend	john.fastabend@gmail.com	net: early init support for strparser
+e1803eaf2198f1eb8c630478d1f86ce3beb7579d	Eric Biggers	ebiggers@google.com	strparser: initialize all callbacks
+1ac713ca55afaa1d985566c87f969abd1761d3cd	Tom Herbert	tom@quantonium.net	strparser: Use delayed work instead of timer for msg timeout
+0a956f61ed835f64503f13703aad286acf1013b5	Dave Watson	davejwatson@fb.com	strparser: Fix sign of err codes
+6beb556ca9bd5a8fc7416b72ab29d86a45515cde	Doron Roberts-Kedes	doronrk@fb.com	strparser: Do not call mod_delayed_work with a timeout of LONG_MAX
+3c7b107db798a02cc4b3c8ff28f39628df030089	Doron Roberts-Kedes	doronrk@fb.com	strparser: Fix incorrect strp->need_bytes value.
+64f39f9059e2eceb575b5e0a706f012e8647f77e	Doron Roberts-Kedes	doronrk@fb.com	strparser: Remove early eaten to fix full tcp receive buffer stall
+3b1917e22908dc683781e993453fa7d0f785d5f5	Nguyễn Long	hoanglong.lumi404@gmail.com	net: strparser: Compile by default
+d06ffa1121c632a405d9494f3165038097b8e867	Florian Lehner	dev@der-flo.net	bpf, lpm: Fix check prefixlen before walking trie
+0d1a97fae000e8388780b0525c06b9488342de46	Daniel Borkmann	daniel@iogearbox.net	trace: add variant without spacing in trace_print_hex_seq
+6ddc0947a40333faf9e5139e326e1fd092d52de5	Daniel Borkmann	daniel@iogearbox.net	bpf: fix unlocking of jited image when module ronx not set
+6dd5cb8d6597644547708f60b7d4ddf4f8da9a44	Daniel Borkmann	daniel@iogearbox.net	bpf, inode: add support for symlinks and fix mtime/ctime
+dd889506a0a2d47f3b22f7d3e3fd79925f25f698	Huexxx	huexxx@gmail.com	bpf: Export bpf_prog_inc()
+4c3f883f4a18ac413d5809dabf251448d2361cc7	Daniel Borkmann	daniel@iogearbox.net	bpf: allow for mount options to specify permissions
+727b4aa6554f9e7b788e1524fc4fe5058b00a53b	Michal Hocko	mhocko@suse.com	bpf: do not use KMALLOC_SHIFT_MAX
+cbaa0bf0f22f9f20149b13adcdbd51bc1995216c	Johannes Berg	johannes.berg@intel.com	bpf: reference may_access_skb() from __bpf_prog_run()
+97d190dc7b6d51e4afac2cf8b17f1c3eceba456f	Alexei Starovoitov	ast@fb.com	perf, bpf: Add BPF support to all perf_event types
+bce3a2e389f2eeb92efd24a761988b1fd8ecf14e	Martin KaFai Lau	kafai@fb.com	bpf: Fix and simplifications on inline map lookup
+0399688cdb1b8718682e489081266b999cbe0a7f	David S. Miller	davem@davemloft.net	bpf: Handle multiple variable additions into packet pointers in verifier.
+1a5b93ff36291176e68f169d86131aebaa964b28	Daniel Borkmann	daniel@iogearbox.net	bpf: fix incorrect pruning decision when alignment must be tracked
+74e58ea90f903f6232f5ab5e56427c250c223db8	Daniel Borkmann	daniel@iogearbox.net	bpf: don't check spilled reg state for non-STACK_SPILLed type slots
+75789e7e04ee32604bdf9a161684ad3be94e90d9	Daniel Borkmann	daniel@iogearbox.net	bpf: reset id on CONST_IMM transition
+236d660ea2758018e567621aeb6e17e245706125	Edward Cree	ecree@solarflare.com	bpf/verifier: increase complexity limit to 128k
+7bafeb7fd7758173d45e9d3ff499055776e9a547	Luca Stefani	lstefani@shift.eco	fixup! bpf: fix mixed signed/unsigned derived min/max value bounds
+ec15936a485b0f365b6fdde9d54313799de2f4a3	Daniel Borkmann	daniel@iogearbox.net	bpf: fix use after free in bpf_evict_inode
+6eb08372d1a3aa4e4206baf4a6efa31852b2e238	Hannes Frederic Sowa	hannes@stressinduktion.org	sock: tigthen lockdep checks for sock_owned_by_user
+cbd0325b0b3898bb7ad23d10300d1ae3bacc61ab	Eric Dumazet	edumazet@google.com	sock: relax WARN_ON() in sock_owned_by_user()
+92e4adbff7475a06b2e990ef3f429b48c6a9d9bf	Eric Dumazet	edumazet@google.com	tcp: fix lockdep splat in tcp_snd_una_update()
+2d9a41298cd539d969a049b480dd17c2a1fe56be	Michael S. Tsirkin	mst@redhat.com	ptr_ring: array based FIFO for pointers
+2d514d8285a80488c8ccc29a7e63964fc0469bf4	Michael S. Tsirkin	mst@redhat.com	skb_array: array based FIFO for skbs
+103465123ae07ee493cd1cc560b0cee4852cc654	Michael S. Tsirkin	mst@redhat.com	ptr_ring: resize support
+d89ad910b6d8f4e34509903716b0b1118a12b416	Michael S. Tsirkin	mst@redhat.com	skb_array: resize support
+529c15feb7b472e6c375b51e6bf884a877eda4ea	Jason Wang	jasowang@redhat.com	ptr_ring: support zero length ring
+181108090190fa3451516f9c6b6a256714fd2059	Jason Wang	jasowang@redhat.com	skb_array: minor tweak
+d26c1d9bb4e5e0504cad12919c6dea5e899e97a8	Michael S. Tsirkin	mst@redhat.com	ptr_ring: support resizing multiple queues
+1c69fad2b57de2699e5b7a117e87409ef5af8ca1	Jason Wang	jasowang@redhat.com	skb_array: add wrappers for resizing
+c6fa7cad882230287025dcd796ac305419220be7	Jason Wang	jasowang@redhat.com	net: introduce NETDEV_CHANGE_TX_QUEUE_LEN
+bb83fa587227d1adb90c13df232b48b2a5adc823	Jason Wang	jasowang@redhat.com	tun: switch to use skb array for tx
+a5b042ec5de0b928e3f65c06353ce99b8b78bba8	Tom Herbert	tom@herbertland.com	rcu: Add list_next_or_null_rcu
+6190d492c92432cf9958c9febd3ed49167572dac	Tom Herbert	tom@herbertland.com	net: Make sock_alloc exportable
+b9cebdac63e27f21ffb2540587c8b37d1841625f	Tom Herbert	tom@herbertland.com	net: Allow MSG_EOR in each msghdr of sendmmsg
+88dcc9ab6911695e0a45afb45e2440bec854f497	Tom Herbert	tom@herbertland.com	net: Add MSG_BATCH flag
+c0f3f3d48d9abc005e6d4bb61a7e4c81a0e455c4	Tom Herbert	tom@herbertland.com	net: Walk fragments in __skb_splice_bits
+d2427b0e9801c2346eac1e6df9fe26d80e6654f6	Tom Herbert	tom@herbertland.com	tcp: Add tcp_inq to get available receive bytes on socket
+0761ac51588fa073c3cd41227ea82f27031369b1	Nanhumly	nanhumly@lineageos.org	fscrypt: Bridge key ioctls to legacy keyring
+8ad6069e4f44af9711a017e368c04a0ef5cf4f55	Yonghong Song	yhs@fb.com	bpf: implement MAP_GET_NEXT_KEY command for LPM_TRIE map
+668bc830a064539428c561c57f3f663d16385648	Yonghong Song	yhs@fb.com	bpf: fix memory leak in lpm_trie map_free callback function
+48238b71df703feeeb262bf22f820e1d8d082bdc	Yonghong Song	yhs@fb.com	bpf: fix rcu lockdep warning for lpm_trie map_free callback
+847cf1c25a878ef541c4a3da2485cc511522f1c8	Yonghong Song	yhs@fb.com	bpf: fix kernel page fault in lpm map trie_get_next_key
+f4310bcf07ee425b26cdd8c2363431be83f5b00a	Hou Tao	houtao1@huawei.com	bpf: Fix exact match conditions in trie_get_next_key()
+120b917e6968b79d733978df7dd6051507697be0	Byeonguk Jeong	jungbu2855@gmail.com	BACKPORT: bpf: Fix out-of-bounds write in trie_get_next_key()
+de151bc9bc1fab9a82a746dc8129f4bd8a379778	Jonathan Lemon	jonathan.lemon@gmail.com	bpf: lpm_trie: check left child of last leftmost node for NULL
+00cb49febea6f77d8187eca45ee71af661029c11	Craig Gallek	kraig@google.com	bpf: Implement map_delete_elem for BPF_MAP_TYPE_LPM_TRIE
+fd976d511f0a9547f6648b9db9d9709868897e94	Nanhumly	admin@warbler.cc	fixup! bpf: Implement map_delete_elem for BPF_MAP_TYPE_LPM_TRIE
+2343a433e2849d85ff7fd3d2b52496950eca9f70	Craig Gallek	kraig@google.com	UPSTREAM: bpf: Optimize lpm trie delete
+5362af35e8bca4063dca933adfd712faf2d9300d	Alban Crequy	alban@kinvolk.io	BACKPORT: bpf, lpm: fix lookup bug in map_delete_elem
+ef3b21540e0651b2bea437f02ea01ab606bfd678	Hou Tao	houtao1@huawei.com	UPSTREAM: bpf: Handle BPF_EXIST and BPF_NOEXIST for LPM trie
+108fb396f9e9a98e3a00b37da03deea914fca972	Martin KaFai Lau	kafai@fb.com	bpf: btf: Add pretty print support to the basic arraymap
+e98620eb4304edc0338e994870802aa9d4a74dee	Daniel Borkmann	daniel@iogearbox.net	bpf: decouple btf from seq bpf fs dump and enable more maps
+b8d1b8ee93df8ffbabbeadd65d39853cfad6d698	Waiman Long	longman@redhat.com	cpuset: Allow v2 behavior in v1 cgroup
+b8eb5fd5bdb4c03758b056c70e5e1d962ca89757	Waiman Long	longman@redhat.com	cgroup/cpuset: Call is_in_v2_mode() after acquiring cpuset_mutex in cpuset_handle_hotplug()
+e06b678e3b4e12fdaa0b51a7a5a54abc5dbd6469	Waiman Long	longman@redhat.com	cgroup/cpuset: Don't access cpuset_cgrp_subsys.root in is_in_v2_mode()

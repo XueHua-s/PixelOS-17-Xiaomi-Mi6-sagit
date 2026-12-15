@@ -1,0 +1,97 @@
+From b64e004acd116bb6e5cd518e04b7d0d8814ac3a0 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Tue, 15 Dec 2026 18:55:10 +0800
+Subject: [PATCH] Connectivity: avoid polling unavailable sagit BPF ring
+ buffers
+
+Guard both event consumers before native construction. Local network
+permission maps and enforcement remain active. This requires the
+isSagitBpfBackport helper in the phase1-bpf-4.4 series.
+---
+ .../com_android_server_connectivity_BpfEventPoller.cpp   | 6 ++++++
+ ...android_server_connectivity_LocalNetEventListener.cpp | 4 ++++
+ .../server/connectivity/LocalNetEventListener.java       | 9 +++++++--
+ 3 files changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/service/jni/com_android_server_connectivity_BpfEventPoller.cpp b/service/jni/com_android_server_connectivity_BpfEventPoller.cpp
+index 08d2a5f0fdc9f339f61fa742d8a20cb01cf4903f..2e721ca81fb0c461fbc1d9207981e25e2d1ea5d3 100644
+--- a/service/jni/com_android_server_connectivity_BpfEventPoller.cpp
++++ b/service/jni/com_android_server_connectivity_BpfEventPoller.cpp
+@@ -29,6 +29,12 @@ using android::net::eventpolling::LoopbackEventHandler;
+ namespace android {
+ 
+ static void nativeInitLoopbackEventConsumer(JNIEnv *env, jclass clazz) {
++    // This kernel has the socket hooks, but no BPF_MAP_TYPE_RINGBUF.
++    // Constructing a BpfRingbuf for a missing pin aborts system_server.
++    if (bpf::isSagitBpfBackport()) {
++        ALOGI("Loopback event polling unavailable on the sagit 4.4 backport");
++        return;
++    }
+     LoopbackEventHandler::Start();
+ }
+ 
+diff --git a/service/jni/com_android_server_connectivity_LocalNetEventListener.cpp b/service/jni/com_android_server_connectivity_LocalNetEventListener.cpp
+index 9e1c027b074de2471b082f57fbefe856a21dc4f6..ecfcd52b67c8ab68f192e73f3de3bbfb34e48a04 100644
+--- a/service/jni/com_android_server_connectivity_LocalNetEventListener.cpp
++++ b/service/jni/com_android_server_connectivity_LocalNetEventListener.cpp
+@@ -32,6 +32,9 @@ namespace android {
+ using android::net::eventpolling::LocalNetEventHandler;
+ 
+ static jobject nativeGetLocalNetAccessRingbufFd(JNIEnv *env, jclass clazz) {
++    // The 4.4 path still enforces local-network access in netd. Only
++    // event reporting to AppOps needs a ring buffer.
++    if (bpf::isSagitBpfBackport()) return nullptr;
+     android::base::unique_fd fd = LocalNetEventHandler::GetNewRingbufFd();
+     if (!fd.ok()) {
+         ALOGE("Failed to get local net event ring buffer.");
+@@ -42,6 +45,7 @@ static jobject nativeGetLocalNetAccessRingbufFd(JNIEnv *env, jclass clazz) {
+ 
+ static jintArray nativeConsumeAllLocalNetAccessEvents(JNIEnv *env,
+                                                       jclass clazz) {
++    if (bpf::isSagitBpfBackport()) return env->NewIntArray(0);
+     std::vector<uint32_t> uids_pids = LocalNetEventHandler::ConsumeAll();
+     if (uids_pids.empty()) {
+         return env->NewIntArray(0);
+diff --git a/service/src/com/android/server/connectivity/LocalNetEventListener.java b/service/src/com/android/server/connectivity/LocalNetEventListener.java
+index e8d495ca817f5ab877e15b30a45ad12262787543..da32273df247d3a01cb9f455037fd9b811fea96e 100644
+--- a/service/src/com/android/server/connectivity/LocalNetEventListener.java
++++ b/service/src/com/android/server/connectivity/LocalNetEventListener.java
+@@ -23,6 +23,7 @@ import static com.android.server.ConnectivityStatsLog.CORE_NETWORKING_CRITICAL_C
+ import static com.android.server.ConnectivityStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_LOCAL_NETWORK_ACCESS;
+ 
+ import android.annotation.NonNull;
++import android.annotation.Nullable;
+ import android.app.AppOpsManager;
+ import android.content.Context;
+ import android.content.pm.PackageManager;
+@@ -51,7 +52,7 @@ public class LocalNetEventListener {
+     private final PackageManager mPackageManager;
+     private final AppOpsManager mAppOpsManager;
+     private final Dependencies mDeps;
+-    private final FileDescriptor mRingbufFd;
++    @Nullable private final FileDescriptor mRingbufFd;
+     private final Looper mLooper;
+     private final boolean mMetricsEnabled;
+     private final boolean mNoteOpsEnabled;
+@@ -98,6 +99,10 @@ public class LocalNetEventListener {
+         if (mStarted) {
+             return;
+         }
++        if (mRingbufFd == null) {
++            Log.w(TAG, "Local network event reporting unavailable: no ring buffer");
++            return;
++        }
+         if (mMetricsEnabled || mNoteOpsEnabled) {
+             mLooper.getQueue().addOnFileDescriptorEventListener(mRingbufFd,
+                     EVENT_INPUT | EVENT_ERROR, this::consumeEvents);
+@@ -110,7 +115,7 @@ public class LocalNetEventListener {
+     // because in the default case we want to use the native library to correctly handle consuming
+     // the ring buffer.
+     private int consumeEvents(FileDescriptor fd, int events) {
+-        if (!mRingbufFd.equals(fd)) {
++        if (mRingbufFd == null || !mRingbufFd.equals(fd)) {
+             Log.w(TAG, "Received event for unexpected FD.");
+             return 0; // Stop listening
+         }
+
+base-commit: 12221cef10c09c64c8af109a5361e65b13c4c794

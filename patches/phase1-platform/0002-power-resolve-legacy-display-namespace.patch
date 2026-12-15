@@ -1,0 +1,59 @@
+From 10a0cc6c176bd4a5491b9d93c03036ed1c897fb5 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Tue, 15 Dec 2026 18:46:56 +0800
+Subject: [PATCH] power: resolve DisplayConfig AIDL for legacy msm8998
+
+Use the shared QTI client interface for PowerHintSession only. Leave the non-QSSI graphics stack on its original HIDL libraries.
+---
+ Android.bp | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/Android.bp b/Android.bp
+index 6579bd3a4f965fd309ae55125ca914831bdf6b93..00bde6a6c62af7e18c1376b31355387a4bfaa7fe 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -4,6 +4,12 @@ cc_library_headers {
+     export_include_dirs: ["."],
+ }
+ 
++// The non-QSSI msm8998 display tree only exports the legacy HIDL interface.
++// PowerHintSession also builds against the optional DisplayConfig AIDL client.
++msm8998_display_aidl = [
++    "//vendor/qcom/opensource/commonsys-intf/display:vendor.qti.hardware.display.config-V12-ndk",
++]
++
+ cc_binary {
+     name: "android.hardware.power-service-qti",
+     defaults: [
+@@ -57,6 +63,9 @@ cc_binary {
+     header_libs: [
+         "libhardware_headers",
+     ] + select(soong_config_variable("qtidisplay", "headers_namespace"), {
++        "hardware/qcom-caf/msm8998/display": [
++            "//vendor/qcom/opensource/commonsys-intf/display:display_intf_headers",
++        ],
+         any @ flag_val: ["//" + flag_val + ":display_intf_headers"],
+         default: [],
+     }),
+@@ -75,6 +84,7 @@ cc_binary {
+         any @ flag_val: ["//" + flag_val + ":libdisplayconfig.qti"],
+         default: [],
+     }) + select(soong_config_variable("qtidisplay", "headers_namespace"), {
++        "hardware/qcom-caf/msm8998/display": msm8998_display_aidl,
+         any @ flag_val: ["//" + flag_val + ":vendor.qti.hardware.display.config-V12-ndk"],
+         default: [],
+     }),
+@@ -131,7 +141,10 @@ cc_fuzz {
+         "libbinder_ndk",
+         "libbinder",
+         "libclang_rt.ubsan_standalone",
+-    ],
++    ] + select(soong_config_variable("qtidisplay", "headers_namespace"), {
++        "hardware/qcom-caf/msm8998/display": msm8998_display_aidl,
++        default: [],
++    }),
+ 
+     static_libs: [
+         "libbinder_random_parcel",
+
+base-commit: a6984e1ec7774cbd1956346b1f74d8b578138729

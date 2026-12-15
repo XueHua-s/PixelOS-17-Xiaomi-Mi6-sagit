@@ -1,0 +1,5 @@
+vendor/pixel/gms 0001-gms-defer-optional-apps.patch
+vendor/qcom/opensource/power 0002-power-resolve-legacy-display-namespace.patch
+packages/modules/Connectivity 0003-connectivity-handle-legacy-event-sources.patch
+external/freetype 0004-freetype-allow-sagit-camera-shim.patch
+system/vold 0005-vold-handle-absent-metadata-partition.patch

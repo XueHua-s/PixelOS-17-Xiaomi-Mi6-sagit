@@ -1,0 +1,75 @@
+From b11964e600360361abff1e5c131f500b2d715157 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Tue, 15 Dec 2026 18:53:11 +0800
+Subject: [PATCH] libprocessgroup: use optionless cgroup2 mounts on sagit
+ 4.4.302
+
+This cgroup2 implementation rejects all mount data. Keep the normal
+retry path on other kernels, with identical mount flags and ownership.
+---
+ libprocessgroup/setup/cgroup_map_write.cpp | 29 ++++++++++++++++------
+ 1 file changed, 22 insertions(+), 7 deletions(-)
+
+diff --git a/libprocessgroup/setup/cgroup_map_write.cpp b/libprocessgroup/setup/cgroup_map_write.cpp
+index 0b26e9568e9d2cb6d94ae2287592069cf79ef95d..df9609fb761efe81758f6b2234c8a3f829b3b7d2 100644
+--- a/libprocessgroup/setup/cgroup_map_write.cpp
++++ b/libprocessgroup/setup/cgroup_map_write.cpp
+@@ -22,12 +22,15 @@
+ #include <fcntl.h>
+ #include <grp.h>
+ #include <pwd.h>
++#include <stdio.h>
+ #include <sys/mount.h>
+ #include <sys/stat.h>
+ #include <sys/types.h>
++#include <sys/utsname.h>
+ #include <unistd.h>
+ 
+ #include <android-base/logging.h>
++#include <android-base/properties.h>
+ #include <processgroup/cgroup_descriptor.h>
+ #include <processgroup/processgroup.h>
+ #include <processgroup/setup.h>
+@@ -134,6 +137,15 @@ static bool IsOptionalController(const CgroupController* controller) {
+     return controller->flags() & CGROUPRC_CONTROLLER_FLAG_OPTIONAL;
+ }
+ 
++static bool IsSagitLegacyCgroup2() {
++    if (android::base::GetProperty("ro.product.device", "") != "sagit") return false;
++    struct utsname info;
++    if (uname(&info) != 0) return false;
++    unsigned major, minor, patch;
++    return sscanf(info.release, "%u.%u.%u", &major, &minor, &patch) == 3 &&
++           major == 4 && minor == 4 && patch == 302;
++}
++
+ static bool MountV2CgroupController(const CgroupDescriptor& descriptor) {
+     const CgroupController* controller = descriptor.controller();
+ 
+@@ -148,14 +160,17 @@ static bool MountV2CgroupController(const CgroupDescriptor& descriptor) {
+     // 8a931f801340 ("mm: memcontrol: recursive memory.low protection"; v5.7). Try first to
+     // mount with that option enabled. If mounting fails because the kernel is too old,
+     // retry without that mount option.
+-    if (mount("none", controller->path(), "cgroup2", MS_NODEV | MS_NOEXEC | MS_NOSUID,
+-              "memory_recursiveprot") < 0) {
++    // The sagit 4.4 cgroup2 parser rejects any non-null mount data.
++    constexpr unsigned long flags = MS_NODEV | MS_NOEXEC | MS_NOSUID;
++    bool mount_without_options = IsSagitLegacyCgroup2();
++    if (!mount_without_options &&
++        mount("none", controller->path(), "cgroup2", flags, "memory_recursiveprot") < 0) {
+         LOG(INFO) << "Mounting memcg with memory_recursiveprot failed. Retrying without.";
+-        if (mount("none", controller->path(), "cgroup2", MS_NODEV | MS_NOEXEC | MS_NOSUID,
+-                  nullptr) < 0) {
+-            PLOG(ERROR) << "Failed to mount cgroup v2";
+-            return IsOptionalController(controller);
+-        }
++        mount_without_options = true;
++    }
++    if (mount_without_options && mount("none", controller->path(), "cgroup2", flags, nullptr) < 0) {
++        PLOG(ERROR) << "Failed to mount cgroup v2";
++        return IsOptionalController(controller);
+     }
+ 
+     // selinux permissions change after mounting, so it's ok to change mode and owner now
+
+base-commit: a2eb9b585295d0186a1df81f83feed6ab4b43b67

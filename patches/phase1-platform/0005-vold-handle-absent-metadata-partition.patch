@@ -1,0 +1,28 @@
+From 601ca1262be1c6a8df3ea24bc53d44dba93bf1de Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Tue, 15 Dec 2026 18:59:38 +0800
+Subject: [PATCH] vold: handle v1 FBE devices without a metadata entry
+
+Do not dereference a missing fstab entry when selecting a key type.
+Keep the configured wrapped_key bit if the partition is present.
+---
+ FsCrypt.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/FsCrypt.cpp b/FsCrypt.cpp
+index eb9a5111eaa69bb2dc075f90aa04ccd5fefb8eca..09740eafa431b76683b9448ded66220e8e791417 100644
+--- a/FsCrypt.cpp
++++ b/FsCrypt.cpp
+@@ -389,7 +389,9 @@ static bool get_volume_file_encryption_options(EncryptionOptions* options) {
+ }
+ 
+ bool is_metadata_wrapped_key_supported() {
+-    return GetEntryForMountPoint(&fstab_default, METADATA_MNT_POINT)->fs_mgr_flags.wrapped_key;
++    // Devices using raw v1 FBE keys may have no separate /metadata partition.
++    const auto* entry = GetEntryForMountPoint(&fstab_default, METADATA_MNT_POINT);
++    return entry != nullptr && entry->fs_mgr_flags.wrapped_key;
+ }
+ 
+ // Prepare a directory without assigning it an encryption policy.  The directory
+
+base-commit: 11d8982f824d52e8122c7aa732207ba66b8f23c8

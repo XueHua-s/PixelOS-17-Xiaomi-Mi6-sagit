@@ -1,0 +1,117 @@
+From 7090ecb8b3bfa7a26e2013e7db1715090558a577 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Tue, 15 Dec 2026 18:53:10 +0800
+Subject: [PATCH] bpfloader: distinguish ring buffer and FUSE support on sagit
+
+Only the sagit 4.4.302 kernel lacks both features in this build.
+Keep file installation, critical errors, vendor loading and the mainline
+handshake intact. List the ring buffer dependencies in a unit test.
+---
+ loader/bpfloader.rs | 43 +++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 43 insertions(+)
+
+diff --git a/loader/bpfloader.rs b/loader/bpfloader.rs
+index f23d8820c525e48c27ced432c622cf3acba092af..4357c30a8322d6c0ccf214ef6796cf6dd6a48385 100644
+--- a/loader/bpfloader.rs
++++ b/loader/bpfloader.rs
+@@ -205,6 +205,8 @@ struct BpfFileDesc {
+     critical: bool,
+     // If this is true, maps and programs in the bpf object file are not loaded.
+     skip_on_user: bool,
++    // Every program in the object depends on a BPF_MAP_TYPE_RINGBUF map.
++    requires_ringbuf: bool,
+     // If this is true, the file is allowed to be missing.
+     allow_missing: bool,
+     maps: &'static [MapDesc],
+@@ -230,6 +232,7 @@ const BPF_FILE_DESC_DEFAULT: BpfFileDesc = BpfFileDesc {
+     critical: false,
+     skip_on_user: false,
+     allow_missing: false,
++    requires_ringbuf: false,
+     maps: &[],
+     progs: &[],
+ };
+@@ -287,6 +290,7 @@ const FILE_ARR: &[BpfFileDesc] = &[
+     },
+     BpfFileDesc {
+         filename: "/system/etc/bpf/memevents/bpfMemEvents.bpf",
++        requires_ringbuf: true,
+         prefix: "memevents/",
+         maps: &[
+             MapDesc::new(GID_SYSTEM, PERM_GRW, "ams_rb"),
+@@ -313,6 +317,7 @@ const FILE_ARR: &[BpfFileDesc] = &[
+     },
+     BpfFileDesc {
+         filename: "/system/etc/bpf/memevents/bpfMemEventsTest.bpf",
++        requires_ringbuf: true,
+         prefix: "memevents/",
+         skip_on_user: true,
+         maps: &[MapDesc::new(GID_SYSTEM, PERM_GRW, "rb")],
+@@ -330,6 +335,7 @@ const FILE_ARR: &[BpfFileDesc] = &[
+     },
+     BpfFileDesc {
+         filename: "/system/etc/bpf/bpfRingbufProg.bpf",
++        requires_ringbuf: true,
+         critical: true,
+         skip_on_user: true,
+         maps: &[MapDesc::new(GID_ROOT, PERM_GRW, "test_ringbuf")],
+@@ -558,6 +564,12 @@ fn is_user_build() -> Result<bool, anyhow::Error> {
+     }
+ }
+ 
++fn is_sagit_backport() -> Result<bool, anyhow::Error> {
++    Ok(kernel_version()? == kver(4, 4, 302)
++        && system_properties::read("ro.bpf.kver_override")?.is_none()
++        && system_properties::read("ro.product.device")?.as_deref() == Some("sagit"))
++}
++
+ fn libbpf_worker(file_desc: &BpfFileDesc) -> Result<(), anyhow::Error> {
+     info!("Loading {}", file_desc.filename);
+     if file_desc.skip_on_user && is_user_build()? {
+@@ -573,6 +585,20 @@ fn libbpf_worker(file_desc: &BpfFileDesc) -> Result<(), anyhow::Error> {
+             return Err(anyhow!("File {} does not exist", filepath.display()));
+         }
+     }
++    // This 4.4 tree has the networking backports, but no ring buffer or FUSE BPF.
++    // Validate installation first. Other load failures retain their original severity.
++    if is_sagit_backport()? {
++        if file_desc.requires_ringbuf {
++            info!("No BPF ring buffer on sagit 4.4, omitting {}", filepath.display());
++            return Ok(());
++        }
++        if file_desc.filename == "/system/etc/bpf/fuseMedia.bpf"
++            && !Path::new("/sys/fs/fuse/bpf_prog_type_fuse").try_exists()?
++        {
++            info!("Using regular FUSE on sagit 4.4");
++            return Ok(());
++        }
++    }
+     let filename =
+         filepath.file_stem().ok_or_else(|| anyhow!("Failed to parse stem from filename"))?;
+     let filename = filename.to_str().ok_or_else(|| anyhow!("Failed to parse filename"))?;
+@@ -777,6 +803,23 @@ fn main() {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn verify_ringbuf_dependencies() {
++        let files: Vec<_> = FILE_ARR
++            .iter()
++            .filter(|entry| entry.requires_ringbuf)
++            .map(|entry| entry.filename)
++            .collect();
++        assert_eq!(
++            files,
++            [
++                "/system/etc/bpf/memevents/bpfMemEvents.bpf",
++                "/system/etc/bpf/memevents/bpfMemEventsTest.bpf",
++                "/system/etc/bpf/bpfRingbufProg.bpf",
++            ]
++        );
++    }
++
+     #[test]
+     fn verify_parse_release() {
+         assert_eq!(parse_release("6.1.128-android14-11-g213d628eb429-ab13297919"), (6, 1, 128));
+
+base-commit: 16da9ba083bf8e7fe5c22fd8bf67a839ec22386c

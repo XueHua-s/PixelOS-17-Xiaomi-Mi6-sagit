@@ -1,0 +1,3 @@
+# Unified diff context lines have a mandatory leading space, even on blank lines.
+# tools/verify_phase1.py checks whitespace in the actual applied sources.
+*.patch whitespace=-blank-at-eol,-space-before-tab

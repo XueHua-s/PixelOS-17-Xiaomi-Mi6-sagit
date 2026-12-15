@@ -1,0 +1,138 @@
+{
+  "android_build_soong": {
+    "sha": "aab938fb55b676d1f35408f5c3fd419384e05cdd",
+    "sparse": [
+      "/androidmk/parser/*.go",
+      "/go.mod"
+    ],
+    "url": "https://github.com/PixelOS-AOSP/android_build_soong.git"
+  },
+  "android_device_qcom_sepolicy": {
+    "sha": "0dc292afb397273bb56921753386be8b7d6b1b26",
+    "sparse": [
+      "/SEPolicy.mk",
+      "/generic/",
+      "/qva/",
+      "/legacy/vendor/common/",
+      "/legacy/vendor/msm8998/",
+      "/legacy/vendor/ssg/",
+      "/legacy/vendor/test/"
+    ],
+    "url": "https://github.com/LineageOS/android_device_qcom_sepolicy.git"
+  },
+  "android_external_freetype": {
+    "sha": "07e81e3e06eb63858e96a8393c7f615e3d744056",
+    "sparse": [
+      "/Android.bp"
+    ],
+    "url": "https://github.com/PixelOS-AOSP/android_external_freetype.git"
+  },
+  "android_packages_modules_Connectivity": {
+    "sha": "12221cef10c09c64c8af109a5361e65b13c4c794",
+    "sparse": [
+      "/bpf*/",
+      "/service*/jni/",
+      "/staticlibs/*bpf*/",
+      "/service*/src/com/android/server/*Bpf*",
+      "/service*/src/com/android/server/connectivity/*Bpf*",
+      "/common/native/",
+      "/networkstack/bpf/",
+      "/Tethering/bpf*",
+      "/Android.bp",
+      "/service/src/com/android/server/connectivity/LocalNetEventListener.java"
+    ],
+    "url": "https://github.com/PixelOS-AOSP/android_packages_modules_Connectivity.git"
+  },
+  "android_system_bpf": {
+    "sha": "16da9ba083bf8e7fe5c22fd8bf67a839ec22386c",
+    "url": "https://github.com/PixelOS-AOSP/android_system_bpf.git"
+  },
+  "android_system_core": {
+    "sha": "a2eb9b585295d0186a1df81f83feed6ab4b43b67",
+    "sparse": [
+      "/init/",
+      "/libprocessgroup/",
+      "/rootdir/",
+      "/fs_mgr/libfstab/",
+      "/libcutils/",
+      "/libutils/",
+      "/libstats/"
+    ],
+    "url": "https://github.com/PixelOS-AOSP/android_system_core.git"
+  },
+  "android_system_sepolicy": {
+    "sha": "99c58a7cc9a44fe33c93808452d018e756d84753",
+    "sparse": [
+      "/public/",
+      "/private/",
+      "/vendor/",
+      "/reqd_mask/",
+      "/flagging/"
+    ],
+    "url": "https://github.com/PixelOS-AOSP/android_system_sepolicy.git"
+  },
+  "android_system_vold": {
+    "sha": "11d8982f824d52e8122c7aa732207ba66b8f23c8",
+    "sparse": [
+      "/KeyUtil.cpp",
+      "/FsCrypt.cpp"
+    ],
+    "url": "https://github.com/PixelOS-AOSP/android_system_vold.git"
+  },
+  "android_vendor_custom": {
+    "url": "https://github.com/PixelOS-AOSP/android_vendor_custom.git",
+    "sha": "b33a986edb013073b58e7612bf82f21a9f164fdf",
+    "sparse": [
+      "/config/*.mk",
+      "/config/**/*.mk",
+      "/build/tasks/*.mk",
+      "/build/target/*.mk",
+      "/build/core/*.mk",
+      "/vendorsetup.sh"
+    ]
+  },
+  "android_vendor_lineage": {
+    "url": "https://github.com/PixelOS-AOSP/android_vendor_lineage.git",
+    "sha": "3f73ef0b60af04cfd20cef3b2ab6c134d16df568",
+    "sparse": [
+      "/config/*.mk",
+      "/config/**/*.mk",
+      "/build/tasks/*.mk",
+      "/build/target/*.mk",
+      "/build/core/*.mk",
+      "/vendorsetup.sh"
+    ]
+  },
+  "android_vendor_qcom_opensource_power": {
+    "sha": "a6984e1ec7774cbd1956346b1f74d8b578138729",
+    "sparse": [
+      "/Android.bp",
+      "/PowerHintSession.cpp"
+    ],
+    "url": "https://github.com/LineageOS/android_vendor_qcom_opensource_power.git"
+  },
+  "build_blueprint": {
+    "sha": "7f2058de8155b05ea3c3f8317d33bfe732cacf8b",
+    "sparse": [
+      "/parser/*.go",
+      "/go.mod"
+    ],
+    "url": "https://android.googlesource.com/platform/build/blueprint"
+  },
+  "libvintf": {
+    "url": "https://android.googlesource.com/platform/system/libvintf",
+    "sha": "df89ad736e14ac375f61d50fa543ae7cd746a140",
+    "sparse": [
+      "/xsd/"
+    ]
+  },
+  "proprietary_vendor_pixel_gms-17": {
+    "sha": "7feb3322ac4a0849f32d8b95e565e73cf6774a20",
+    "sparse": [
+      "/common/common-vendor.mk",
+      "/common/Android.bp",
+      "/products/gms.mk"
+    ],
+    "url": "https://gitlab.com/PixelOS-AOSP/proprietary_vendor_pixel_gms-17.git"
+  }
+}

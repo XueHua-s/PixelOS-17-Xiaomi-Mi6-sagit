@@ -1,0 +1,26 @@
+From 21fc13d8122225e09ed78b7206666e463a95bacb Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Tue, 15 Dec 2026 18:59:09 +0800
+Subject: [PATCH] freetype: allow the msm8998 camera shim to link libft2.nodep
+
+The vendor camera links a legacy shim using the dependency-free static
+variant. Allow its exact Soong package in the visibility list inherited
+by that variant. Keep the shared library visibility unchanged.
+---
+ Android.bp | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/Android.bp b/Android.bp
+index df6db0ba032a2e968669d242ca3fd6e90ec3c48b..7f582ba630cd132955eaf5638a14d99dc996fe62 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -6,6 +6,7 @@ package {
+         "//device/google/cuttlefish/host/frontend/webrtc",
+         "//device/google/cuttlefish/host/libs/confui",
+         "//device/google/cuttlefish/host/libs/screen_connector",
++        "//device/xiaomi/msm8998-common/camera",
+         "//external/igt-gpu-tools",
+         "//external/cairo",
+         "//external/pdfium",
+
+base-commit: 07e81e3e06eb63858e96a8393c7f615e3d744056

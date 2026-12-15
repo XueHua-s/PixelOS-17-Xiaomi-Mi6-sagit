@@ -1,0 +1,427 @@
+From 8412694aa00e8b9295eefa64b199359f2ce59e89 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Tue, 15 Dec 2026 18:53:10 +0800
+Subject: [PATCH] Connectivity: match sagit network BPF backports to Android 17
+
+Keep uname separate from the network object ABI. Pair 37.0 with the
+backported 4.19 network APIs, including socket attach and query. Require
+a real LPM trie and keep the BTF, ID, JIT and pinning checks.
+
+Add matching traffic programs so the two-dimensional API/kernel filters
+still select mandatory ingress and egress policies on this device.
+---
+ bpf/headers/include/bpf/BpfMap.h      |  2 +-
+ bpf/headers/include/bpf/KernelUtils.h | 24 +++++++++
+ bpf/loader/NetBpfLoad.cpp             | 73 +++++++++++++++++----------
+ bpf/netd/BpfHandler.cpp               | 20 ++++----
+ bpf/progs/netd.c                      | 14 +++++
+ 5 files changed, 97 insertions(+), 36 deletions(-)
+
+diff --git a/bpf/headers/include/bpf/BpfMap.h b/bpf/headers/include/bpf/BpfMap.h
+index 00a6e762d425577d05acc408451693564a78a6c5..fb387eb19e4d930f56d11143dab3aa0cfe74ef7a 100644
+--- a/bpf/headers/include/bpf/BpfMap.h
++++ b/bpf/headers/include/bpf/BpfMap.h
+@@ -111,7 +111,7 @@ class BpfMapRO {
+   protected:
+     void abortOnMismatch(bool writable) const {
+         if (!mMapFd.ok()) Abort(errno, "mMapFd %d is not valid", mMapFd.get());
+-        if (isAtLeastKernelVersion(4, 14)) {
++        if (hasBpfFeatures(4, 14)) {
+             int flags = bpfGetFdMapFlags(mMapFd);
+             if (flags < 0) Abort(errno, "bpfGetFdMapFlags fail: flags=%d", flags);
+             if (flags & BPF_F_WRONLY) Abort(0, "map is write-only (flags=0x%X)", flags);
+diff --git a/bpf/headers/include/bpf/KernelUtils.h b/bpf/headers/include/bpf/KernelUtils.h
+index 1ee34f056f64d720414754ade27eacf7be71e6d4..327d1fb288c9c96dddb2a6ae3e1eb32effdb0fc9 100644
+--- a/bpf/headers/include/bpf/KernelUtils.h
++++ b/bpf/headers/include/bpf/KernelUtils.h
+@@ -44,6 +44,24 @@ static inline unsigned uncachedKernelVersion() {
+ 
+ static const unsigned kernelVer = uncachedKernelVersion();
+ 
++// No global kernel-version override. Only this board carries the corresponding
++// backports (including BTF, map/program ids, socket address hooks and PROG_QUERY).
++static inline bool isSagitBpfBackport() {
++    if (kernelVer != KVER(4, 4, 302)) return false;
++    static const bool enabled = [] {
++        char prop[PROP_VALUE_MAX];
++        if (__system_property_get("ro.bpf.kver_override", prop) > 0) return false;
++        return __system_property_get("ro.product.device", prop) > 0 && !strcmp(prop, "sagit");
++    }();
++    return enabled;
++}
++
++// Only for the BPF object metadata and the matching BPF syscall capabilities.
++// Kernel LTS, architecture, version and patch-level checks use the actual release.
++static inline unsigned bpfObjectVersion() {
++    return isSagitBpfBackport() ? KVER(4, 19, 0) : kernelVer;
++}
++
+ static inline unsigned __unused kernelVersion() {
+     return kernelVer;
+ }
+@@ -87,10 +105,16 @@ static constexpr unsigned minSupportedKernelVer =
+ 
+ static inline bool isAtLeastKernelVersion(unsigned major, unsigned minor, unsigned sub = 0) {
+     unsigned k = KVER(major, minor, sub);
++    if (isSagitBpfBackport()) return kernelVer >= k;
+     if (k <= minSupportedKernelVer) return true;
+     return kernelVer >= k;
+ }
+ 
++static inline bool hasBpfFeatures(unsigned major, unsigned minor) {
++    if (isSagitBpfBackport()) return bpfObjectVersion() >= KVER(major, minor, 0);
++    return isAtLeastKernelVersion(major, minor);
++}
++
+ static inline bool isKernelVersion(unsigned major, unsigned minor) {
+     return isAtLeastKernelVersion(major, minor) && !isAtLeastKernelVersion(major, minor + 1);
+ }
+diff --git a/bpf/loader/NetBpfLoad.cpp b/bpf/loader/NetBpfLoad.cpp
+index 7ba3247dcc6f31ab9b612d410202067c821ab58a..dcc9085d7417ba6efdd595dbb2c469e59a90601c 100644
+--- a/bpf/loader/NetBpfLoad.cpp
++++ b/bpf/loader/NetBpfLoad.cpp
+@@ -396,7 +396,7 @@ static bool mapMatchesExpectations(const unique_fd& fd,
+     // This is because the primary failure mode we're trying to detect here
+     // is either a source code misconfiguration (which is likely kernel independent)
+     // or a newly introduced kernel feature/bug (which is unlikely to get backported to 4.9).
+-    if (!isAtLeastKernelVersion(4, 14)) return true;
++    if (!hasBpfFeatures(4, 14)) return true;
+ 
+     // Assuming fd is a valid Bpf Map file descriptor then
+     // all the following should always succeed on a 4.14+ kernel.
+@@ -722,7 +722,7 @@ static int pinMap(const borrowed_fd& fd, const struct bpf_map_def& mapDef) {
+             }
+         }
+ 
+-        if (isAtLeastKernelVersion(4, 14)) {
++        if (hasBpfFeatures(4, 14)) {
+             int mapId = bpfGetFdMapId(fd);
+             if (mapId == -1) {
+                 const int err = errno;
+@@ -735,7 +735,7 @@ static int pinMap(const borrowed_fd& fd, const struct bpf_map_def& mapDef) {
+ }
+ 
+ static bool isMapTypeSupported(enum bpf_map_type type) {
+-    if (type == BPF_MAP_TYPE_LPM_TRIE && !isAtLeastKernelVersion(4, 14)) {
++    if (type == BPF_MAP_TYPE_LPM_TRIE && !hasBpfFeatures(4, 14)) {
+         // On Linux Kernels older than 4.14 this map type doesn't exist - autoskip.
+         return false;
+     }
+@@ -743,7 +743,7 @@ static bool isMapTypeSupported(enum bpf_map_type type) {
+ }
+ 
+ static enum bpf_map_type sanitizeMapType(enum bpf_map_type type) {
+-    if (type == BPF_MAP_TYPE_DEVMAP && !isAtLeastKernelVersion(4, 14)) {
++    if (type == BPF_MAP_TYPE_DEVMAP && !hasBpfFeatures(4, 14)) {
+         // On Linux Kernels older than 4.14 this map type doesn't exist, but it can kind
+         // of be approximated: ARRAY has the same userspace api, though it is not usable
+         // by the same ebpf programs.  However, that's okay because the bpf_redirect_map()
+@@ -773,7 +773,7 @@ static int createMaps(const ElfObject& elfObj, const span<const struct bpf_map_d
+     span<const char> btfData;
+     struct btf *btf = NULL;
+     auto btfGuard = base::make_scope_guard([&btf] { if (btf) btf__free(btf); });
+-    if (isAtLeastKernelVersion(4, 19)) {
++    if (hasBpfFeatures(4, 19)) {
+         // On Linux Kernels older than 4.18 BPF_BTF_LOAD command doesn't exist.
+         ret = elfObj.readSectionByName(".BTF", btfData);
+         if (ret) {
+@@ -805,16 +805,16 @@ static int createMaps(const ElfObject& elfObj, const span<const struct bpf_map_d
+             continue;
+         }
+ 
+-        if (kernelVer < md[i].min_kver) {
++        if (bpfObjectVersion() < md[i].min_kver) {
+             ALOGD("skipping map %s which requires kernel version 0x%x >= 0x%x",
+-                  md[i].name(), kernelVer, md[i].min_kver);
++                  md[i].name(), bpfObjectVersion(), md[i].min_kver);
+             mapFds.push_back(unique_fd());
+             continue;
+         }
+ 
+-        if (kernelVer >= md[i].max_kver) {
++        if (bpfObjectVersion() >= md[i].max_kver) {
+             ALOGD("skipping map %s which requires kernel version 0x%x < 0x%x",
+-                  md[i].name(), kernelVer, md[i].max_kver);
++                  md[i].name(), bpfObjectVersion(), md[i].max_kver);
+             mapFds.push_back(unique_fd());
+             continue;
+         }
+@@ -850,7 +850,7 @@ static int createMaps(const ElfObject& elfObj, const span<const struct bpf_map_d
+               .max_entries = max_entries,
+               .map_flags = sanitizeMapFlags(md[i].map_flags),
+             };
+-            if (isAtLeastKernelVersion(4, 15))
++            if (hasBpfFeatures(4, 15))
+                 strlcpy(req.map_name, md[i].name(), sizeof(req.map_name));
+ 
+             bool haveBtf = btf && isBtfSupported(type);
+@@ -977,7 +977,7 @@ static int pinProg(const borrowed_fd& fd, const struct bpf_prog_def& progDef) {
+ }
+ 
+ static int validateProg(const borrowed_fd& fd, const char* const progPinLoc) {
+-    if (!isAtLeastKernelVersion(4, 14)) {
++    if (!hasBpfFeatures(4, 14)) {
+         return 0;
+     }
+     int progId = bpfGetFdProgId(fd);
+@@ -1010,7 +1010,7 @@ static int validateProg(const borrowed_fd& fd, const char* const progPinLoc) {
+ }
+ 
+ static enum bpf_attach_type fixup_attach(enum bpf_prog_type prog_type, enum bpf_attach_type expected_attach_type) {
+-    if (!isAtLeastKernelVersion(4, 19))
++    if (!hasBpfFeatures(4, 19))
+         if (prog_type == BPF_PROG_TYPE_CGROUP_SKB)
+             if (expected_attach_type == BPF_CGROUP_INET_EGRESS)
+                 return BPF_CGROUP_INET_INGRESS; // aka BPF_PROG_ATTACH_TYPE_DEFAULT
+@@ -1033,8 +1033,8 @@ static int loadCodeSections(const ElfObject& elfObj, vector<codeSection>& cs,
+               cs[i].prog_def->min_kver, cs[i].prog_def->max_kver,
+               cs[i].prog_def->min_api_level_full, cs[i].prog_def->max_api_level_full);
+ 
+-        if (kernelVer < cs[i].prog_def->min_kver) continue;
+-        if (kernelVer >= cs[i].prog_def->max_kver) continue;
++        if (bpfObjectVersion() < cs[i].prog_def->min_kver) continue;
++        if (bpfObjectVersion() >= cs[i].prog_def->max_kver) continue;
+         if (api_level_full < cs[i].prog_def->min_api_level_full) continue;
+         if (api_level_full >= cs[i].prog_def->max_api_level_full) continue;
+ 
+@@ -1055,7 +1055,7 @@ static int loadCodeSections(const ElfObject& elfObj, vector<codeSection>& cs,
+               .license = ptr_to_u64(license),
+               .expected_attach_type = fixup_attach(cs[i].prog_def->type, cs[i].prog_def->attach_type),
+             };
+-            if (isAtLeastKernelVersion(4, 15))
++            if (hasBpfFeatures(4, 15))
+                 strlcpy(req.prog_name, cs[i].prog_def->name(), sizeof(req.prog_name));
+ 
+             // use a copy, so that bpf() system call cannot scribble over our req,
+@@ -1137,9 +1137,9 @@ static int prepareLoadMaps(const struct bpf_object* obj, const span<const struct
+             continue;
+         }
+ 
+-        if (kernelVer < md[i].min_kver || kernelVer >= md[i].max_kver) {
++        if (bpfObjectVersion() < md[i].min_kver || bpfObjectVersion() >= md[i].max_kver) {
+             ALOGD("skipping map %s: kernel version 0x%x is outside required range [0x%x, 0x%x)",
+-                  md[i].name(), kernelVer, md[i].min_kver, md[i].max_kver);
++                  md[i].name(), bpfObjectVersion(), md[i].min_kver, md[i].max_kver);
+             bpf_map__set_autocreate(m, false);
+             continue;
+         }
+@@ -1170,9 +1170,9 @@ static int prepareLoadProgs(const struct bpf_object* obj, const vector<codeSecti
+ 
+         unsigned min_kver = cs[i].prog_def->min_kver;
+         unsigned max_kver = cs[i].prog_def->max_kver;
+-        if (kernelVer < min_kver || kernelVer >= max_kver) {
++        if (bpfObjectVersion() < min_kver || bpfObjectVersion() >= max_kver) {
+             ALOGD("skipping prog %s: kernel version 0x%x is outside required range [0x%x, 0x%x)",
+-                  cs[i].prog_def->name(), kernelVer, min_kver, max_kver);
++                  cs[i].prog_def->name(), bpfObjectVersion(), min_kver, max_kver);
+             bpf_program__set_autoload(prog, false);
+             continue;
+         }
+@@ -1275,7 +1275,7 @@ static int loadProgByLibbpf(const char* const elfPath) {
+     ret = bpf_object__load(obj);
+     if (ret) return ret;
+     // On Linux Kernels older than 4.18 BPF_BTF_LOAD command doesn't exist.
+-    if (isAtLeastKernelVersion(4, 19) && bpf_object__btf_fd(obj) < 0) return -1;
++    if (hasBpfFeatures(4, 19) && bpf_object__btf_fd(obj) < 0) return -1;
+ 
+     ret = pinMaps(obj, md);
+     if (ret) return ret;
+@@ -1548,34 +1548,37 @@ static int doLoad(char** argv, char * const envp[]) {
+ 
+     // both S and T require kernel 4.9 (and eBpf support)
+     // (this also guarantees 'kernelVer' isn't an invalid uninitialized 0)
+-    if (!isAtLeastKernelVersion(4, 9)) {
++    if (!hasBpfFeatures(4, 9)) {
+         ALOGE("Android S & T require kernel 4.9.");
+         return 3;
+     }
+ 
+     // U bumps the kernel requirement up to 4.14
+-    if (isAtLeastU && !isAtLeastKernelVersion(4, 14)) {
++    if (isAtLeastU && !hasBpfFeatures(4, 14)) {
+         ALOGE("Android U requires kernel 4.14.");
+         return 4;
+     }
+ 
+     // V bumps the kernel requirement up to 4.19
+     // see also: //system/netd/tests/kernel_test.cpp TestKernel419
+-    if (isAtLeastV && !isAtLeastKernelVersion(4, 19)) {
++    if (isAtLeastV && !hasBpfFeatures(4, 19)) {
+         ALOGE("Android V requires kernel 4.19.");
+         return 5;
+     }
+ 
++    // Only the 37.0 sagit build has the additional network object variants.
++    const bool legacySagit = isAtLeast26Q2 && !isAtLeast26Q4 && isSagitBpfBackport();
++
+     // 25Q2 bumps the kernel requirement up to 5.4
+     // see also: //system/netd/tests/kernel_test.cpp TestKernel54
+-    if (isAtLeast25Q2 && !isAtLeastKernelVersion(5, 4)) {
++    if (isAtLeast25Q2 && !legacySagit && !isAtLeastKernelVersion(5, 4)) {
+         ALOGE("Android 25Q2 requires kernel 5.4.");
+         return 6;
+     }
+ 
+     // 25Q4 bumps the kernel requirement up to 5.10
+     // see also: //system/netd/tests/kernel_test.cpp TestKernel510
+-    if (isAtLeast25Q4 && !isAtLeastKernelVersion(5, 10)) {
++    if (isAtLeast25Q4 && !legacySagit && !isAtLeastKernelVersion(5, 10)) {
+         ALOGE("Android 25Q4 requires kernel 5.10.");
+         return 7;
+     }
+@@ -1793,7 +1796,7 @@ static int doLoad(char** argv, char * const envp[]) {
+             ALOGE("bpfGetNextMapId(zero) returned %u (errno %d)", mapId, errno);
+             return 33;
+         }
+-    } else if (isAtLeastKernelVersion(4, 14)) {  // implies S through U QPR2
++    } else if (hasBpfFeatures(4, 14)) {  // implies S through U QPR2
+         // bpfGetNext{Prog,Map}Id require 4.14+
+         // furthermore since we're not running as root, we're not the initial
+         // platform bpfloader, so there may already be some maps & programs.
+@@ -1829,6 +1832,24 @@ static int doLoad(char** argv, char * const envp[]) {
+         // nothing we can do.
+     }
+ 
++    if (legacySagit) {
++        // Probe after the initial empty-id checks. Never substitute a hash map
++        // for the prefix match used to enforce local network access.
++        const uint32_t key[] = {32, 0};
++        uint32_t first[2] = {};
++        const uint32_t value = 1;
++        unique_fd probe(createMap(BPF_MAP_TYPE_LPM_TRIE, sizeof(key), sizeof(value), 1,
++                                  BPF_F_NO_PREALLOC));
++        if (!probe.ok() || bpfGetFdMapId(probe) <= 0 ||
++            writeToMapEntry(probe, key, &value, BPF_NOEXIST) || getFirstMapKey(probe, first) ||
++            memcmp(key, first, sizeof(key)) || deleteMapEntry(probe, first) ||
++            !getFirstMapKey(probe, first) || errno != ENOENT) {
++            ALOGE("sagit requires LPM_TRIE enumeration, deletion and map fd introspection");
++            return 38;
++        }
++        ALOGI("Using sagit network BPF backports, kernel %07x", kernelVer);
++    }
++
+     auto start = steady_clock::now();
+     // Load all ELF objects, create programs and maps, and pin them
+     if (!loadAllObjects()) {
+diff --git a/bpf/netd/BpfHandler.cpp b/bpf/netd/BpfHandler.cpp
+index 9b57548b54d055b1da43c800da88c1d37e168566..0d5efdb0276c1233a1c493acf7459c2ba68a6dc8 100644
+--- a/bpf/netd/BpfHandler.cpp
++++ b/bpf/netd/BpfHandler.cpp
+@@ -39,6 +39,7 @@ using base::Result;
+ using base::unique_fd;
+ using base::WaitForProperty;
+ using bpf::getSocketCookie;
++using bpf::hasBpfFeatures;
+ using bpf::isAtLeastKernelVersion;
+ using bpf::isAtLeastT;
+ using bpf::isAtLeastU;
+@@ -115,12 +116,12 @@ static Result<void> initPrograms(const char* cg2_path) {
+     if (!isAtLeastT) return Error() << "S- platform is unsupported";
+ 
+     // S requires eBPF support which was only added in 4.9, so this should be satisfied.
+-    if (!isAtLeastKernelVersion(4, 9)) {
++    if (!hasBpfFeatures(4, 9)) {
+         return Error() << "kernel version < 4.9.0 is unsupported";
+     }
+ 
+     // U bumps the kernel requirement up to 4.14
+-    if (isAtLeastU && !isAtLeastKernelVersion(4, 14)) {
++    if (isAtLeastU && !hasBpfFeatures(4, 14)) {
+         return Error() << "U+ platform with kernel version < 4.14.0 is unsupported";
+     }
+ 
+@@ -130,12 +131,13 @@ static Result<void> initPrograms(const char* cg2_path) {
+     }
+ 
+     // V bumps the kernel requirement up to 4.19
+-    if (isAtLeastV && !isAtLeastKernelVersion(4, 19)) {
++    if (isAtLeastV && !hasBpfFeatures(4, 19)) {
+         return Error() << "V+ platform with kernel version < 4.19.0 is unsupported";
+     }
+ 
+     // 25Q2 bumps the kernel requirement up to 5.4
+-    if (isAtLeast25Q2 && !isAtLeastKernelVersion(5, 4)) {
++    const bool legacySagit = isAtLeast26Q2 && !bpf::isAtLeast26Q4 && bpf::isSagitBpfBackport();
++    if (isAtLeast25Q2 && !legacySagit && !isAtLeastKernelVersion(5, 4)) {
+         return Error() << "25Q2+ platform with kernel version < 5.4.0 is unsupported";
+     }
+ 
+@@ -154,7 +156,7 @@ static Result<void> initPrograms(const char* cg2_path) {
+     // cgroup if the program is pinned properly.
+     // TODO: delete the if statement once all devices should support cgroup
+     // socket filter (ie. the minimum kernel version required is 4.14).
+-    if (isAtLeastKernelVersion(4, 14)) {
++    if (hasBpfFeatures(4, 14)) {
+         RETURN_IF_NOT_OK(attachProgramToCgroup(CGROUP_INET_CREATE_PROG_PATH,
+                                     cg_fd, BPF_CGROUP_INET_SOCK_CREATE));
+     }
+@@ -167,7 +169,7 @@ static Result<void> initPrograms(const char* cg2_path) {
+     if (isAtLeastV) {
+         // V requires 4.19+, so technically this 2nd 'if' is not required, but it
+         // doesn't hurt us to try to support AOSP forks that try to support older kernels.
+-        if (isAtLeastKernelVersion(4, 19)) {
++        if (hasBpfFeatures(4, 19)) {
+             RETURN_IF_NOT_OK(attachProgramToCgroup(CGROUP_CONNECT4_PROG_PATH,
+                                         cg_fd, BPF_CGROUP_INET4_CONNECT));
+             RETURN_IF_NOT_OK(attachProgramToCgroup(CGROUP_CONNECT6_PROG_PATH,
+@@ -198,7 +200,7 @@ static Result<void> initPrograms(const char* cg2_path) {
+         }
+     }
+ 
+-    if (isAtLeastKernelVersion(4, 19)) {
++    if (hasBpfFeatures(4, 19)) {
+         RETURN_IF_NOT_OK(attachProgramToCgroup(CGROUP_BIND4_PROG_PATH,
+                 cg_fd, BPF_CGROUP_INET4_BIND));
+         RETURN_IF_NOT_OK(attachProgramToCgroup(CGROUP_BIND6_PROG_PATH,
+@@ -220,7 +222,7 @@ static Result<void> initPrograms(const char* cg2_path) {
+     if (isAtLeastV) {
+         // V requires 4.19+, so technically this 2nd 'if' is not required, but it
+         // doesn't hurt us to try to support AOSP forks that try to support older kernels.
+-        if (isAtLeastKernelVersion(4, 19)) {
++        if (hasBpfFeatures(4, 19)) {
+             if (queryProgram(cg_fd, BPF_CGROUP_INET4_CONNECT) <= 0) abort();
+             if (queryProgram(cg_fd, BPF_CGROUP_INET6_CONNECT) <= 0) abort();
+             if (queryProgram(cg_fd, BPF_CGROUP_UDP4_RECVMSG) <= 0) abort();
+@@ -485,7 +487,7 @@ static void mapLockTest(void) {
+ 
+ Result<void> BpfHandler::initMaps() {
+     // bpfLock() requires bpfGetFdMapId which is only available on 4.14+ kernels.
+-    if (bpf::lockingEnabled && isAtLeastKernelVersion(4, 14)) mapLockTest();
++    if (bpf::lockingEnabled && hasBpfFeatures(4, 14)) mapLockTest();
+ 
+     RETURN_IF_NOT_OK(mStatsMapA.init(STATS_MAP_A_PATH));
+     RETURN_IF_NOT_OK(mStatsMapB.init(STATS_MAP_B_PATH));
+diff --git a/bpf/progs/netd.c b/bpf/progs/netd.c
+index 05bdb33d882fd5076bb1df6d39991500b36f9779..15b30e6b387660101b0582c248db8e265cb0eb1e 100644
+--- a/bpf/progs/netd.c
++++ b/bpf/progs/netd.c
+@@ -1004,6 +1004,13 @@ DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 5_4, INF, T, 25Q4)
+     return bpf_traffic_account(skb, INGRESS, KVER_5_4, API(T));
+ }
+ 
++// Android 17 sagit. Keep UID, firewall, VPN, ingress and local-network
++// checks on the pre-socket-storage path. Loopback telemetry needs 5.10.
++DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 4_19, 5_4, 26Q2, 26Q4)
++(struct __sk_buff *skb) {
++    return bpf_traffic_account(skb, INGRESS, KVER_4_19, API(25Q2));
++}
++
+ // Android T/U/V 4.19
+ DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 4_19, 5_4, T, 25Q2)
+ (struct __sk_buff* skb) {
+@@ -1060,6 +1067,13 @@ DEFINE_NETD_BPF_PROG_RANGES(egress, stats, 5_4, INF, T, 25Q4)
+     return bpf_traffic_account(skb, EGRESS, KVER_5_4, API(T));
+ }
+ 
++// Android 17 sagit. Keep UID, firewall, VPN, ingress and local-network
++// checks on the pre-socket-storage path. Loopback telemetry needs 5.10.
++DEFINE_NETD_BPF_PROG_RANGES(egress, stats, 4_19, 5_4, 26Q2, 26Q4)
++(struct __sk_buff *skb) {
++    return bpf_traffic_account(skb, EGRESS, KVER_4_19, API(25Q2));
++}
++
+ // Android T/U/V 4.19
+ DEFINE_NETD_BPF_PROG_RANGES(egress, stats, 4_19, 5_4, T, 25Q2)
+ (struct __sk_buff* skb) {
+
+base-commit: 12221cef10c09c64c8af109a5361e65b13c4c794

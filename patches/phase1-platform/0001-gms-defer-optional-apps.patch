@@ -1,0 +1,41 @@
+From 008b5cb91819a4c52d7360b7c37a8a798c4a6aa6 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Tue, 15 Dec 2026 18:36:00 +0800
+Subject: [PATCH] gms: allow sagit to defer three optional preloads to Play
+
+---
+ common/common-vendor.mk | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/common/common-vendor.mk b/common/common-vendor.mk
+index f9f343e1a61c412f48dbfdc32fc56e0624b68189..d5cf3ba8ed611d656df87167be2c30eb846a5a47 100644
+--- a/common/common-vendor.mk
++++ b/common/common-vendor.mk
+@@ -135,12 +135,9 @@ PRODUCT_PACKAGES += \
+     GoogleTTS \
+     LatinIMEGooglePrebuilt \
+     LocationHistoryPrebuilt \
+-    Maps \
+     MarkupGoogle_v2 \
+     ModuleMetadataGoogle \
+     NgaResources \
+-    Photos \
+-    PrebuiltGmail \
+     SoundAmplifierPrebuilt_v4.91.886631805 \
+     SwitchAccessPrebuilt_1.17.0.877181440 \
+     TrichromeLibrary-Stub \
+@@ -182,6 +179,12 @@ PRODUCT_PACKAGES += \
+     StorageManagerGoogle \
+     TurboAdapter
+ 
++# The Mi 6 has a fixed 5 GiB system partition. Keep the full GMS stack,
++# including MapsDynamite. These user apps can be installed from Play.
++ifneq ($(SAGIT_MINIMAL_GMS),true)
++PRODUCT_PACKAGES += Maps Photos PrebuiltGmail
++endif
++
+ ifneq ($(WITH_GMS_COMMS_SUITE),false)
+ 
+ PRODUCT_COPY_FILES += \
+
+base-commit: 7feb3322ac4a0849f32d8b95e565e73cf6774a20
