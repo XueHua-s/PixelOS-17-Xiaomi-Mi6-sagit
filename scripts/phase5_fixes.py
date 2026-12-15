@@ -184,7 +184,7 @@ def reconcile(tree, checkpoint_patches, fixes, *, reverse=False, check=False, ve
     return report
 
 
-def generated_files(tree, projects):
+def generated_files(tree, projects, record=None):
     """Validate repo's relative links, wildcard directory expansion and ordinary copies."""
     generated = set()
     for name, project in projects.items():
@@ -203,9 +203,20 @@ def generated_files(tree, projects):
             sources = map(Path, glob.iglob(str(source))) if wildcard else (source,)
             for path in sources:
                 output = target / path.name if wildcard else target
-                require(path.resolve(strict=True).is_relative_to(base)
-                        and output.parent.resolve(strict=True) == output.parent,
-                        f"{output} 映射路径异常")
+                require(output.parent.resolve(strict=True) == output.parent, f"{output} 目标目录异常")
+                # This manifest still links extract-all.sh after upstream replaced
+                # it with extract-all.py. Allow only that exact dangling link.
+                if (record and record["manifest"] == "f6569165434bab2e0e5b342d043aa873f66515c4"
+                        and name == "vendor/pixel/extract-utils"
+                        and record["projects"][name] == "1d33f8006c517d40e1cc2266583806d557db4680"
+                        and project.get("name") == "PixelOS-AOSP/android_vendor_pixel_extract-utils"
+                        and project.get("remote") == "gitlab" and item.tag == "linkfile"
+                        and src == "extract-all.sh" and dest == "vendor/pixel/extract-all.sh"):
+                    require(base.is_dir() and base.resolve(strict=True) == base and not os.path.lexists(path),
+                            f"{path} 必须是已核验的上游缺失项")
+                else:
+                    require(path.exists() and path.resolve(strict=True).is_relative_to(base),
+                            f"{output} 来源缺失或路径异常")
                 if item.tag == "copyfile":
                     require(path.is_file() and not path.is_symlink() and output.is_file()
                             and not output.is_symlink() and digest(output) == digest(path),
@@ -243,7 +254,7 @@ def audit(tree, declared, locked, fixes, originals, jobs, resume):
         # Older controllers only left the synced marker on a failed first build.
         tracking = git(manifest, "rev-parse", "--verify", "refs/remotes/origin/seventeen^{commit}")
         require(tracking.decode().strip() == record["manifest"], "上游清单并非已同步的 seventeen")
-    generated = generated_files(tree, projects)
+    generated = generated_files(tree, projects, record)
     allowed = set(series(tree, originals))
     for fix in fixes:
         require(fix.project in projects, f"补丁目标不在清单 {fix.project}")

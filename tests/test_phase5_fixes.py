@@ -174,6 +174,63 @@ class Phase5(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "控制仓提交"):
                 wsl2.verify_inputs(self.tree, self.scripts, controller, report)
 
+    def test_only_pinned_extract_utils_link_may_dangle(self):
+        name = "vendor/pixel/extract-utils"
+        record = {"manifest": "f6569165434bab2e0e5b342d043aa873f66515c4",
+                  "projects": {name: "1d33f8006c517d40e1cc2266583806d557db4680"}}
+        project = ET.fromstring("""
+            <project name="PixelOS-AOSP/android_vendor_pixel_extract-utils" remote="gitlab">
+              <linkfile src="extract-all.sh" dest="vendor/pixel/extract-all.sh"/>
+            </project>""")
+        base = self.tree / name
+        base.mkdir(parents=True)
+        (base / "extract-all.py").touch()
+        source, output = base / "extract-all.sh", base.parent / "extract-all.sh"
+        link = "extract-utils/extract-all.sh"
+        output.symlink_to(link)
+
+        def verify(state=record):
+            return fixes.generated_files(self.tree, {name: project}, state)
+
+        self.assertEqual(verify(), {"vendor/pixel/extract-all.sh"})
+        for state in (None, dict(record, manifest="0" * 40), dict(record, projects={name: "0" * 40})):
+            with self.assertRaises(ValueError):
+                verify(state)
+        source.touch()
+        with self.assertRaises(ValueError):
+            verify()
+        source.unlink()
+        source.symlink_to("missing")
+        with self.assertRaises(ValueError):
+            verify()
+        source.unlink()
+        output.unlink()
+        output.touch()
+        with self.assertRaises(ValueError):
+            verify()
+        for wrong in ("extract-utils/extract-all.py", "./" + link):
+            output.unlink()
+            output.symlink_to(wrong)
+            with self.assertRaises(ValueError):
+                verify()
+        output.unlink()
+        output.symlink_to(link)
+        extra = ET.SubElement(project, "linkfile", src="other", dest="vendor/pixel/other")
+        (base.parent / "other").symlink_to("extract-utils/other")
+        with self.assertRaises(ValueError):
+            verify()
+        project.remove(extra)
+        base.rename(base.with_name("renamed"))
+        base.symlink_to("renamed")
+        with self.assertRaises(ValueError):
+            verify()
+        base.unlink()
+        base.with_name("renamed").rename(base)
+        base.parent.rename(base.parent.with_name("other-parent"))
+        base.parent.symlink_to("other-parent")
+        with self.assertRaises(ValueError):
+            verify()
+
     def test_multiple_device_checkpoints_and_failed_second_project_roll_back(self):
         (self.changes / "series").write_text(self.rows + f"device/sagit {'a' * 40} device.patch\n")
         bundle = fixes.load(self.changes)
