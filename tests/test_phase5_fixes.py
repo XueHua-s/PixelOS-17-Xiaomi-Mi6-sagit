@@ -1,0 +1,187 @@
+"""Real local indexes with a mock repo manifest export. No network or builds."""
+
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import phase5_fixes as fixes
+import wsl2
+
+
+def git(path, *args):
+    return subprocess.check_output(["git", "-C", path, *args])
+
+
+class Phase5(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.tree = self.root / "stage/source"
+        self.snapshot = self.root / "snapshot"
+        self.scripts = self.snapshot / "scripts"
+        self.scripts.mkdir(parents=True)
+        self.originals = self.snapshot / "patches"
+        self.changes = self.root / "phase5-bringup"
+        self.changes.mkdir()
+        original = self.originals / "phase1-bpf-4.4"
+        original.mkdir(parents=True)
+        self.system, self.sys_head = self.project("system/lib", 2)
+        self.device, self.dev_head = self.project("device/sagit", 2)
+        self.other, self.other_head = self.project("other", 0)
+        (original / "base.patch").write_bytes(self.patch(self.system, 1, base=True))
+        (original / "series").write_text("system/lib base.patch\n")
+        git(self.system, "apply", "--index", original / "base.patch")
+        (self.changes / "lib.patch").write_bytes(self.patch(self.system, 2))
+        (self.changes / "device.patch").write_bytes(self.patch(self.device, 1))
+        self.rows = (f"system/lib {self.sys_head} lib.patch\n"
+                     f"device/sagit {self.dev_head} device.patch\n")
+        (self.changes / "series").write_text("# sample\n\n" + self.rows)
+        self.bundle = fixes.load(self.changes)
+
+    def project(self, name, count):
+        path = self.tree / name
+        path.mkdir(parents=True)
+        git(path, "init", "-q", "-b", "seventeen")
+        for key, value in (("user.name", "Test"), ("user.email", "test@example.org"),
+                           ("core.hooksPath", "/dev/null"), ("commit.gpgsign", "false")):
+            git(path, "config", key, value)
+        for n in range(count + 1):
+            (path / "file").write_text(f"revision {n}\n")
+            git(path, "add", "file")
+            git(path, "commit", "-qm", str(n))
+        head = git(path, "rev-parse", f"HEAD~{count}").decode().strip()
+        git(path, "checkout", "--detach", "-q", head)
+        git(path, "update-ref", "refs/remotes/github/seventeen", head)
+        return path, head
+
+    def patch(self, project, n, base=False):
+        return git(project, "format-patch", "--stdout", "--full-index",
+                   *(["--base=HEAD"] if base else []), "-1", f"seventeen~{2-n}")
+
+    def test_order_idempotence_updated_fixes_and_reverse(self):
+        first = git(self.system, "diff", "--cached")
+        report = fixes.reconcile(self.tree, self.originals, self.bundle, check=True)
+        self.assertEqual(git(self.system, "diff", "--cached"), first)
+        self.assertEqual(len(report["applied"]), 2)
+        for _ in range(2):
+            self.assertEqual(fixes.reconcile(self.tree, self.originals, self.bundle), report)
+        self.assertEqual(git(self.system, "show", ":file"), b"revision 2\n")
+        addition = fixes.Fix("device/sagit", self.dev_head, "next.patch", self.patch(self.device, 2))
+        new = fixes.reconcile(self.tree, self.originals, self.bundle + (addition,))
+        self.assertNotEqual(report["series_sha256"], new["series_sha256"])
+        self.assertEqual(git(self.device, "show", ":file"), b"revision 2\n")
+        for _ in range(2):
+            fixes.reconcile(self.tree, self.originals, (), reverse=True)
+        self.assertEqual(git(self.system, "diff", "--cached"), first)
+        self.assertFalse(git(self.device, "status", "--porcelain"))
+
+    def test_reject_wrong_sha_missing_original_and_local_changes(self):
+        bad = self.bundle[0]._replace(base="0" * 40)
+        with self.assertRaises(ValueError):
+            fixes.reconcile(self.tree, self.originals, (bad, self.bundle[1]))
+        self.assertFalse(git(self.device, "status", "--porcelain"))
+        git(self.system, "restore", "--staged", "--worktree", "file")
+        with self.assertRaises(ValueError):
+            fixes.reconcile(self.tree, self.originals, self.bundle)
+        self.assertFalse(git(self.device, "status", "--porcelain"))
+        git(self.system, "apply", "--index", self.originals / "phase1-bpf-4.4/base.patch")
+        fixes.reconcile(self.tree, self.originals, self.bundle)
+        (self.system / "file").write_text("user edit\n")
+        git(self.system, "add", "file")
+        with self.assertRaises(ValueError):
+            fixes.reconcile(self.tree, self.originals, (), reverse=True)
+        self.assertEqual(git(self.system, "show", ":file"), b"user edit\n")
+        self.assertEqual(git(self.device, "show", ":file"), b"revision 1\n")
+
+    def test_invalid_lists_and_unsupported_patch_bases(self):
+        for row in ["device/sagit bad device.patch\n",
+                    f"../sagit {self.dev_head} device.patch\n",
+                    f"device/sagit {self.dev_head} ../device.patch\n",
+                    self.rows + self.rows]:
+            (self.changes / "series").write_text(row)
+            with self.assertRaises(ValueError):
+                fixes.load(self.changes)
+
+    def test_multiple_device_checkpoints_and_failed_second_project_roll_back(self):
+        (self.changes / "series").write_text(self.rows + f"device/sagit {'a' * 40} device.patch\n")
+        bundle = fixes.load(self.changes)
+        original = git(self.system, "diff", "--cached")
+        real = fixes.git
+
+        def fail(project, *args, **kwargs):
+            if project == self.system and args == ("apply", "--index", "-"):
+                raise ValueError("mock index failure")
+            return real(project, *args, **kwargs)
+
+        with patch.object(fixes, "git", side_effect=fail), self.assertRaisesRegex(ValueError, "mock"):
+            fixes.reconcile(self.tree, self.originals, bundle)
+        self.assertFalse(git(self.device, "status", "--porcelain"))
+        self.assertEqual(git(self.system, "diff", "--cached"), original)
+        self.assertFalse((self.tree.parent / fixes.STATE).exists())
+        git(self.device, "apply", "--index", self.changes / "device.patch")
+        report = fixes.reconcile(self.tree, self.originals, bundle)
+        self.assertEqual(len(report["applied"]), 2)
+        self.assertEqual(report["applied"][0]["base"], self.dev_head)
+
+    def manifest(self):
+        repo = self.tree / ".repo"
+        manifest_repo, head = self.project(".repo/manifests", 0)
+        git(manifest_repo, "update-ref", "refs/remotes/origin/seventeen", head)
+        (repo / "project.list").write_text("system/lib\ndevice/sagit\nother\n")
+        (repo / "manifest.xml").write_text('<manifest><include name="default.xml" /></manifest>')
+        local = repo / "local_manifests/sagit.xml"
+        local.parent.mkdir()
+        local.write_text("<manifest/>")
+        manifest = self.snapshot / "sagit.xml"
+        shutil.copy(local, manifest)
+        (self.tree.parent / "synced").touch()
+        prefix = '<manifest><remote name="github" revision="seventeen"/><default remote="github"/>'
+        projects = {"system/lib": self.sys_head, "device/sagit": self.dev_head, "other": self.other_head}
+        self.declared = prefix + "".join(f'<project name="{p}"/>' for p in projects) + "</manifest>"
+        self.locked = prefix + "".join(f'<project name="{p}" revision="{h}"/>'
+                                       for p, h in projects.items()) + "</manifest>"
+        return manifest
+
+    def test_resume_uses_local_manifest_and_rejects_strays_and_changed_heads(self):
+        manifest = self.manifest()
+        result = self.snapshot / "result"
+        result.mkdir()
+
+        def export(args, cwd):
+            if args[0] == "repo":
+                self.assertEqual(args[1], "manifest")
+                args[-1].write_text(self.locked if "-r" in args else self.declared)
+            else:
+                self.assertEqual(Path(args[1]).name, "check_partitions.py")
+
+        def prepare():
+            return wsl2.prepare(self.tree, manifest, self.scripts, result, 2, 1, True)
+
+        with patch.object(wsl2, "run", side_effect=export), patch.object(fixes, "load", return_value=self.bundle), \
+                patch.object(wsl2, "check_gpu") as gpu, patch.object(wsl2, "check_gms_lfs") as lfs:
+            report = prepare()
+            self.assertEqual(prepare(), report)
+            self.assertEqual(gpu.call_count, 2)
+            self.assertEqual(lfs.call_count, 2)
+            for stray in [self.other / "unknown", self.tree / "extra/Android.bp"]:
+                stray.parent.mkdir(exist_ok=True)
+                stray.write_text("unexpected")
+                with self.assertRaises(ValueError):
+                    prepare()
+                stray.unlink()
+            git(self.other, "commit", "--allow-empty", "-qm", "wrong branch")
+            with self.assertRaises(ValueError):
+                prepare()
+            manifest.write_text("<other/>")
+            with self.assertRaisesRegex(ValueError, "清单"):
+                prepare()
+
+
+if __name__ == "__main__":
+    unittest.main()

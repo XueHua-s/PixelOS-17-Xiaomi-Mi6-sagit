@@ -151,7 +151,7 @@ def verify_signature(archive, certificate):
             require(verify.wait() == 0, "OTA 整包签名校验失败")
 
 
-def sign_release(tree, product, keys, result, scripts, profile, commit, initialize):
+def sign_release(tree, product, keys, result, scripts, profile, commit, initialize, report):
     host = tree / "out/host/linux-x86"
     env = dict(os.environ, PATH=str(host / "bin") + os.pathsep + os.environ["PATH"])
     env["ANDROID_HOST_OUT"] = str(host)
@@ -202,6 +202,6 @@ def sign_release(tree, product, keys, result, scripts, profile, commit, initiali
     with ZipFile(archive) as ota:
         metadata = check_ota(ota, result)
     verify_signature(archive, certificate)
-    record = {"profile": profile, "tag": TAGS[profile], "commit": commit, "metadata": metadata,
+    record = {"profile": profile, "tag": TAGS[profile], "commit": commit, "metadata": metadata, "phase5": report,
               "files": {name: digest(result / name) for name in release_files(profile)}}
     (result / "release.json").write_text(json.dumps(record, sort_keys=True, indent=2) + "\n")

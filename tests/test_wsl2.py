@@ -22,10 +22,14 @@ class WslTest(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        current = patch.object(wsl2.fixes, "load", return_value=())
+        self.fixes = current.start()
+        self.addCleanup(current.stop)
         self.work = Path(tmp.name).resolve()
         self.release = self.work / "releases/baseline"
         self.release.mkdir(parents=True)
-        record = dict(profile="baseline", tag=flash.TAGS["baseline"], commit=COMMIT, files={})
+        record = dict(profile="baseline", tag=flash.TAGS["baseline"], commit=COMMIT, files={},
+                      phase5={"series_sha256": wsl2.fixes.fingerprint(()), "applied": []})
         for name in flash.release_files("baseline"):
             target = self.release / name
             target.write_bytes(b"sample")
@@ -91,6 +95,10 @@ class WslTest(unittest.TestCase):
                 wsl2.build("tuned", self.work, self.keys, 1, False)
             with self.assertRaisesRegex(ValueError, "缺少基线真机验收"):
                 wsl2.build("tuned", self.work, self.keys, 1, False, depth=1)
+            with self.assertRaisesRegex(ValueError, "缺少基线真机验收"):
+                wsl2.build("tuned", self.work, self.keys, 1, False, resume=True)
+            with self.assertRaisesRegex(ValueError, "--resume"):
+                wsl2.build("baseline", self.work, self.keys, 1, False, resume=True)
             sync.assert_not_called()
             self.assertEqual(existing.read_bytes(), b"keep")
             self.assertFalse((self.work / "tuned").exists())
@@ -108,6 +116,10 @@ class WslTest(unittest.TestCase):
             with patch("builtins.input", side_effect=["yes"] * 4 + [self.hash[:12]]):
                 wsl2.confirm(self.work)
         wsl2.check_confirmation(self.work)
+        self.fixes.return_value = (wsl2.fixes.Fix("device/sagit", COMMIT, "new.patch", b"new"),)
+        with self.assertRaisesRegex(ValueError, "兼容补丁已变更"):
+            wsl2.build("tuned", self.work, self.keys, 1, False)
+        self.fixes.return_value = ()
         (self.keys / "releasekey.x509.pem").write_bytes(b"different")
         with self.assertRaises(ValueError):
             wsl2.build("tuned", self.work, self.keys, 1, False)

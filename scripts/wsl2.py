@@ -15,6 +15,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 from zipfile import BadZipFile
 
+import phase5_fixes as fixes
 from flash_sagit import TAGS, check_release, digest, require
 from wsl_release import sign_release
 
@@ -171,6 +172,8 @@ def sync(tree, manifest, scripts, jobs, depth=None):
     if local.exists():
         require(local.read_bytes() == manifest.read_bytes(), "已同步的清单与检查点不同")
         if (tree.parent / "synced").exists():
+            if (tree.parent / fixes.STATE).exists():
+                fixes.reconcile(tree, scripts.parent / "patches", (), reverse=True)
             run([*patches, "--reverse"], tree)
             (tree.parent / "synced").unlink()
     init_args = ["repo", "init", "-u", ORIGIN, "-b", "seventeen", "--git-lfs"]
@@ -196,9 +199,49 @@ def sync(tree, manifest, scripts, jobs, depth=None):
     run([sys.executable, scripts / "check_partitions.py", "--root", tree], tree)
 
 
-def confirm(work):
+def prepare(tree, manifest, scripts, result, jobs, depth, resume):
+    if resume:
+        local = tree / ".repo/local_manifests/sagit.xml"
+        require((tree.parent / "synced").is_file() and not (tree.parent / "synced").is_symlink()
+                and not local.is_symlink() and not (tree / ".repo/local_manifest.xml").exists()
+                and list(local.parent.glob("*.xml")) == [local]
+                and local.read_bytes() == manifest.read_bytes(), "缺少完整同步记录或本地清单不匹配")
+        main = tree / ".repo/manifest.xml"
+        if main.is_symlink():
+            require(main.resolve() == tree / ".repo/manifests/default.xml", "不是默认上游清单")
+        else:
+            nodes = list(ET.parse(main).getroot())
+            require(len(nodes) == 1 and nodes[0].tag == "include"
+                    and nodes[0].get("name") == "default.xml", "上游清单入口不符")
+        check_gms_lfs(tree)
+        check_gpu(tree)
+    else:
+        sync(tree, manifest, scripts, jobs, depth)
+    declared = result.parent / "declared.xml"
+    locked = result / "manifest.xml"
+    run(["repo", "manifest", "-o", declared], tree)
+    run(["repo", "manifest", "-r", "-o", locked], tree)
+    originals = scripts.parent / "patches"
+    current = fixes.load()
+    fixes.audit(tree, declared, locked, current, originals, jobs, resume)
+    report = fixes.reconcile(tree, originals, current)
+    run([sys.executable, scripts / "check_partitions.py", "--root", tree], tree)
+    return report
+
+
+def baseline_identity(work):
     release = work / "releases/baseline"
     identity = check_release(release, "baseline", checkpoint("baseline"))
+    info = json.loads((release / "release.json").read_text())
+    current = fixes.load()
+    if current or "phase5" in info:
+        require(info.get("phase5", {}).get("series_sha256") == fixes.fingerprint(current),
+                "兼容补丁已变更，请重新编译并实机验收基线")
+    return identity
+
+
+def confirm(work):
+    identity = baseline_identity(work)
     require(sys.stdin.isatty(), "真机验收需要用户在交互式终端确认")
     print("仅在刷入这份基线完整系统并通过真机验证后确认。仅临时启动 boot.img 不算通过。")
     print(f"基线清单 SHA-256 {identity}")
@@ -218,14 +261,13 @@ def check_confirmation(work):
     marker = work / "baseline-confirmed.json"
     require(marker.is_file() and not marker.is_symlink(), "缺少基线真机验收，请先运行 build_wsl2.sh confirm")
     approval = json.loads(marker.read_text())
-    release = work / "releases/baseline"
-    identity = check_release(release, "baseline", checkpoint("baseline"))
+    identity = baseline_identity(work)
     require(approval.get("sha256") == identity and
             all(approval.get(k) is True for k in ("boot", "wifi", "touch", "audio")),
             "缺少与当前基线匹配的真机确认")
 
 
-def build(profile, work, keys, jobs, initialize, depth=None):
+def build(profile, work, keys, jobs, initialize, depth=None, resume=False):
     if profile == "tuned":
         check_confirmation(work)
         require(not initialize, "调优版必须沿用基线密钥")
@@ -234,6 +276,9 @@ def build(profile, work, keys, jobs, initialize, depth=None):
     commit = checkpoint(profile)
     stage = work / profile
     require(ext4(stage) == stage, f"工作路径不应重定向 {stage}")
+    if resume:
+        require((stage / "checkpoint").is_file() and (stage / "synced").is_file(),
+                "--resume 需要已经完整同步的同一工作区")
     stage.mkdir(exist_ok=True)
     marker = stage / "checkpoint"
     require(not marker.is_symlink(), "检查点不能是符号链接")
@@ -246,16 +291,15 @@ def build(profile, work, keys, jobs, initialize, depth=None):
                  work / "releases"):
         require(ext4(path) == path, f"工作路径不应重定向 {path}")
     tree.mkdir(exist_ok=True)
-    if profile == "baseline":
-        (work / "baseline-confirmed.json").unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(dir=stage) as temp:
         scratch = Path(temp)
         manifest = snapshot(profile, commit, scratch)
         scripts = scratch / "scripts"
-        sync(tree, manifest, scripts, jobs, depth)
         result = scratch / "result"
         result.mkdir()
-        run(["repo", "manifest", "-r", "-o", result / "manifest.xml"], tree)
+        report = prepare(tree, manifest, scripts, result, jobs, depth, resume)
+        if profile == "baseline":
+            (work / "baseline-confirmed.json").unlink(missing_ok=True)
         log = stage / f"build-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
         print(f"构建日志 {log}", flush=True)
         with log.open("x") as stream:
@@ -264,7 +308,7 @@ def build(profile, work, keys, jobs, initialize, depth=None):
         product = tree / "out/target/product/sagit"
         run([sys.executable, scripts / "check_partitions.py", "--root", tree,
              "--product-out", product], tree)
-        sign_release(tree, product, keys, result, scripts, profile, commit, initialize)
+        sign_release(tree, product, keys, result, scripts, profile, commit, initialize, report)
         destination = work / "releases" / profile
         destination.parent.mkdir(exist_ok=True)
         if destination.exists():
@@ -285,11 +329,13 @@ def main():
     parser.add_argument("--init-keys", action="store_true", help="create missing release keys for baseline")
     parser.add_argument("--depth", type=int, choices=[1],
                         help="request shallow Git history for every project, with complete source files")
+    parser.add_argument("--resume", action="store_true", help="verify the synchronized tree and rebuild offline")
     args = parser.parse_args()
     action = {v: k for k, v in TAGS.items()}.get(args.action, args.action)
     require(not args.install or action == "setup", "--install 仅用于 setup")
     require(not args.init_keys or action == "baseline", "--init-keys 仅用于基线")
     require(args.depth is None or action in TAGS, "--depth=1 仅用于 baseline 或 tuned 构建")
+    require(not args.resume or action in TAGS, "--resume 仅用于 baseline 或 tuned 构建")
     check_host()
     import fcntl
     # WSL appends Windows tools and directories containing spaces by default.
@@ -325,15 +371,17 @@ def main():
                 os.environ.pop(name)
         os.environ.update(TMPDIR=str(work), LANG="C.UTF-8", LC_ALL="C.UTF-8",
                           GIT_TERMINAL_PROMPT="0")
+        if args.resume:
+            os.environ.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="file")
         for key in ("user.name", "user.email"):
             require(output("git", "config", "--get", key, cwd=work), f"缺少 git {key}")
         check_lfs_filters(work)
         if action != "setup":
-            build(action, work, keys, jobs, args.init_keys, args.depth)
+            build(action, work, keys, jobs, args.init_keys, args.depth, args.resume)
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, EOFError, BadZipFile, ValueError, KeyError, subprocess.CalledProcessError) as error:
+    except (OSError, EOFError, BadZipFile, ET.ParseError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         sys.exit(f"WSL2 操作已停止，保留现场。{error}")

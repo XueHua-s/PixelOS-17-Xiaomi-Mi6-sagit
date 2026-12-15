@@ -32,14 +32,14 @@ def child(root, name):
     return resolved
 
 
-def series(root):
+def series(root, patch_root=PATCHES):
     """Each row is a repo project path and a patch relative to that series."""
     projects = {}
     listed = set()
     # A checkpoint includes only its own and earlier platform series.
     for name in ("phase1-bpf-4.4", "phase1-platform", "phase2-platform",
                  "phase3-platform", "phase4-platform"):
-        directory = PATCHES / name
+        directory = patch_root / name
         if name.endswith("-platform") and not directory.exists():
             continue
         index = directory / "series"
