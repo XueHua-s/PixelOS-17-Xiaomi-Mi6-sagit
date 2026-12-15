@@ -1,3 +1,5 @@
 frameworks/hardware/interfaces 9de6d032a248523c22d0bd86e224d1762355c41e 0001-restore-displayservice-hidl-client.patch
 system/tools/hidl 5d0e05e6535fea94a674a359102bdd42944714f4 0002-recognize-frozen-displayservice-hidl.patch
 build/soong aab938fb55b676d1f35408f5c3fd419384e05cdd 0003-sagit-bound-soong-graph-memory.patch
+device/xiaomi/msm8998-common 229d701bd8649303a884c39bb73a50000da427c7 0004-restore-xiaomidoze-settings.patch
+device/xiaomi/msm8998-common bb6c98e2f1348c45efe3234f1d0caf1fd469d80e 0004-restore-xiaomidoze-settings.patch

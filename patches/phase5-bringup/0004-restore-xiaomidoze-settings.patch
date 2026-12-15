@@ -1,0 +1,112 @@
+From 9c08ab70d9773b57163e5df47314e0c2ee27d662 Mon Sep 17 00:00:00 2001
+From: Sagit Build <sagit-build@localhost>
+Date: Wed, 16 Dec 2026 07:05:16 +0800
+Subject: [PATCH] XiaomiDoze: restore help and bind the ambient display switch
+
+Reuse localized DeviceSettings strings present on Android 17. Initialize
+the non-persistent main switch from the secure setting, then handle
+the preference change once and let MainSwitchPreference commit the
+checked state. A rejected write leaves gesture controls unchanged.
+---
+ .../settings/doze/DozeSettingsFragment.java   | 41 +++++++++++--------
+ 1 file changed, 23 insertions(+), 18 deletions(-)
+
+diff --git a/doze/src/org/lineageos/settings/doze/DozeSettingsFragment.java b/doze/src/org/lineageos/settings/doze/DozeSettingsFragment.java
+index 8a0015aa80484e70192e7eda9f26dd2b5190811d..aa2f6e7fdce47335615de406de35ca79f7e52c57 100644
+--- a/doze/src/org/lineageos/settings/doze/DozeSettingsFragment.java
++++ b/doze/src/org/lineageos/settings/doze/DozeSettingsFragment.java
+@@ -25,7 +25,6 @@ import android.content.DialogInterface;
+ import android.content.SharedPreferences;
+ import android.os.Bundle;
+ import android.os.Handler;
+-import android.widget.CompoundButton;
+ 
+ import androidx.preference.Preference;
+ import androidx.preference.PreferenceCategory;
+@@ -35,7 +34,7 @@ import androidx.preference.SwitchPreferenceCompat;
+ import com.android.settingslib.widget.MainSwitchPreference;
+ 
+ public class DozeSettingsFragment extends PreferenceFragment implements
+-        Preference.OnPreferenceChangeListener, CompoundButton.OnCheckedChangeListener {
++        Preference.OnPreferenceChangeListener {
+ 
+     private MainSwitchPreference mSwitchBar;
+ 
+@@ -56,27 +55,29 @@ public class DozeSettingsFragment extends PreferenceFragment implements
+             showHelp();
+         }
+ 
+-        boolean dozeEnabled = DozeUtils.isDozeEnabled(getActivity());
+-
+         mWakeOnGesturePreference = (SwitchPreferenceCompat) findPreference(DozeUtils.WAKE_ON_GESTURE_KEY);
+-        mWakeOnGesturePreference.setEnabled(dozeEnabled);
+         mWakeOnGesturePreference.setOnPreferenceChangeListener(this);
+ 
+         PreferenceCategory proximitySensorCategory =
+                 (PreferenceCategory) getPreferenceScreen().findPreference(DozeUtils.CATEG_PROX_SENSOR);
+ 
+         mPickUpPreference = (SwitchPreferenceCompat) findPreference(DozeUtils.GESTURE_PICK_UP_KEY);
+-        mPickUpPreference.setEnabled(dozeEnabled);
+         mPickUpPreference.setOnPreferenceChangeListener(this);
+ 
+         mHandwavePreference = (SwitchPreferenceCompat) findPreference(DozeUtils.GESTURE_HAND_WAVE_KEY);
+-        mHandwavePreference.setEnabled(dozeEnabled);
+         mHandwavePreference.setOnPreferenceChangeListener(this);
+ 
+         mPocketPreference = (SwitchPreferenceCompat) findPreference(DozeUtils.GESTURE_POCKET_KEY);
+-        mPocketPreference.setEnabled(dozeEnabled);
+         mPocketPreference.setOnPreferenceChangeListener(this);
+ 
++        // Settings.Secure.DOZE_ENABLED is the source of truth for the main switch.
++        boolean dozeEnabled = DozeUtils.isDozeEnabled(getActivity());
++        mSwitchBar = (MainSwitchPreference) findPreference("doze_enable");
++        mSwitchBar.setPersistent(false);
++        mSwitchBar.setChecked(dozeEnabled);
++        mSwitchBar.setOnPreferenceChangeListener(this);
++        setGesturePreferencesEnabled(dozeEnabled);
++
+         // Hide proximity sensor related features if the device doesn't support them
+         if (!DozeUtils.getProxCheckBeforePulse(getActivity())) {
+             getPreferenceScreen().removePreference(proximitySensorCategory);
+@@ -85,18 +86,20 @@ public class DozeSettingsFragment extends PreferenceFragment implements
+ 
+     @Override
+     public boolean onPreferenceChange(Preference preference, Object newValue) {
+-        mHandler.post(() -> DozeUtils.checkDozeService(getActivity()));
++        Activity activity = getActivity();
++        if (activity == null) return false;
++        if (preference == mSwitchBar) {
++            boolean enabled = (Boolean) newValue;
++            if (!DozeUtils.enableDoze(activity, enabled)) return false;
++            setGesturePreferencesEnabled(enabled);
++        }
+ 
++        // Gesture preferences persist their values after this callback returns.
++        mHandler.post(() -> DozeUtils.checkDozeService(activity));
+         return true;
+     }
+ 
+-    @Override
+-    public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+-        DozeUtils.enableDoze(getActivity(), isChecked);
+-        DozeUtils.checkDozeService(getActivity());
+-
+-        mSwitchBar.setChecked(isChecked);
+-
++    private void setGesturePreferencesEnabled(boolean isChecked) {
+         mWakeOnGesturePreference.setEnabled(isChecked);
+         mPickUpPreference.setEnabled(isChecked);
+         mHandwavePreference.setEnabled(isChecked);
+@@ -105,8 +108,10 @@ public class DozeSettingsFragment extends PreferenceFragment implements
+ 
+     private void showHelp() {
+         AlertDialog helpDialog = new AlertDialog.Builder(getActivity())
+-                .setTitle(R.string.doze_settings_help_title)
+-                .setMessage(R.string.doze_settings_help_text)
++                .setTitle(R.string.ambient_display_gestures_title)
++                .setMessage(getString(R.string.ambient_display_enable_summary) + "\n\n"
++                        + getString(R.string.wake_on_gesture_title) + "\n"
++                        + getString(R.string.wake_on_gesture_summary))
+                 .setPositiveButton(R.string.dialog_ok,
+                         (dialog, which) -> {
+                             getActivity()
