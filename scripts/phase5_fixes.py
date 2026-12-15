@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import NamedTuple
@@ -230,6 +231,20 @@ def generated_files(tree, projects, record=None):
     return generated
 
 
+def check_build_status(path):
+    # PixelOS build/soong/ui/terminal/simple_status.go writes this in the source root.
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= 64,
+            "build_status.txt 必须是独立的小型常规文件")
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        opened = os.fstat(stream.fileno())
+        require(os.path.samestat(info, opened) and opened.st_nlink == 1, "build_status.txt 已变化")
+        match = re.fullmatch(rb"(0|[1-9]\d{0,18})/([1-9]\d{0,18}),(0|[1-9]\d{0,2})\n", stream.read(65))
+    require(match, "build_status.txt 格式不符")
+    done, total, percent = map(int, match.groups())
+    require(done <= total < 2**63 and percent == 100 * done // total, "build_status.txt 进度不符")
+
+
 def audit(tree, declared, locked, fixes, originals, jobs, resume):
     """Check every checkout against both the declared ref and repo manifest -r."""
     from concurrent.futures import ThreadPoolExecutor
@@ -295,7 +310,9 @@ def audit(tree, declared, locked, fixes, originals, jobs, resume):
     for parent, dirs, files in os.walk(tree):
         for entry in dirs[:] + files:
             name = str((Path(parent) / entry).relative_to(tree))
-            if name in projects or name in generated or name in {".repo", "out"}:
+            if name == "build_status.txt":
+                check_build_status(tree / name)
+            elif name in projects or name in generated or name in {".repo", "out"}:
                 if entry in dirs:
                     dirs.remove(entry)
             else:

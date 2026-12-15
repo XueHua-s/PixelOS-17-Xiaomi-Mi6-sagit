@@ -3,6 +3,7 @@
 from pathlib import Path
 import shutil
 import subprocess
+import os
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -16,6 +17,31 @@ import wsl2
 
 def git(path, *args):
     return subprocess.check_output(["git", "-C", path, *args])
+
+
+class SoongStatus(unittest.TestCase):
+    def test_regular_single_link_and_integer_progress_only(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "build_status.txt"
+            for text in (b"1/1,100\n", b"1/3,33\n", b"0/7,0\n", b"37216/65535,56\n"):
+                path.write_bytes(text)
+                fixes.check_build_status(path)
+            for text in (b"", b"0/0,0\n", b"1/3,34\n", b"2/1,200\n", b"01/1,100\n",
+                         b"1/1,100", b"1/1,100\r\n", b"1/1,100\nextra", b"x" * 65):
+                path.write_bytes(text)
+                with self.assertRaises(ValueError):
+                    fixes.check_build_status(path)
+            path.unlink()
+            other = Path(tmp) / "other"
+            other.write_bytes(b"1/1,100\n")
+            for create in (lambda: path.symlink_to(other), lambda: os.link(other, path), lambda: os.mkfifo(path)):
+                create()
+                with self.assertRaises(ValueError):
+                    fixes.check_build_status(path)
+                path.unlink()
+            path.mkdir()
+            with self.assertRaises(ValueError):
+                fixes.check_build_status(path)
 
 
 class Phase5(unittest.TestCase):
@@ -290,12 +316,13 @@ class Phase5(unittest.TestCase):
                 patch.object(fixes, "committed", return_value=("a" * 40, self.bundle)), \
                 patch.object(wsl2, "check_gpu") as gpu, patch.object(wsl2, "check_gms_lfs") as lfs:
             report = prepare()
+            (self.tree / "build_status.txt").write_bytes(b"1/1,100\n")
             self.assertEqual(prepare(), report)
             self.assertEqual(gpu.call_count, 2)
             self.assertEqual(lfs.call_count, 2)
-            for stray in [self.other / "unknown", self.tree / "extra/Android.bp"]:
+            for stray in [self.other / "unknown", self.tree / "extra/Android.bp", self.tree / "extra/build_status.txt"]:
                 stray.parent.mkdir(exist_ok=True)
-                stray.write_text("unexpected")
+                stray.write_text("1/1,100\n" if stray.name == "build_status.txt" else "unexpected")
                 with self.assertRaises(ValueError):
                     prepare()
                 stray.unlink()
