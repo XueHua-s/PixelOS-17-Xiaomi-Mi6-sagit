@@ -1,0 +1,6 @@
+fs/proc/base.c
+fs/proc/task_mmu.c
+mm/pagewalk.c
+mm/rmap.c
+mm/page_io.c
+drivers/cpufreq/sagit_game_vote.c

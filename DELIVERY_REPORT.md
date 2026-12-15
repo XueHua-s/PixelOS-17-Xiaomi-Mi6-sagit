@@ -1,0 +1,65 @@
+# 小米 6 PixelOS 17 交付报告
+
+2026-12-15 · 源码与静态验收
+
+**交付范围为 Stage A 源码、补丁、检查工具和 Windows 构建流程。** Windows x64 可以通过 SSH 访问，首次检查时 WSL 和虚拟机平台均未启用。尚未在 WSL2 同步或编译，未生成真实密钥、签名 ZIP、boot.img 或 recovery.img，未刷机。当前不能据此认定系统可启动、分区余量充足或性能已有提升。
+
+## 取用方式
+
+| 仓库 | 目标路径 |
+| --- | --- |
+| [pixelos-sagit](https://github.com/XueHua-s/pixelos-sagit/tree/seventeen-tuned) | 清单、补丁与控制脚本 |
+| [android_device_xiaomi_sagit](https://github.com/XueHua-s/android_device_xiaomi_sagit/tree/seventeen-tuned) | device/xiaomi/sagit |
+| [android_device_xiaomi_msm8998-common](https://github.com/XueHua-s/android_device_xiaomi_msm8998-common/tree/seventeen-tuned) | device/xiaomi/msm8998-common |
+| [android_kernel_xiaomi_msm8998](https://github.com/XueHua-s/android_kernel_xiaomi_msm8998/tree/seventeen-tuned) | kernel/xiaomi/msm8998 |
+
+四仓均使用同名检查点。基线分支 `seventeen` 保留在 `checkpoint-phase1-bringup`。优化分支按 `checkpoint-phase2-power-mem`、`checkpoint-phase3-perf-thermal`、`checkpoint-phase4-gamemode` 递进。未改动的项目可沿用上个检查点的提交。构建入口从优化分支运行，自动取对应主仓标签中的清单和补丁。不要将最新优化补丁应用到基线工作树。
+
+- [优化明细与回退依据](CHANGELOG_OPTIMIZATIONS.md)
+- [WSL2 环境、签名、Mac 或 Windows USB 操作及排错](WINDOWS_BUILD_GUIDE.md)
+- [基线兼容边界](docs/phase1.md) · [休眠与内存](docs/phase2.md) · [温控及硬件限制](docs/phase3.md)
+- [基线内核](patches/phase1-bpf-4.4/README.md) · [冻结与唤醒](patches/phase2-kernel/README.md) · [调度与网络](patches/phase3-kernel/README.md) · [游戏限时投票与回收](patches/phase4-kernel/README.md)
+
+## 逐项验收
+
+“静态通过”指所列源代码或模拟路径通过检查。右栏均为后续实机或构建验收条件。
+
+| 项目 | Stage A 已检查 | Stage B 尚需证据 |
+| --- | --- | --- |
+| 主清单与依赖 | 设备标签、平台 SHA、vendor 引用、HAL 路径、补丁可逆 | 完整 repo 清单、LFS、40 个 GPU 文件哈希 |
+| 分区与 GMS | 固定分区预算、安装集合、签名脚本的拒绝条件 | 实际展开尺寸、预装集合、首次设置与商店 |
+| 内核与 BPF | Kconfig、ARM64 语法、Binder、旧内核 BPF 分支 | 链接、JIT、加载器、网络策略、VPN、跨用户回环限制 |
+| F2FS 与加密 | fstab、fs_mgr、vold、密钥生命周期模型 | 格式化工具兼容、解锁、重启与凭据数据 |
+| HAL 与 SELinux | XML、FCM 5、VINTF 结构、用户和调试策略预查 | 目标策略和完整 VINTF、avc 日志、相机、RIL、指纹、音频 |
+| Freezer 与 Doze | v1/v2、冻结与迁移、资源读取、静止路径预算 | 冻结行为、休眠驻留、通知到达率、解锁恢复 |
+| 五类网络唤醒 | 精确名称、掩码、撤销和两种持锁路径 | 厂商实际名称、过滤计数、弱网重连 |
+| 6 GB 内存 | LZ4、ZSTD、3 GiB ZRAM、PSI、ART 参数 | 压缩比、压力曲线、LMKD 误杀和启动速度 |
+| GPU 与显示 | 三份最终 DTB、Adreno Idler、KGSL、VSync 偏移 | 图形驱动、SkiaGL、Vulkan、帧时间分布 |
+| 温控与充电 | TSENS 源码和中断未改，附加双档仅收紧限频 | 传感器单位、Thermal HAL 上报、原厂策略和硬件保护资料 |
+| CPU、I/O、网络 | schedutil、PELT、cpuset、schedtune、BFQ、触控、BBR、fq_codel、logd | 真实队列、触控延迟、吞吐、断流与待机成本 |
+| 可选编译参数 | 两份补丁独立、组合与撤销检查，默认未启用 | 对应 LLVM 工具链探测及目标链接 |
+| 游戏与免打扰 | 原生 GameManager、三档、加载期限、Wi-Fi、渲染、通知例外及退出模拟 | 设置入口、档位持久化、驱动响应、来电及异常退出 |
+| 游戏内存与维护 | AMS 白名单、LMKD 额外高水位判断、匿名页限制、JobScheduler 延期 | 微信/QQ、多用户、真实更新组件、dexopt 续跑、后台恢复 |
+| WSL2 与刷机 | 环境门槛、检查点隔离、签名和刷机负例测试 | 首次完整构建、签名链、临时启动、卡刷及产物 SHA-256 |
+
+## 本机验证
+
+在同名四仓标签的工作区，按[基线依赖说明](docs/phase1.md)准备工具，另需 pkg-config、json-c 和支持 C++17 的宿主编译器。运行以下两条命令。第一条仅补齐锁定的浅层参考文件，第二条为离线静态门控。
+
+```sh
+python3 -B tools/prepare_refs.py
+python3 -B tools/verify_tuned.py
+```
+
+检查覆盖 254 项有效内核设置、181 个 ARM64 C 翻译单元、3 个设备树变体、37 项 Python 测试及 Java/C/C++ 宿主模拟。15 份补丁覆盖 12 个 Android 项目，先做预检，再在临时副本重复应用并撤销，涉及 37 个文件。四组附加策略检查各覆盖 139 条本地和新增授权。选择集和模拟环境不能替代完整 Soong 编译、链接或目标策略编译。原有内核工具、CPU 掩码、链接器与设备树告警详见 Phase 3。本次还出现了 mm/rmap.c 的旧指针转枚举告警，以及 json-c 库与宿主部署目标版本不同的提示。
+
+## 必须保留的实机门控
+
+1. 在 Windows x64 的 WSL2 Ubuntu 22.04 或 24.04 原生 ext4 准备至少 450 GB 可用空间和 48 GB RAM 加交换空间。还要检查承载虚拟磁盘的 Windows 卷。源码、输出及密钥不得位于 Windows 挂载目录。
+2. 按指南只构建基线，检查固件断言、VINTF、签名、分区和哈希。核对型号为 sagit、引导程序解锁状态和机外备份。未经批准不解锁、不格式化、不安装。静态布局不需要改 GPT 或创建 super。旧 ext4/ICE 迁移到 F2FS 会清空内部存储。
+3. 经允许后使用匹配的恢复环境安装基线。单独临时启动 boot.img 只能测试内核与当前系统的组合。**必须暂停，等待用户确认基线实际进入桌面，Wi-Fi、触控与声音均正常。** 记录验收时绑定该次基线产物哈希。任一失败先抓日志、修复并重新验证。
+4. 仅在确认后构建调优版并复核签名、包内容及同一套密钥。依次检查休眠推送、内存、温控、游戏模式。使用 `tools/probe_sagit.py` 只读采样，不能以软件读数证明 95–100°C 硬件断电点，也不得主动过热测试。
+
+## 尚未关闭的问题
+
+硬件保护阈值、历史闭源组件兼容性、按分区的真实可用空间和启动结果仍待验证。未加入 767 MHz 或更高的 GPU 档。缺少硬件证据时维持原有 GPU 表和厂商热保护。MGLRU、Uclamp 与全内核 LTO 未启用。GMS 更新按已知作业类别识别，不能保证覆盖所有厂商调度路径。Wi-Fi 低延迟和共享小核上的后台降频均需要实测。没有可分发的成品或运行成绩。

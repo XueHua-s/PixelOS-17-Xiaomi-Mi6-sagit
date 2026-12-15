@@ -8,11 +8,13 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 import check_perf
+import check_game
+import check_game_java
 import prepare_refs
 import check_common as base
 from check_common import ROOT, COMMON, SAGIT, KERNEL, REF, GMS, require, run
 
-CHECKPOINT = "checkpoint-phase3-perf-thermal"
+CHECKPOINT = "checkpoint-phase4-gamemode"
 FRAMEWORK = prepare_refs.source("android_frameworks_base")
 
 
@@ -88,6 +90,8 @@ def post_boot():
 
 def platform(tree):
     check_perf.logging(tree)
+    check_game.check(tree)
+    check_game_java.check(tree)
     google = "common/proprietary/product/etc/sysconfig/google.xml"
     orig = ET.parse(REF / base.PROJECTS[GMS] / google).getroot()
     actual = ET.parse(tree / GMS / google).getroot()
@@ -173,7 +177,7 @@ def kernel_power():
 
 
 def main():
-    base.run_checks(CHECKPOINT, platform, "patches/phase3-kernel/check-kernel.sh")
+    base.run_checks(CHECKPOINT, platform, "patches/phase4-kernel/check-kernel.sh")
     power()
     post_boot()
     memory()

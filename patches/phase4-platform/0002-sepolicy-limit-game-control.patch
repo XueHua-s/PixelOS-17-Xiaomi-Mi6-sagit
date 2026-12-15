@@ -1,0 +1,78 @@
+From 1ca741e6ee5389bbbb07b9e7773e2f202017628f Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Tue, 15 Dec 2026 20:01:20 +0800
+Subject: [PATCH] sagit: restrict game state publication to system_server
+
+Use private policy for the power lease and keep app identities local
+to the system partition. Do not add public platform types.
+---
+ private/hal_power.te      | 1 +
+ private/lmkd.te           | 1 +
+ private/property.te       | 4 ++++
+ private/property_contexts | 4 ++++
+ private/system_server.te  | 2 ++
+ 5 files changed, 12 insertions(+)
+
+diff --git a/private/hal_power.te b/private/hal_power.te
+index 1eb10a15aadd60e02de697a7a05c5babbeb2a470..36d1dcdf2506200a46dc2d5490047a26465950a8 100644
+--- a/private/hal_power.te
++++ b/private/hal_power.te
+@@ -10,3 +10,4 @@ binder_call(hal_power_client, servicemanager)
+ 
+ # power HAL sets dex2oat performance tuning properties
+ set_prop(hal_power_server, dalvik_dynamic_config_prop)
++get_prop(hal_power_server, sagit_game_prop)
+diff --git a/private/lmkd.te b/private/lmkd.te
+index 97dc398b88aea5464b1317031846f0c04ce4f78e..5b3110d8d2c63710758f946ef51fc20fbbbc10d6 100644
+--- a/private/lmkd.te
++++ b/private/lmkd.te
+@@ -5,6 +5,7 @@ init_daemon_domain(lmkd)
+ 
+ # Set sys.lmk.* properties.
+ set_prop(lmkd, system_lmk_prop)
++get_prop(lmkd, sagit_game_memory_prop)
+ 
+ # Set lmkd.* properties.
+ set_prop(lmkd, lmkd_prop)
+diff --git a/private/property.te b/private/property.te
+index 762f92d03f65ce56f96e1fe3575ab4e97c28ac1c..f1c0c0b0569b937858ff1b3dacee3184e53a6d50 100644
+--- a/private/property.te
++++ b/private/property.te
+@@ -1,4 +1,8 @@
+ # Properties used only in /system
++system_internal_prop(sagit_game_memory_prop)
++system_restricted_prop(sagit_game_prop)
++neverallow { domain -init -system_server } { sagit_game_memory_prop sagit_game_prop }:property_service set;
++
+ system_internal_prop(adb_timeout_prop)
+ system_internal_prop(adbd_prop)
+ system_internal_prop(adbd_tradeinmode_prop)
+diff --git a/private/property_contexts b/private/property_contexts
+index 38f3fea1e83db3634cdb174eb6c5f6339a660b0e..9df6a1dc7599a5687b6985dda3ec77948f20274e 100644
+--- a/private/property_contexts
++++ b/private/property_contexts
+@@ -1,5 +1,9 @@
+ ##########################
+ # property service keys
++ro.sagit.game.enabled       u:object_r:sagit_game_memory_prop:s0 exact bool
++sys.sagit.game.compact      u:object_r:sagit_game_memory_prop:s0 exact string
++sys.sagit.game.reclaim      u:object_r:sagit_game_memory_prop:s0 exact string
++sys.sagit.game.lease        u:object_r:sagit_game_prop:s0 exact string
+ #
+ #
+ net.rmnet               u:object_r:net_radio_prop:s0
+diff --git a/private/system_server.te b/private/system_server.te
+index 355e5b9a212464c42367bb03cb7240208f86a91b..b0827ce9645b29d9b3e89b35c8f024d2f41398f4 100644
+--- a/private/system_server.te
++++ b/private/system_server.te
+@@ -820,6 +820,8 @@ allow system_server server_configurable_flags_data_file:file r_file_perms;
+ 
+ # Property Service write
+ set_prop(system_server, system_prop)
++set_prop(system_server, sagit_game_prop)
++set_prop(system_server, sagit_game_memory_prop)
+ set_prop(system_server, bootanim_system_prop)
+ set_prop(system_server, bluetooth_prop)
+ set_prop(system_server, exported_system_prop)
+
+base-commit: 99c58a7cc9a44fe33c93808452d018e756d84753

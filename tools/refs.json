@@ -27,6 +27,46 @@
     ],
     "url": "https://github.com/PixelOS-AOSP/android_external_freetype.git"
   },
+  "android_frameworks_base": {
+    "sha": "1d1b7f8bdd3b157764b41d3ae7f2dd3746ee4189",
+    "sparse": [
+      "/services/core/java/com/android/server/app/GameManagerService.java",
+      "/services/core/java/com/android/server/app/GameServiceController.java",
+      "/services/core/java/com/android/server/am/ActivityManagerService.java",
+      "/services/core/java/com/android/server/am/ProcessList.java",
+      "/services/core/java/com/android/server/am/ProcessRecord.java",
+      "/services/core/java/com/android/server/am/CachedAppOptimizer.java",
+      "/services/core/java/com/android/server/am/LmkdConnection.java",
+      "/services/core/java/com/android/server/power/PowerManagerService.java",
+      "/services/core/java/com/android/server/notification/ZenModeHelper.java",
+      "/services/core/java/com/android/server/notification/NotificationManagerService.java",
+      "/services/core/Android.bp",
+      "/services/core/jni/com_android_server_am_CachedAppOptimizer.cpp",
+      "/core/java/android/app/ActivityManagerInternal.java",
+      "/core/java/android/app/GameManager.java",
+      "/core/java/android/app/NotificationManager.java",
+      "/core/java/android/app/AutomaticZenRule.java",
+      "/core/java/android/os/PowerManagerInternal.java",
+      "/core/java/android/os/Process.java",
+      "/core/java/android/service/notification/Condition.java",
+      "/apex/jobscheduler/service/java/com/android/server/job/JobSchedulerService.java",
+      "/apex/jobscheduler/service/java/com/android/server/job/restrictions/JobRestriction.java",
+      "/apex/jobscheduler/service/java/com/android/server/job/restrictions/ThermalStatusRestriction.java",
+      "/apex/jobscheduler/service/java/com/android/server/job/controllers/JobStatus.java",
+      "/services/core/java/com/android/server/am/psc/OomAdjuster.java",
+      "/services/core/java/com/android/server/am/psc/Constants.java",
+      "/services/core/java/com/android/server/am/psc/ProcessRecordInternal.java",
+      "/services/core/java/com/android/server/am/psc/ProcessStateController.java",
+      "/services/core/java/com/android/server/am/ProcessCachedOptimizerRecord.java",
+      "/services/core/java/com/android/server/notification/NotificationAttentionHelper.java",
+      "/services/core/java/com/android/server/notification/NotificationRecord.java",
+      "/services/core/java/com/android/server/notification/ZenModeExtractor.java",
+      "/services/core/java/com/android/server/wm/WindowProcessController.java",
+      "/apex/jobscheduler/framework/java/com/android/server/job/JobSchedulerInternal.java",
+      "/services/Android.bp"
+    ],
+    "url": "https://github.com/PixelOS-AOSP/android_frameworks_base.git"
+  },
   "android_packages_modules_Connectivity": {
     "sha": "12221cef10c09c64c8af109a5361e65b13c4c794",
     "sparse": [
@@ -71,6 +111,10 @@
       "/logd/README.property.md"
     ],
     "url": "https://github.com/PixelOS-AOSP/android_system_logging.git"
+  },
+  "android_system_memory_lmkd": {
+    "sha": "c3601e823bd07c9c190f67e2f9bc7486e4978328",
+    "url": "https://android.googlesource.com/platform/system/memory/lmkd"
   },
   "android_system_sepolicy": {
     "sha": "99c58a7cc9a44fe33c93808452d018e756d84753",
@@ -119,7 +163,17 @@
     "sha": "a6984e1ec7774cbd1956346b1f74d8b578138729",
     "sparse": [
       "/Android.bp",
-      "/PowerHintSession.cpp"
+      "/PowerHintSession.cpp",
+      "/Power.cpp",
+      "/Power.h",
+      "/power-8998.c",
+      "/power-common.c",
+      "/power-common.h",
+      "/main.cpp",
+      "/android.hardware.power-service-qti.rc",
+      "/power.xml",
+      "/performance.h",
+      "/PowerHintSession.h"
     ],
     "url": "https://github.com/LineageOS/android_vendor_qcom_opensource_power.git"
   },

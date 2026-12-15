@@ -1,0 +1,57 @@
+# PixelOS 17 · 小米 6 优化记录
+
+设备为 sagit，MSM8998、Adreno 540、6 GB RAM。2026-12-15 的 macOS 检查覆盖源代码与宿主模拟。当前没有 Android 构建产物、跑分、续航测量或真机稳定性结论。不同阶段应整套取用同名标签，避免只换内核或只换设备树。
+
+| 检查点 | 分支 | 新增内容 |
+| --- | --- | --- |
+| [初始化](docs/phase0.md) | seventeen | 确认四仓、远端、浅克隆、大小写敏感卷和磁盘上限 |
+| [checkpoint-phase1-bringup](docs/phase1.md) | seventeen | PixelOS 17 产品、静态分区与 GMS 精简、4.4 和平台兼容 |
+| [checkpoint-phase2-power-mem](docs/phase2.md) | seventeen-tuned | Freezer、Doze、唤醒源、ZRAM、LMKD、ART |
+| [checkpoint-phase3-perf-thermal](docs/phase3.md) | seventeen-tuned | GPU、分档温控、调度、UFS、网络与图形 |
+| checkpoint-phase4-gamemode | seventeen-tuned | 原生游戏模式、限时加载、内存回收、自动恢复、WSL2 工具 |
+
+## 点亮基线
+
+- 对接 PixelOS 的 `seventeen`、Android `android-17.0.0_r1`、`vendor/custom`、`vendor/lineage` 和 `vendor/pixel/gms`。两套设备树对接小米、ANT+、旧版 Qualcomm 显示、音频与媒体工程。保留相机、通话、指纹、Keymaster、ION、gralloc、厂商 EGL 与 Vulkan HAL。合成路径采用 threaded SkiaGL。
+- 非 A/B 固定分区沿用 5 GiB system、832 MiB cust 作为 vendor、64 MiB boot 和 recovery。启用压缩 APEX，去掉预装的 Maps、Photos、Gmail，不启用 AICore、人脸解锁和 Quick Tap，保留 Play、SetupWizard 和 Pixel Launcher。构建脚本检查真实展开尺寸，任一超限停止。
+- 内核 4.4.302 补齐 PSI、Binder/BinderFS、cgroup、BPF、F2FS 等接口。平台加载器保留内核版本识别和能力边界。FCM 5、OTA 内核与固件检查继续生效。缺失的 BPF 能力及影响见基线说明。保留 SELinux enforcing。
+- userdata 改为 F2FS、fscrypt v1 软件 AES-256-XTS/CTS。旧 ext4/ICE 数据需要先备份、验证，再由用户在 recovery 明确格式化。不会自动转换、重分区或清空数据。
+
+## 睡眠、内存与图形
+
+- 保留 v1 freezer，加入 v2 冻结、状态和迁移支持。Cached Apps Freezer 默认启用，防抖 5 秒。静止未充电的深度休眠预算为 195–255 秒，保留运动、定位、通话等例外。极限档见资源注释。
+- 精确过滤五类网络唤醒源。保留 GMS 推送与数据白名单，恢复普通后台定位限速。可用 `tools/gms_idle.py` 在获授权的设备测试移除和恢复 Doze 豁免。极限设置可能延迟推送。实际命中数和消息到达率须实测。
+- 3 GiB 逻辑 ZRAM，默认 LZ4，可选 ZSTD。交换激活后设置 swappiness=100、page-cluster=0、vfs_cache_pressure=50。用户态 lmkd 使用 PSI，禁用旧 LMK。ART 默认 speed-profile。因内核回收和 memcg 差异，暂不引入 MGLRU。
+- 原有图形库的 40 个文件在 WSL2 做哈希校验。GPU 采用原厂 v1 650 MHz、v2/v2.1 710 MHz 上限，Adreno Idler 处理持续低负载。KGSL 检查电源档位、索引和节流分支。没有额外超频档。
+- 保留硬件、厂商温控和 BCL。附加用户态限制日常 75/80°C，游戏 80/85°C，降温滞回 5°C。只在原有大核上限内收紧，移除关机充电静态锁核。硬件断电阈值待厂商资料核实。
+- schedutil + PELT、cpuset、schedtune。4.4 的 HMP 调度核心与现代 Uclamp 差异较大，沿用组策略。小核输入加速 60 ms。UFS 单队列 BFQ，关闭 iostats 与 add_random。网络默认 BBR 与 fq_codel，支持发送节奏控制。60 Hz 早期 GL 应用/SF 相位为 2/3 ms。logd 限制应用 MAIN 详细和调试消息。两项独立编译试验默认关闭，见[选项和回退](patches/phase3-kernel/README.md)。
+
+## 原生游戏模式
+
+在“设置 → 系统 → 游戏模式”为当前用户可启动且标为游戏的包选择模式。入口使用 Android GameManager 系统 API。选项通过原生用户设置保存。框架只在屏幕交互、设备已解锁且单一前台游戏身份明确时发出授权。每 10 秒续期，最长 30 秒。共享 UID 归属不明、分屏出现其他前台应用、切换用户或离开游戏时停止附加策略。游戏 UI 不需要联网或共享系统 UID。
+
+| 能力 | 省电 | 均衡 | 性能 |
+| --- | ---: | ---: | ---: |
+| top-app 调度提升 | 6% | 12% | 22% |
+| 后台调度调整 | −40% | −35% | −55% |
+| 加载提升 | 15% | 30% | 45% |
+| 加载窗口 | 1 s | 2.5 s | 4 s |
+| UFS 预读 | 256 KiB | 256 KiB | 512 KiB |
+| 温控 | 日常 | 游戏 | 游戏 |
+| Adreno Idler | 保留 | 暂停 | 暂停 |
+| Wi-Fi 低延迟请求 | 关闭 | 开启 | 开启 |
+| 渲染线程 | 原值 | 原值 | 合格的常规渲染线程 nice 值降低 1 |
+
+- 通过 [Power HAL 补丁](patches/phase4-platform/0001-power-advertise-device-game-modes.patch)、设备静态扩展与 `/vendor/etc/powerhint.json` 处理 GAME 和 GAME_LOADING。新加载请求之间至少间隔 15 秒。两簇已在线 CPU 的最小频率请求服从更严格的限频，无强制上线。独立内核超时可撤销投票。预读回到 128 KiB。
+- top-app 可用 0–7，后台组、system-background 和 restricted 与小核掩码取交集。GMS 在这些组内时随组限制，前台、导航和通话等不强迁。共享小核时钟无法给单一后台任务硬锁低频。用户态保留原始值和过渡状态，退出时尊重其他控制者的后续更改。
+- 可选免打扰默认关闭。开启后抑制普通应用提示音、振动与悬浮横幅，保留来电、闹钟、系统、紧急、全屏与前台服务类通知。保持用户原有全局勿扰设置。Wi-Fi 低延迟由系统请求并归因给游戏 UID，实际效果受驱动与系统策略影响。
+- 识别后台 dexopt、Play 服务和商店的部分更新维护 Job。保留前台服务及更高偏好、用户发起和加急任务。组件名混淆或由其他调度器启动的更新可能不受此规则影响。退出后由原调度器重新评估，不停用 Play 服务或推送通道。
+
+### 安全内存释放
+
+1. 进入游戏时由 AMS 确认当前用户、前台 UID、缓存调整值、冻结和可见状态。排除游戏、微信、QQ、持久和前台服务进程。额外扫描间隔至少 60 秒。内存偏低时最多回收两个高调整值的空或冻结缓存进程，保留包状态。
+2. 另选最多两个缓存进程，通过独立 lmkd 一次性任务请求回收匿名页。仅在交换余量至少 256 MiB 时尝试，内核复查 UID、进程身份、至少 30 秒的存活时间、缓存分数、交换后端与扫描上限。每个请求最多扫描 8192 个 4 KiB 页。实际进入 ZRAM 的数量随可回收页变化。
+3. [LMKD 策略](patches/phase4-platform/0003-lmkd-game-cache.patch)仅在有效游戏租期、PSI 压力达到高水位且原策略还没有决定回收时，增加 oom_score_adj ≥950 的缓存选择。额外选择距上次回收至少 30 秒。保护当前用户的游戏、微信和 QQ，保留系统原生紧急内存处理，白名单不保证应用永久驻留。
+4. 租期截止或退出时恢复默认选择。未使用全局清缓存、强停整包、关闭热服务或修改用户的长期通知策略。系统与厂商之间只传递档位和截止时间，进程标识留在系统侧。
+
+完整构建、点亮确认与实机验收见 [Windows 指南](WINDOWS_BUILD_GUIDE.md) 和 [交付报告](DELIVERY_REPORT.md)。

@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Inspect one sagit, temporarily boot an image or sideload a verified release."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+TAGS = {"baseline": "checkpoint-phase1-bringup", "tuned": "checkpoint-phase4-gamemode"}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def digest(path, algorithm="sha256"):
+    h = hashlib.new(algorithm)
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def ota_name(profile):
+    return f"PixelOS_sagit-17.0-{profile}.zip"
+
+
+def release_files(profile):
+    return ("boot.img", "recovery.img", "manifest.xml", "releasekey.x509.pem", ota_name(profile))
+
+
+def check_release(folder, profile, commit=None):
+    record = folder / "release.json"
+    raw = record.read_bytes()
+    info = json.loads(raw)
+    require(info["profile"] == profile and info["tag"] == TAGS[profile]
+            and re.fullmatch("[a-f0-9]{40}", info["commit"])
+            and (commit is None or info["commit"] == commit), "产物标签或提交不匹配")
+    require(set(info["files"]) == set(release_files(profile)), "产物清单不完整")
+    for name in release_files(profile):
+        target = folder / name
+        require(not target.is_symlink() and target.is_file()
+                and digest(target) == info["files"][name], f"文件校验失败 {name}")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def read(*args):
+    return subprocess.check_output(args, stderr=subprocess.STDOUT, text=True, timeout=20).strip()
+
+
+def operate(action, serial, folder, profile):
+    require(re.fullmatch("[a-zA-Z0-9_.-]+", serial), "请指定 USB 序列号")
+    if action in {"check", "boot", "recovery"}:
+        device = ["fastboot", "-s", serial]
+        reply = read(*device, "getvar", "product")
+        products = re.findall(r"^(?:\(bootloader\)\s*)?product:\s*(\S+)\s*$", reply, re.M)
+        require(products == ["sagit"], f"fastboot 产品校验失败 {reply}")
+        if action == "check":
+            print(f"已确认 {serial} 是 sagit，仅查询设备型号")
+            return
+    elif action == "sideload":
+        device = ["adb", "-s", serial]
+        require(read(*device, "get-state") in {"device", "recovery"}
+                and read(*device, "shell", "getprop", "ro.product.device") == "sagit"
+                and read(*device, "shell", "getprop", "ro.bootmode") == "recovery",
+                "请先连接可执行 adb shell 的 sagit recovery，暂勿进入 sideload")
+    else:
+        raise ValueError("未知操作")
+    require(folder and profile, "必须指定 --release 和 --profile")
+    identity = check_release(folder, profile)
+    require(sys.stdin.isatty(), "请在交互式终端确认")
+    print(f"{serial} sagit {profile} {action}，产物清单 SHA-256 {identity}")
+    if action == "sideload":
+        require(input("已核实此 recovery 支持本机非 A/B 布局、F2FS 和此签名包？输入 yes ") == "yes"
+                and input("已完成并核验机外备份、固件和回退方案？输入 yes ") == "yes",
+                "未确认 recovery 兼容性和备份")
+    require(input("请核对 WSL 构建输出，输入清单哈希前 12 位继续 ") == identity[:12], "未确认产物")
+    if action == "sideload":
+        input("在 recovery 选择 Apply update from ADB，等候连接后按回车 ")
+        require(read(*device, "get-state") == "sideload", "同一设备未进入 sideload")
+        subprocess.run([*device, "sideload", folder / ota_name(profile)], check=True)
+        print("请核对 recovery 最终安装结果，本工具不会重启设备")
+    else:
+        subprocess.run([*device, "boot", folder / f"{action}.img"], check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["check", "boot", "recovery", "sideload"])
+    parser.add_argument("--serial", required=True)
+    parser.add_argument("--release", type=Path, help="folder copied from WSL releases")
+    parser.add_argument("--profile", choices=TAGS)
+    args = parser.parse_args()
+    try:
+        operate(args.action, args.serial, args.release, args.profile)
+    except (OSError, EOFError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"设备操作已停止。{error}\n")
+
+
+if __name__ == "__main__":
+    main()

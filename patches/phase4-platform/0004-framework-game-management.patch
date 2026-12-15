@@ -1,0 +1,586 @@
+From 9d72a2f4c4857e8056fcffa9272646e73c2186df Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Tue, 15 Dec 2026 20:09:56 +0800
+Subject: [PATCH] sagit: bind native game modes to foreground power and memory
+ policy
+
+Use the existing UID observer with per-user choices and expiring power
+leases. Bound cached-process work, release Wi-Fi and renderer changes
+on exit, and defer only identified maintenance jobs. Leave manual DND
+settings untouched. Disabled unless the device opts in.
+---
+ .../server/job/JobSchedulerInternal.java      |   3 +
+ .../server/job/JobSchedulerService.java       |  11 ++
+ .../restrictions/SagitGameRestriction.java    |  66 +++++++
+ .../android/app/ActivityManagerInternal.java  |   4 +
+ services/core/Android.bp                      |   1 +
+ .../server/am/ActivityManagerService.java     | 100 ++++++++++
+ .../server/app/GameManagerService.java        | 183 ++++++++++++++++++
+ .../NotificationAttentionHelper.java          |   4 +
+ .../notification/NotificationRecord.java      |   5 +
+ 9 files changed, 377 insertions(+)
+ create mode 100644 apex/jobscheduler/service/java/com/android/server/job/restrictions/SagitGameRestriction.java
+
+diff --git a/apex/jobscheduler/framework/java/com/android/server/job/JobSchedulerInternal.java b/apex/jobscheduler/framework/java/com/android/server/job/JobSchedulerInternal.java
+index 7427fda380d9f06d800572d179f26b68d47e389c..c4064bec84e484ca8f116435598d446ea85b7e72 100644
+--- a/apex/jobscheduler/framework/java/com/android/server/job/JobSchedulerInternal.java
++++ b/apex/jobscheduler/framework/java/com/android/server/job/JobSchedulerInternal.java
+@@ -29,6 +29,9 @@ import java.util.List;
+  * @hide Only for use within the system server.
+  */
+ public interface JobSchedulerInternal {
++    /** Publish a bounded maintenance deferral in elapsed realtime. */
++    default void setSagitGame(int user, long until) {}
++
+ 
+     /**
+      * Returns a list of jobs scheduled by the system service for itself.
+diff --git a/apex/jobscheduler/service/java/com/android/server/job/JobSchedulerService.java b/apex/jobscheduler/service/java/com/android/server/job/JobSchedulerService.java
+index e389ebb30e28c1c2034e3b1cdeaa250dc2ca7c26..83b4ec63db1342bb57c363e7ba5110f906e9add1 100644
+--- a/apex/jobscheduler/service/java/com/android/server/job/JobSchedulerService.java
++++ b/apex/jobscheduler/service/java/com/android/server/job/JobSchedulerService.java
+@@ -158,6 +158,7 @@ import com.android.server.job.controllers.StateController;
+ import com.android.server.job.controllers.StorageController;
+ import com.android.server.job.controllers.TimeController;
+ import com.android.server.job.restrictions.JobRestriction;
++import com.android.server.job.restrictions.SagitGameRestriction;
+ import com.android.server.job.restrictions.ThermalStatusRestriction;
+ import com.android.server.pm.UserManagerInternal;
+ import com.android.server.pm.pkg.PackageStateInternal;
+@@ -348,6 +349,7 @@ public class JobSchedulerService extends com.android.server.SystemService
+      */
+     @VisibleForTesting
+     final List<JobRestriction> mJobRestrictions;
++    private SagitGameRestriction mSagitGameRestriction;
+ 
+     @GuardedBy("mLock")
+     @VisibleForTesting
+@@ -3013,6 +3015,10 @@ public class JobSchedulerService extends com.android.server.SystemService
+         // Create restrictions
+         mJobRestrictions = new ArrayList<>();
+         mJobRestrictions.add(new ThermalStatusRestriction(this));
++        if (android.os.SystemProperties.getBoolean("ro.sagit.game.enabled", false)) {
++            mSagitGameRestriction = new SagitGameRestriction(this);
++            mJobRestrictions.add(mSagitGameRestriction);
++        }
+ 
+         // If the job store determined that it can't yet reschedule persisted jobs,
+         // we need to start watching the clock.
+@@ -4854,6 +4860,11 @@ public class JobSchedulerService extends com.android.server.SystemService
+     }
+ 
+     final class LocalService implements JobSchedulerInternal {
++        @Override
++        public void setSagitGame(int user, long until) {
++            if (mSagitGameRestriction != null) mSagitGameRestriction.publish(user, until);
++        }
++
+ 
+         @Override
+         public List<JobInfo> getSystemScheduledOwnJobs(@Nullable String namespace) {
+diff --git a/apex/jobscheduler/service/java/com/android/server/job/restrictions/SagitGameRestriction.java b/apex/jobscheduler/service/java/com/android/server/job/restrictions/SagitGameRestriction.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..076478bdb04c630c313cd837de033919c53e143f
+--- /dev/null
++++ b/apex/jobscheduler/service/java/com/android/server/job/restrictions/SagitGameRestriction.java
+@@ -0,0 +1,66 @@
++// SPDX-License-Identifier: Apache-2.0
++package com.android.server.job.restrictions;
++
++import android.app.job.JobInfo;
++import android.app.job.JobParameters;
++import android.app.job.JobScheduler;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.SystemClock;
++import android.util.IndentingPrintWriter;
++
++import com.android.server.job.JobSchedulerService;
++import com.android.server.job.controllers.JobStatus;
++
++/** Delay identified background maintenance, without disabling Play or cancelling alarms. */
++public final class SagitGameRestriction extends JobRestriction {
++    private final Handler mHandler = new Handler(Looper.getMainLooper());
++    private volatile int mUser = -1;
++    private volatile long mUntil;
++    private final Runnable mExpiry = () -> {
++        if (SystemClock.elapsedRealtime() >= mUntil) update(-1, 0);
++    };
++
++    public SagitGameRestriction(JobSchedulerService service) {
++        super(service, JobParameters.STOP_REASON_DEVICE_STATE,
++                JobScheduler.PENDING_JOB_REASON_DEVICE_STATE,
++                JobParameters.INTERNAL_STOP_REASON_CONSTRAINTS_NOT_SATISFIED);
++    }
++
++    public void publish(int user, long until) {
++        mHandler.post(() -> update(user, until));
++    }
++
++    private void update(int user, long until) {
++        final long left = until - SystemClock.elapsedRealtime();
++        final boolean active = user >= 0 && left > 0 && left <= 30000;
++        final int next = active ? user : -1;
++        final boolean changed = next != mUser;
++        mUntil = active ? until : 0;
++        mUser = next;
++        mHandler.removeCallbacks(mExpiry);
++        if (active) mHandler.postDelayed(mExpiry, left);
++        if (changed) mService.onRestrictionStateChanged(this, active);
++    }
++
++    @Override
++    public boolean isJobRestricted(JobStatus job, int bias) {
++        if (SystemClock.elapsedRealtime() >= mUntil || bias >= JobInfo.BIAS_FOREGROUND_SERVICE
++                || job.isRequestedExpeditedJob() || job.getJob().isUserInitiated()) return false;
++        final String pkg = job.getSourcePackageName();
++        final String component = job.getServiceComponent().getClassName();
++        if ("android".equals(pkg) && (component.endsWith(".BackgroundDexoptJobService")
++                || component.endsWith(".BackgroundDexOptService"))) return true;
++        if (job.getSourceUserId() != mUser || !("com.google.android.gms".equals(pkg)
++                || "com.android.vending".equals(pkg))) return false;
++        final String name = component.toLowerCase(java.util.Locale.ROOT);
++        return name.contains("autoupdate") || name.contains("systemupdate")
++                || name.contains("updatecheck") || name.contains("moduleupdate")
++                || name.contains("backgroundupdate");
++    }
++
++    @Override
++    public void dumpConstants(IndentingPrintWriter pw) {
++        pw.println("sagit game maintenance until=" + mUntil);
++    }
++}
+diff --git a/core/java/android/app/ActivityManagerInternal.java b/core/java/android/app/ActivityManagerInternal.java
+index 83077ffe76e21f111be085b42de4df2643a2290c..085f885b8c29f04b57cff507704cf160547a4153 100644
+--- a/core/java/android/app/ActivityManagerInternal.java
++++ b/core/java/android/app/ActivityManagerInternal.java
+@@ -72,6 +72,10 @@ import java.util.function.BiFunction;
+  * @hide Only for use within the system server.
+  */
+ public abstract class ActivityManagerInternal {
++    /** System-server only. Update the active game's renderer and cached-process budget. */
++    public void updateSagitGame(int game, int profile, int wechat, int qq, long until,
++            boolean entering) {}
++
+ 
+     public enum ServiceNotificationPolicy {
+         /**
+diff --git a/services/core/Android.bp b/services/core/Android.bp
+index 3cb1b961d38c8a1334fde293debe163c0caeecb8..8aad9e42a08d2894ddfd7ed4b75e6e68da231b96 100644
+--- a/services/core/Android.bp
++++ b/services/core/Android.bp
+@@ -170,6 +170,7 @@ java_library_static {
+         "device_policy_aconfig_flags_lib",
+         "error_prone_annotations",
+         "framework-tethering.stubs.module_lib",
++        "framework-wifi.stubs.module_lib",
+         "keepanno-annotations",
+         "monet",
+         "power_hint_flags_lib",
+diff --git a/services/core/java/com/android/server/am/ActivityManagerService.java b/services/core/java/com/android/server/am/ActivityManagerService.java
+index ab0788954d1254504551ebe9be788c772704155b..cccbb19eb61b81992888640437b36ef652015cc2 100644
+--- a/services/core/java/com/android/server/am/ActivityManagerService.java
++++ b/services/core/java/com/android/server/am/ActivityManagerService.java
+@@ -17519,6 +17519,106 @@ public class ActivityManagerService extends IActivityManager.Stub
+     public final class LocalService extends ActivityManagerInternal
+             implements ActivityManagerLocal {
+ 
++        // Called in-process from GameManagerService on its handler. Do not
++        // hold these locks across property writes or procfs reclaim.
++        private ProcessRecord mGameRenderProcess;
++        private int mGameRenderTid;
++        private int mGameRenderOriginal;
++
++        private void updateGameRenderLocked(ProcessRecord target) {
++            if (mGameRenderProcess != null && mGameRenderProcess == target
++                    && target.getRenderThreadTid() == mGameRenderTid) return;
++            try {
++                final ProcessRecord old = mGameRenderProcess;
++                mGameRenderProcess = null;
++                if (old != null && !old.isKilled() && old.getRenderThreadTid() == mGameRenderTid
++                        && isThreadInProcess(old.getPid(), mGameRenderTid)
++                        && Process.getThreadPriority(mGameRenderTid) == mGameRenderOriginal - 1) {
++                    setThreadPriority(mGameRenderTid, mGameRenderOriginal);
++                }
++                if (target == null || target.useFifoUiScheduling()) return;
++                final int tid = target.getRenderThreadTid();
++                if (tid <= 0 || !isThreadInProcess(target.getPid(), tid)
++                        || Process.getThreadScheduler(tid) != Process.SCHED_OTHER) return;
++                final int original = Process.getThreadPriority(tid);
++                if (original < THREAD_PRIORITY_TOP_APP_BOOST || original > 0) return;
++                setThreadPriority(tid, original - 1);
++                mGameRenderOriginal = original;
++                mGameRenderProcess = target;
++                mGameRenderTid = tid;
++            } catch (IllegalArgumentException | SecurityException gone) {
++                // The renderer exited or AMS already changed its scheduling policy.
++                mGameRenderProcess = null;
++            }
++        }
++
++        private long mLastGameReclaim;
++        @Override
++        public void updateSagitGame(int game, int profile, int wechat, int qq, long until,
++                boolean entering) {
++            final long now = android.os.SystemClock.elapsedRealtime();
++            final boolean active = game >= 0 && until > now && until - now <= 30000;
++            final boolean reclaim = active && entering
++                    && (mLastGameReclaim == 0 || now - mLastGameReclaim >= 60000);
++            final ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
++            if (reclaim) mProcessList.getMemoryInfo(memory);
++            final boolean pressure = reclaim && memory.availMem > 0
++                    && memory.availMem < Math.max(512L << 20, memory.threshold);
++            int killed = 0;
++            int queued = 0;
++            final int[] candidate = new int[4];
++            synchronized (mGlobalLock) {
++                synchronized (mProcLock) {
++                    ProcessRecord renderer = null;
++                    final java.util.ArrayList<ProcessRecord> lru = mProcessList.getLruProcessesLSP();
++                    for (int i = 0; active && i < lru.size(); ++i) {
++                        final ProcessRecord app = lru.get(i);
++                        if (app.isKilled() || app.isKilledByAm() || app.getPid() <= 1) continue;
++                        if (app.uid == game) {
++                            if (profile == android.app.GameManager.GAME_MODE_PERFORMANCE
++                                    && app.getCurrentSchedulingGroup() == SCHED_GROUP_TOP_APP
++                                    && app.getRenderThreadTid() > 0) renderer = app;
++                            continue;
++                        }
++                        if (!reclaim || app.uid == wechat || app.uid == qq
++                                || UserHandle.getUserId(app.uid) != UserHandle.getUserId(game)
++                                || !UserHandle.isApp(app.uid) || app.isPersistent()
++                                || app.info == null || app.info.isSystemApp()
++                                || app.getPkgList().containsKey("com.tencent.mm")
++                                || app.getPkgList().containsKey("com.tencent.mobileqq")
++                                || app.getSetAdj() < 900 || app.getSetAdj() > 999
++                                || app.getCurAdj() < 900 || app.getCurAdj() > 999
++                                || app.getSetProcState() < ActivityManager.PROCESS_STATE_CACHED_ACTIVITY
++                                || app.getSetProcState() > ActivityManager.PROCESS_STATE_CACHED_EMPTY
++                                || app.isInterestingToUserLocked()) continue;
++                        // Never force-stop packages. Under pressure remove at most two
++                        // old cached processes, favoring frozen or empty instances.
++                        if (pressure && killed < 2 && app.getSetAdj() >= 950
++                                && (app.isFrozen() || app.getSetProcState()
++                                        == ActivityManager.PROCESS_STATE_CACHED_EMPTY)) {
++                            app.killLocked("sagit game cached pressure",
++                                    ApplicationExitInfo.REASON_OTHER,
++                                    ApplicationExitInfo.SUBREASON_TRIM_EMPTY, false);
++                            ++killed;
++                        } else if (queued < 2) {
++                            candidate[queued * 2] = app.getPid();
++                            candidate[queued * 2 + 1] = app.uid;
++                            ++queued;
++                        }
++                    }
++                    updateGameRenderLocked(renderer);
++                }
++            }
++            if (reclaim) mLastGameReclaim = now;
++            if (queued > 0) {
++                android.os.SystemProperties.set("sys.sagit.game.compact",
++                        until + ":" + candidate[0] + ":" + candidate[1]
++                        + ":" + candidate[2] + ":" + candidate[3]);
++            }
++            if (entering) Slog.i(TAG, "Game cache removed=" + killed + " submitted=" + queued);
++        }
++
++
+         @Override
+         public void addFrozenProcessListener(int pid, @NonNull Executor executor,
+                 @NonNull FrozenProcessListener listener) {
+diff --git a/services/core/java/com/android/server/app/GameManagerService.java b/services/core/java/com/android/server/app/GameManagerService.java
+index d6ea4d2368c8fc06f9bcd9ac9b537261aee03401..e67af016a9fa82269fa512051486b1a7f316eb15 100644
+--- a/services/core/java/com/android/server/app/GameManagerService.java
++++ b/services/core/java/com/android/server/app/GameManagerService.java
+@@ -816,6 +816,10 @@ public final class GameManagerService extends IGameManagerService.Stub {
+         private int getAvailableGameModesBitfield() {
+             int field = modeToBitmask(GameManager.GAME_MODE_CUSTOM)
+                     | modeToBitmask(GameManager.GAME_MODE_STANDARD);
++            if (SAGIT) {
++                field |= modeToBitmask(GameManager.GAME_MODE_PERFORMANCE)
++                        | modeToBitmask(GameManager.GAME_MODE_BATTERY);
++            }
+             synchronized (mModeConfigLock) {
+                 for (final int mode : mModeConfigs.keySet()) {
+                     field |= modeToBitmask(mode);
+@@ -1036,6 +1040,9 @@ public final class GameManagerService extends IGameManagerService.Stub {
+     private @GameMode int[] getAvailableGameModesUnchecked(String packageName, int userId) {
+         final GamePackageConfiguration config = getConfig(packageName, userId);
+         if (config == null) {
++            if (SAGIT) return new int[]{GameManager.GAME_MODE_STANDARD,
++                    GameManager.GAME_MODE_PERFORMANCE, GameManager.GAME_MODE_BATTERY,
++                    GameManager.GAME_MODE_CUSTOM};
+             return new int[]{GameManager.GAME_MODE_STANDARD, GameManager.GAME_MODE_CUSTOM};
+         }
+         return config.getAvailableGameModes();
+@@ -1195,6 +1202,7 @@ public final class GameManagerService extends IGameManagerService.Stub {
+             fromGameMode = userSettings.getGameModeLocked(packageName);
+             userSettings.setGameModeLocked(packageName, gameMode);
+         }
++        scheduleSagitGame();
+         updateInterventions(packageName, gameMode, userId);
+         synchronized (mGameModeListenerLock) {
+             for (IGameModeListener listener : mGameModeListeners.keySet()) {
+@@ -1590,6 +1598,7 @@ public final class GameManagerService extends IGameManagerService.Stub {
+         Slog.v(TAG, "Game power mode OFF (game manager service start/restart)");
+         mPowerManagerInternal.setPowerMode(Mode.GAME, false);
+ 
++        startSagitObserver();
+         mGameDefaultFrameRateValue = (float) mSysProps.getInt(
+                 PROPERTY_RO_SURFACEFLINGER_GAME_DEFAULT_FRAME_RATE, 60);
+         Slog.v(TAG, "Game Default Frame Rate : " + mGameDefaultFrameRateValue);
+@@ -1629,6 +1638,7 @@ public final class GameManagerService extends IGameManagerService.Stub {
+     }
+ 
+     void onUserStopping(TargetUser user) {
++        if (SAGIT) mHandler.post(this::stopSagitGame);
+         final int userId = user.getUserIdentifier();
+ 
+         synchronized (mLock) {
+@@ -1644,6 +1654,7 @@ public final class GameManagerService extends IGameManagerService.Stub {
+     }
+ 
+     void onUserSwitching(TargetUser from, TargetUser to) {
++        if (SAGIT) mHandler.post(this::stopSagitGame);
+         final int toUserId = to.getUserIdentifier();
+         // we want to re-populate the setting when switching user as the device config may have
+         // changed, which will only update for the previous user, see
+@@ -1842,6 +1853,8 @@ public final class GameManagerService extends IGameManagerService.Stub {
+     }
+ 
+     private int getNewGameMode(int gameMode, GamePackageConfiguration config) {
++        if (SAGIT && (gameMode == GameManager.GAME_MODE_PERFORMANCE
++                || gameMode == GameManager.GAME_MODE_BATTERY)) return gameMode;
+         int newGameMode = gameMode;
+         if (config != null) {
+             int modesBitfield = config.getAvailableGameModesBitfield();
+@@ -2290,6 +2303,173 @@ public final class GameManagerService extends IGameManagerService.Stub {
+     private static native void nativeSetGameModeFrameRateOverride(int uid, float frameRate);
+     private static native void nativeSetGameDefaultFrameRateOverride(int uid, float frameRate);
+ 
++    // Only this handler owns the session, including the Wi-Fi lock. Binder callbacks
++    // enqueue work without nesting the UID lock with PackageManager or ActivityManager.
++    private static final boolean SAGIT = SystemProperties.getBoolean("ro.sagit.game.enabled", false);
++    private final Runnable mSagitRefresh = this::refreshSagitGame;
++    private int mSagitUid = -1;
++    private android.net.wifi.WifiManager.WifiLock mSagitWifi;
++    private static volatile int sQuietUser = -1;
++    private static volatile long sQuietUntil;
++
++    private void scheduleSagitGame() {
++        if (SAGIT) mHandler.post(mSagitRefresh);
++    }
++
++    private void startSagitObserver() {
++        if (!SAGIT) return;
++        final IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
++        filter.addAction(Intent.ACTION_SCREEN_ON);
++        filter.addAction(Intent.ACTION_USER_PRESENT);
++        mContext.registerReceiver(new BroadcastReceiver() {
++            @Override
++            public void onReceive(Context context, Intent intent) {
++                if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
++                    mHandler.post(GameManagerService.this::stopSagitGame);
++                } else {
++                    scheduleSagitGame();
++                }
++            }
++        }, filter, Context.RECEIVER_NOT_EXPORTED);
++        mContext.getContentResolver().registerContentObserver(
++                android.provider.Settings.Secure.getUriFor("sagit_game_dnd"), false,
++                new android.database.ContentObserver(mHandler) {
++                    @Override
++                    public void onChange(boolean selfChange) {
++                        scheduleSagitGame();
++                    }
++                }, UserHandle.USER_ALL);
++        scheduleSagitGame();
++    }
++
++    /** Silence only ordinary app alerts. Keep calls, alarms, emergency and system channels. */
++    public static boolean suppressSagitAlert(android.app.Notification n, int uid) {
++        if (!SAGIT || !UserHandle.isApp(uid) || UserHandle.getUserId(uid) != sQuietUser
++                || android.os.SystemClock.elapsedRealtime() >= sQuietUntil
++                || n.fullScreenIntent != null || n.isForegroundService()) return false;
++        final String category = n.category;
++        return !android.app.Notification.CATEGORY_CALL.equals(category)
++                && !android.app.Notification.CATEGORY_ALARM.equals(category)
++                && !android.app.Notification.CATEGORY_SYSTEM.equals(category)
++                && !"emergency".equals(category);
++    }
++
++    private int sagitPackageUid(String pkg, int user) {
++        try {
++            return mPackageManager.getPackageUidAsUser(pkg, user);
++        } catch (NameNotFoundException absent) {
++            return 0;
++        }
++    }
++
++    private void updateSagitWifi(int uid) {
++        try {
++            if (mSagitWifi != null && uid < 0) {
++                if (mSagitWifi.isHeld()) mSagitWifi.release();
++                mSagitWifi = null;
++            }
++            if (uid >= 0 && mSagitWifi == null) {
++                final android.net.wifi.WifiManager wifi =
++                        mContext.getSystemService(android.net.wifi.WifiManager.class);
++                if (wifi == null || !wifi.isWifiEnabled()) return;
++                final android.net.wifi.WifiManager.WifiLock lock = wifi.createWifiLock(
++                        android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "SagitGame");
++                lock.setReferenceCounted(false);
++                lock.setWorkSource(new android.os.WorkSource(uid));
++                lock.acquire();
++                mSagitWifi = lock;
++            }
++        } catch (RuntimeException error) {
++            Slog.w(TAG, "Unable to update game Wi-Fi lock", error);
++        }
++    }
++
++    private void stopSagitGame() {
++        mHandler.removeCallbacks(mSagitRefresh);
++        sQuietUntil = 0;
++        sQuietUser = -1;
++        updateSagitWifi(-1);
++        if (mSagitUid < 0) return;
++        mSagitUid = -1;
++        mHandler.removeMessages(CANCEL_GAME_LOADING_MODE);
++        try {
++            mPowerManagerInternal.setPowerMode(Mode.GAME_LOADING, false);
++            mPowerManagerInternal.setPowerMode(Mode.GAME, false);
++            SystemProperties.set("sys.sagit.game.lease", "0:0");
++            SystemProperties.set("sys.sagit.game.reclaim", "");
++        } catch (RuntimeException error) {
++            Slog.w(TAG, "Unable to cancel game power lease", error);
++        }
++        try {
++            LocalServices.getService(android.app.ActivityManagerInternal.class)
++                    .updateSagitGame(-1, 0, 0, 0, 0, false);
++        } catch (RuntimeException error) {
++            Slog.w(TAG, "Unable to restore game scheduling", error);
++        }
++        try {
++            LocalServices.getService(com.android.server.job.JobSchedulerInternal.class)
++                    .setSagitGame(-1, 0);
++        } catch (RuntimeException error) {
++            Slog.w(TAG, "Unable to resume game-delayed jobs", error);
++        }
++    }
++
++    private void refreshSagitGame() {
++        mHandler.removeCallbacks(mSagitRefresh);
++        if (!SAGIT) return;
++        try {
++            final int uid;
++            synchronized (mUidObserverLock) {
++                uid = mNonGameForegroundUids.isEmpty() && mGameForegroundUids.size() == 1
++                        ? mGameForegroundUids.iterator().next() : -1;
++            }
++            final int user = ActivityManager.getCurrentUser();
++            final android.app.ActivityManagerInternal am =
++                    LocalServices.getService(android.app.ActivityManagerInternal.class);
++            if (uid < 0 || UserHandle.getUserId(uid) != user || !UserHandle.isApp(uid)
++                    || !mContext.getSystemService(android.os.PowerManager.class).isInteractive()
++                    || mContext.getSystemService(android.app.KeyguardManager.class).isDeviceLocked()
++                    || am.getUidProcessState(uid) != ActivityManager.PROCESS_STATE_TOP) {
++                stopSagitGame();
++                return;
++            }
++            final String[] packages = mPackageManager.getPackagesForUid(uid);
++            if (packages == null || packages.length != 1 || !isPackageGame(packages[0], user)) {
++                stopSagitGame();
++                return;
++            }
++            final int mode = getGameModeFromSettingsUnchecked(packages[0], user);
++            final int profile = mode == GameManager.GAME_MODE_BATTERY
++                    || mode == GameManager.GAME_MODE_PERFORMANCE ? mode : GameManager.GAME_MODE_STANDARD;
++            final boolean entering = mSagitUid != uid;
++            if (entering) stopSagitGame();
++            mSagitUid = uid;
++            final long until = android.os.SystemClock.elapsedRealtime() + 30000;
++            final int wechat = sagitPackageUid("com.tencent.mm", user);
++            final int qq = sagitPackageUid("com.tencent.mobileqq", user);
++            SystemProperties.set("sys.sagit.game.lease", profile + ":" + until);
++            SystemProperties.set("sys.sagit.game.reclaim",
++                    until + ":" + uid + ":" + wechat + ":" + qq);
++            mPowerManagerInternal.setPowerMode(Mode.GAME, true);
++            if (entering) {
++                mHandler.removeMessages(CANCEL_GAME_LOADING_MODE);
++                mPowerManagerInternal.setPowerMode(Mode.GAME_LOADING, true);
++                mHandler.sendEmptyMessageDelayed(CANCEL_GAME_LOADING_MODE, 4000);
++            }
++            updateSagitWifi(profile == GameManager.GAME_MODE_BATTERY ? -1 : uid);
++            sQuietUser = user;
++            sQuietUntil = android.provider.Settings.Secure.getIntForUser(
++                    mContext.getContentResolver(), "sagit_game_dnd", 0, user) == 1 ? until : 0;
++            LocalServices.getService(com.android.server.job.JobSchedulerInternal.class)
++                    .setSagitGame(user, until);
++            am.updateSagitGame(uid, profile, wechat, qq, until, entering);
++            mHandler.postDelayed(mSagitRefresh, 10000);
++        } catch (RuntimeException error) {
++            Slog.w(TAG, "Game session failed, restoring defaults", error);
++            stopSagitGame();
++        }
++    }
++
+     final class MyUidObserver extends UidObserver {
+         @Override
+         public void onUidGone(int uid, boolean disabled) {
+@@ -2303,6 +2483,7 @@ public final class GameManagerService extends IGameManagerService.Stub {
+             switch (procState) {
+                 case ActivityManager.PROCESS_STATE_TOP:
+                     handleUidMovedToTop(uid);
++                    scheduleSagitGame();
+                     return;
+                 default:
+                     handleUidMovedOffTop(uid);
+@@ -2344,12 +2525,14 @@ public final class GameManagerService extends IGameManagerService.Stub {
+             synchronized (mUidObserverLock) {
+                 if (mGameForegroundUids.contains(uid)) {
+                     mGameForegroundUids.remove(uid);
++                    scheduleSagitGame();
+                     if (mGameForegroundUids.isEmpty() && mNonGameForegroundUids.isEmpty()) {
+                         Slog.v(TAG, "Game power mode OFF (no games in foreground)");
+                         mPowerManagerInternal.setPowerMode(Mode.GAME, false);
+                     }
+                 } else if (mNonGameForegroundUids.contains(uid)) {
+                     mNonGameForegroundUids.remove(uid);
++                    scheduleSagitGame();
+                     if (mNonGameForegroundUids.isEmpty() && !mGameForegroundUids.isEmpty()) {
+                         Slog.v(TAG, "Game power mode ON (only games in foreground)");
+                         mPowerManagerInternal.setPowerMode(Mode.GAME, true);
+diff --git a/services/core/java/com/android/server/notification/NotificationAttentionHelper.java b/services/core/java/com/android/server/notification/NotificationAttentionHelper.java
+index 26339003d467096f4a7c901d223fd32d51996cf7..3cee50d580514f6158151b2debbe479c18da0a4f 100644
+--- a/services/core/java/com/android/server/notification/NotificationAttentionHelper.java
++++ b/services/core/java/com/android/server/notification/NotificationAttentionHelper.java
+@@ -691,6 +691,10 @@ public final class NotificationAttentionHelper {
+ 
+     @MuteReason int shouldMuteNotificationLocked(final NotificationRecord record,
+             final Signals signals, boolean hasAudibleAlert) {
++        if (com.android.server.app.GameManagerService.suppressSagitAlert(
++                record.getNotification(), record.getSbn().getUid())) {
++            return MUTE_REASON_POST_SILENTLY;
++        }
+         // Suppressed because no audible alert
+         if (!hasAudibleAlert) {
+             return MUTE_REASON_NOT_AUDIBLE;
+diff --git a/services/core/java/com/android/server/notification/NotificationRecord.java b/services/core/java/com/android/server/notification/NotificationRecord.java
+index 56ca712a7369b56982d83c779f068495abd363e6..389aadfbc30044d70421db67c90c478bba042acf 100644
+--- a/services/core/java/com/android/server/notification/NotificationRecord.java
++++ b/services/core/java/com/android/server/notification/NotificationRecord.java
+@@ -1325,6 +1325,11 @@ public final class NotificationRecord {
+     }
+ 
+     public int getSuppressedVisualEffects() {
++        if (com.android.server.app.GameManagerService.suppressSagitAlert(
++                getNotification(), getSbn().getUid())) {
++            return mSuppressedVisualEffects
++                    | android.app.NotificationManager.Policy.SUPPRESSED_EFFECT_PEEK;
++        }
+         return mSuppressedVisualEffects;
+     }
+ 
+
+base-commit: 1d1b7f8bdd3b157764b41d3ae7f2dd3746ee4189

@@ -56,11 +56,14 @@ def fetch(name, spec):
             "/common/proprietary/product/etc/sysconfig/google.xml",
         }:
             raise ValueError("unexpected GMS metadata selection")
+    if name.startswith("proprietary_") or name == "android_frameworks_base":
+        if not sparse or any(not f.startswith("/") or "*" in f or f.endswith("/") for f in sparse):
+            raise ValueError("exact paths required for large references")
         result = subprocess.run(["git", "-c", "http.version=HTTP/1.1", "-c", "protocol.version=2",
                                  "ls-remote", url, "refs/heads/seventeen"], capture_output=True,
                                 text=True, env=dict(os.environ, GIT_TRACE_PACKET="1"), check=True)
         if not any("fetch=" in line and "filter" in line.split() for line in result.stderr.splitlines()):
-            raise ValueError("Git server does not advertise filtering, refusing GMS download")
+            raise ValueError("Git server does not advertise filtering, refusing large download")
     with tempfile.TemporaryDirectory(dir=REF) as tmp:
         repo = Path(tmp) / name
         git(tmp, "init", "-q", name)

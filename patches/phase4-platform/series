@@ -1,0 +1,4 @@
+vendor/qcom/opensource/power 0001-power-advertise-device-game-modes.patch
+system/sepolicy 0002-sepolicy-limit-game-control.patch
+system/memory/lmkd 0003-lmkd-game-cache.patch
+frameworks/base 0004-framework-game-management.patch

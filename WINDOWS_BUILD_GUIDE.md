@@ -1,0 +1,176 @@
+# 小米 6 PixelOS 17 编译与验收指南
+
+全量源码、编译和签名均在 Windows x64 的 WSL2 内进行。Windows 或 macOS 可通过 USB 验机、临时启动和卡刷。当前脚本已通过离线模拟，真实构建、镜像余量、签名链和开机结果仍需在相应环境验证。
+
+**顺序不可跳过。** 在 WSL2 构建基线，把基线装到小米 6，亲自确认桌面、Wi-Fi、触控与声音正常，再回到同一 WSL2 工作区确认，最后构建调优版。构建不会自动操作手机。
+
+## 1. 准备 Windows 和 WSL2
+
+管理员 PowerShell 先查环境。已有合格发行版就直接使用。
+
+```powershell
+wsl --status
+wsl -l -v
+```
+
+若尚未安装，请先保存工作并确认允许启用虚拟化组件和重启，然后按 [Microsoft 的 WSL 安装说明](https://learn.microsoft.com/windows/wsl/install) 执行 `wsl --install -d Ubuntu-24.04`，按提示重启并创建 Linux 普通用户。也可选 Ubuntu 22.04。确认 `wsl -l -v` 的 VERSION 为 2，Linux 内 `uname -m` 为 `x86_64`。
+
+- WSL2 可见 RAM 与 Swap 合计至少 48 GB。例如物理内存 32 GB 时可在用户目录的 `.wslconfig` 合并下面的设置，给 Windows 留出内存。保存所有 WSL 会话中的工作后才可执行 `wsl --shutdown` 使设置生效。详情见 [WSL 资源配置](https://learn.microsoft.com/windows/wsl/wsl-config)。
+- 每次启动同步前，工作目录所在 ext4 文件系统必须有至少 450 GB **空闲空间**。还要检查 Windows 上承载 VHDX 的实际分区，虚拟盘内的空闲量可能高于宿主盘可用量。两套源码和输出分开保存，保留基线树时调优版仍须有足够空间。若空间不足，先备份再迁移已验收的 `baseline/source` 至另一原生 ext4 卷，保留 `releases/baseline`、验收记录和密钥。不要把源码目录链接至 NTFS。
+- 用户主目录、主控仓、源码、临时文件、输出和密钥均须位于原生 ext4。不要使用 `/mnt/*`、网络盘、特殊字符路径或 root 用户。构建不执行系统清理、强制同步或 Git 重置。
+
+```ini
+[wsl2]
+memory=24GB
+swap=28GB
+```
+
+在 Ubuntu 普通用户终端准备主控仓。Git 身份用自己的实际设置，已有设置可省略。
+
+```bash
+cd ~
+sudo apt-get update
+sudo apt-get install -y git python3
+git config --global user.name "Your Name"
+git config --global user.email "your-email@example.com"
+git clone -b seventeen-tuned https://github.com/XueHua-s/pixelos-sagit.git ~/pixelos-sagit
+cd ~/pixelos-sagit
+git fetch origin --tags
+findmnt -T "$HOME" -no FSTYPE
+df -h "$HOME"
+free -h
+./scripts/setup_wsl2.sh --install
+```
+
+`--install` 使用 sudo 安装编译依赖。已有完整环境时运行 `./scripts/setup_wsl2.sh` 只做预检，尚不拉取源码。若软件源缺包，检查 Ubuntu 的 universe 仓库。Repo 安装与校验参见 [AOSP 主机构建要求](https://source.android.com/docs/setup/start/requirements)。预先确认 GitHub、GitLab、Android Git、Git LFS 可访问，必要的私有仓访问权限须在 WSL2 内配置好。不要把令牌写入 URL、清单或日志。
+
+## 2. 一键构建基线
+
+**首次创建本地签名身份**才使用 `--init-keys`。若已有本项目的完整密钥目录，先安全恢复，再去掉该参数。所有命令从 `~/pixelos-sagit` 执行。
+
+```bash
+./scripts/build_wsl2.sh baseline --init-keys
+```
+
+`baseline` 等同于 `checkpoint-phase1-bringup`。主控仓保持在 `seventeen-tuned`，脚本通过 Git 归档从指定标签提取清单、补丁、应用器和分区检查器。调优补丁不会进入基线。默认工作根目录为 `~/pixelos-17`，默认密钥目录为 `~/.sagit-release-keys`。可用 `--work` 和 `--keys` 指定相互独立的目录，后续命令保持相同参数。
+
+1. 校验环境及内存，在 `~/pixelos-17/baseline/source` 运行 `repo init -u https://github.com/PixelOS-AOSP/android_manifest.git -b seventeen --git-lfs`，安装对应的 `.repo/local_manifests/sagit.xml`，执行 `repo sync --current-branch --fail-fast`。同步并发最多 4。核对三个开发仓标签和固定提交，核对 40 项 Adreno 图形库 SHA-1，检查并应用补丁，保存 `repo manifest -r`。分支依赖可能移动，复现时需同时保留产物中的清单和主仓标签。
+2. 执行 `source build/envsetup.sh`、`breakfast sagit`、`m bootimage`、`m pixelos`、`m target-files-package otatools`。PixelOS 的 breakfast 默认拼出 `custom_sagit`，脚本仅在该 Bash 子进程中把产品转交给已注册的 `lineage_sagit`，保留平台发布代号与 userdebug。编译并发按可用内存预留 2 GB 后每 3 GB 一个任务，最多 8 个，并留出一个 CPU，最低 1 个任务。Swap 只用于缓冲峰值。仍需监控系统 OOM。
+3. 检查原始镜像、target-files、FCM 5 与非 A/B 约束。按 [AOSP 发布签名流程](https://source.android.com/docs/core/ota/sign_builds) 用 `sign_target_files_apks` 重新签署系统 APK、APEX 容器及载荷，保留预签名组件。检查已签 target-files 的 VINTF、系统发布标签、OTA 证书和镜像展开尺寸。用 `ota_from_target_files` 生成卡刷包，复核 OTA 设备、固件断言、整包签名、内含 boot 与独立镜像的一致性。签名中间包在专用临时目录中，最终文件仅在全部检查通过后发布。
+4. 本地密钥由 OpenSSL 生成并以无口令的私钥文件存放，以便无人值守签名。只在受保护的加密磁盘使用，密钥目录权限为 `0700`。**立即做离线加密备份，私钥不得上传、提交、复制给刷机主机或写入报告。** 同一设备升级必须沿用整套密钥。已存在的文件不会被覆盖。若缺失部分密钥，先从备份恢复，不要随意重新生成。
+
+构建日志在 `~/pixelos-17/baseline/build-*.log`，可用 `tail -f` 查看。签名与同步错误显示于终端。只使用 `~/pixelos-17/releases/baseline/` 下的产物，保留构建终端打印的完整清单 SHA-256。
+
+| 文件 | 用途 |
+| --- | --- |
+| `PixelOS_sagit-17.0-baseline.zip` | 完整非 A/B 卡刷包 |
+| `boot.img`、`recovery.img` | 来自签名后的 target-files，可按需临时启动 |
+| `release.json` | 产物 SHA-256、主控提交、检查点和 OTA 元数据 |
+| `releasekey.x509.pem`、`manifest.xml` | OTA 公钥证书、源码版本记录 |
+
+## 3. USB 验机和安装
+
+**先核实备份、设备与恢复能力。** 仅适用已解锁的小米 6 `sagit`，先准备可恢复的旧系统、经过验证的机外个人数据备份、充足电量和可靠 USB 连接。固件要求 MIUI 9.5.16 或更新，并须通过包内的 `TZ.BF.4.0.6-00178` 检查。遇到不匹配或签名错误时停止，不移除断言或关闭验签。
+
+本机保留物理非 A/B 分区，system 为 5120 MiB，vendor 使用 832 MiB 的 cust，boot 和 recovery 各 64 MiB。没有 super、动态分区转换或 GPT 改写步骤。若设备已被改分区，先停止并核实实际布局。原版 ext4/ICE 的 userdata 迁移到本版 F2FS 和 fscrypt v1 需要在兼容 recovery 中**单独确认并手动格式化数据**，这会清空内部存储。使用真实分区尺寸、4 KiB、project quota，保持 casefold、压缩和 packed SSA 关闭。已有兼容数据布局且签名一致时不要例行格式化。脚本不会格式化、解锁、改分区、直接写入镜像或自动重启。
+
+USB 主机安装 [Android Platform Tools](https://developer.android.com/tools/releases/platform-tools) 和 Python 3.9 或更新版本，确认能直接运行 `adb` 和 `fastboot`。选择下面一套主机流程。执行脚本时只用可信主控仓的 `scripts/flash_sagit.py`。
+
+### Windows 主机
+
+用资源管理器从 `\\wsl.localhost\Ubuntu-24.04\home\你的用户名\pixelos-17\releases\baseline` 复制整个产物目录至 Windows，例如 `C:\sagit\baseline`，再单独复制主控仓的 `scripts\flash_sagit.py` 至 `C:\sagit`。使用 22.04 时按实际发行版名调整。PowerShell 核对哈希与 WSL 构建终端输出完全一致。手机手动进入 fastboot，按实际序列号替换 SERIAL。
+
+```powershell
+cd C:\sagit
+Get-FileHash .\baseline\release.json -Algorithm SHA256
+fastboot devices
+py -3 .\flash_sagit.py check --serial SERIAL
+```
+
+核对型号和哈希后，如确需临时启动，手动选择其中一个命令。单独临时启动 boot 需要相容的已装系统，不能证明这份完整 ROM 已通过验收。
+
+```powershell
+py -3 .\flash_sagit.py boot --serial SERIAL --profile baseline --release .\baseline
+py -3 .\flash_sagit.py recovery --serial SERIAL --profile baseline --release .\baseline
+```
+
+手机进入兼容且支持 ADB shell 的 recovery 后，先停留在主菜单。使用此时 `adb devices` 列出的序列号。
+
+```powershell
+adb devices
+py -3 .\flash_sagit.py sideload --serial SERIAL --profile baseline --release .\baseline
+```
+
+### Mac 主机
+
+Mac 可用 [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) 中的 adb 和 fastboot。手机关机后同时按住音量下和电源键进入 fastboot，见[小米说明](https://www.mi.com/global/support/faq/details/KA-550626/)。用支持数据传输的 USB 线直连。若设备列表为空，先检查数据线、接口和当前启动模式。fastboot 和 adb 分属不同模式。初次核验可以只执行 `fastboot devices` 与 `fastboot -s SERIAL getvar product`，必须得到 sagit。若引导程序未解锁，停止，不要尝试绕过或自动解锁。
+
+只传输已完成的产物。可从 WSL2 将整份 `releases/baseline` 经已核实主机密钥的 SSH/SCP 复制到 Mac 上的专用空目录，或使用受信任的加密移动存储。若 Mac 已可 SSH 连接 Windows，也可先复制到 Windows 用户目录的专用导出文件夹，再在 Mac 拉取。不要为传输开放公网服务。**不传源码树、密钥或工作区。**
+
+例如在 WSL2 将输出复制到 Windows 的新导出目录。先替换用户名和导出目录名。这里只向 NTFS 复制已签成品。
+
+```bash
+EXPORT=/mnt/c/Users/WINDOWS_USER/sagit-export
+mkdir "$EXPORT" && cp -R ~/pixelos-17/releases/baseline "$EXPORT/"
+```
+
+在 Mac 上替换 Windows SSH 端点，首次连接须核对服务器密钥指纹。核对清单哈希与 WSL 记录完全一致后，手动进入 fastboot。
+
+```bash
+cd "$HOME/Desktop/Project/pixelos-sagit"
+DEST="$(mktemp -d "$HOME/sagit-release.XXXXXXXX")"
+scp -r WINDOWS_USER@WINDOWS_HOST:sagit-export/baseline "$DEST/"
+shasum -a 256 "$DEST/baseline/release.json"
+fastboot devices
+python3 -B scripts/flash_sagit.py check --serial SERIAL
+```
+
+按需选择一个临时启动命令。手机进入 recovery 主菜单后，再执行最后两行进行安装。
+
+```bash
+python3 -B scripts/flash_sagit.py boot --serial SERIAL --profile baseline --release "$DEST/baseline"
+python3 -B scripts/flash_sagit.py recovery --serial SERIAL --profile baseline --release "$DEST/baseline"
+adb devices
+python3 -B scripts/flash_sagit.py sideload --serial SERIAL --profile baseline --release "$DEST/baseline"
+```
+
+两种主机都先通过只读命令核实 `sagit`。临时启动只调用 `fastboot boot`。安装时，先在交互终端确认 recovery 兼容和机外备份，再输入清单哈希前 12 位。**收到提示后**才在 recovery 选择 Apply update from ADB，脚本复核同一序列号处于 sideload 状态后执行 `adb sideload`。若 recovery 无法在主菜单提供 shell，脚本会拒绝安装，需要换用受信任且可验证型号的兼容 recovery。核对 recovery 最终安装结果，成功后手动重启。
+
+## 4. 真机验收与调优版
+
+等待完整基线启动到桌面。比对 `adb shell getprop ro.build.version.incremental` 与 `release.json` 的 `metadata.post-build-incremental`，核对实际安装包哈希。手动检查 Wi-Fi 联网、全屏触摸与多点触控、媒体扬声器和听筒。建议一并核实加密、重启解锁、相机、移动网络、通话、指纹和渲染后端。任何一项关键验证失败都先停在基线。
+
+在 WSL2 的同一工作区单独执行验收命令。
+
+```bash
+cd ~/pixelos-sagit
+./scripts/build_wsl2.sh confirm
+```
+
+交互终端须逐项输入 `yes` 并输入当前清单哈希前 12 位。确认记录绑定当前发布清单、文件内容和基线标签。重建基线会清除旧确认，替换产物或更换 OTA 证书会阻止调优版同步。确认记录来自实际操作者，不代表脚本能自动诊断硬件。
+
+仅在验收通过后执行下一步。
+
+```bash
+./scripts/build_wsl2.sh tuned
+```
+
+`tuned` 等同于 `checkpoint-phase4-gamemode`。源码在 `~/pixelos-17/tuned/source`，发布目录为 `~/pixelos-17/releases/tuned/`，卡刷包为 `PixelOS_sagit-17.0-tuned.zip`。沿用全套基线密钥。使用同样的传输、哈希、设备和 recovery 检查，将路径及 `--profile` 改为 `tuned`。保留基线副本及日志供回退分析。跨版本回退可能无法保留新数据，先核对兼容性并备份。
+
+## 5. 排查与重试
+
+- 同步中断时先查剩余空间、网络和 LFS。补丁不匹配时核对对应提交和标签。重复运行同一命令时仅反向撤销精确匹配的补丁集，拒绝接管未知非空目录或覆盖额外的暂存改动。保留第一条实际错误及前后文，避免盲目清理工作区。
+- 分区超限时按报错的展开尺寸检查 GMS 预装内容和镜像组成，禁止删 HAL、扩大物理上限、改 GPT 或直接刷入。VINTF 失败时核查 FCM 5、设备清单与 4.4 内核实际配置。签名失败时核查密钥备份、证书和 target-files，禁止改刷未签名输出。
+- 在已授权的 ADB 主机收集下列信息。将 SERIAL 替换成当前设备序列号。部分日志需具备相应读取权限的调试系统或 recovery，文件不存在或权限不足时记录现象即可。分享前清除账号、网络名、序列号等敏感信息。
+
+```bash
+adb -s SERIAL logcat -b all -d > sagit-logcat.txt
+adb -s SERIAL shell dmesg > sagit-dmesg.txt
+adb -s SERIAL shell cat /sys/fs/pstore/console-ramoops > sagit-ramoops.txt
+adb -s SERIAL shell getenforce
+adb -s SERIAL shell getprop ro.crypto.type
+adb -s SERIAL shell cat /proc/mounts
+adb -s SERIAL shell dumpsys SurfaceFlinger > sagit-surfaceflinger.txt
+adb -s SERIAL shell dumpsys thermalservice > sagit-thermal.txt
+adb -s SERIAL shell lshal > sagit-hal.txt
+```

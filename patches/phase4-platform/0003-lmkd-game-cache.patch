@@ -1,0 +1,222 @@
+From 6255305d37aac3cfa4473a2ef0aaae7d6dd53f96 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Tue, 15 Dec 2026 20:01:20 +0800
+Subject: [PATCH] lmkd: apply an expiring game policy only to cached processes
+
+Add a bounded anonymous-page reclaim worker and an additional PSI
+high-watermark case. Preserve normal LMKD decisions, limit extra kills
+to one per 30 seconds and respect the active user and protected UIDs.
+---
+ lmkd.cpp     | 73 ++++++++++++++++++++++++++++++++++++++++++++++++++--
+ lmkd.rc      | 14 ++++++++++
+ sagit_game.h | 35 +++++++++++++++++++++++++
+ 3 files changed, 120 insertions(+), 2 deletions(-)
+ create mode 100644 sagit_game.h
+
+diff --git a/lmkd.cpp b/lmkd.cpp
+index 4bac215d9a177827752534e64cbee913aeba4b21..b560020535da705ccd46afb03652709565eca518 100644
+--- a/lmkd.cpp
++++ b/lmkd.cpp
+@@ -62,6 +62,7 @@
+ #include <psi/psi.h>
+ 
+ #include "reaper.h"
++#include "sagit_game.h"
+ #include "statslog.h"
+ #include "watchdog.h"
+ 
+@@ -2595,13 +2596,56 @@ out:
+     return result;
+ }
+ 
++// Read the lease on demand. Never persist thresholds across a crash or suspend.
++static int64_t sagit_now_ms() {
++    struct timespec t{};
++    if (clock_gettime(CLOCK_BOOTTIME, &t)) return 0;
++    return static_cast<int64_t>(t.tv_sec) * 1000 + t.tv_nsec / 1000000;
++}
++
++static bool sagit_active(SagitGame* state) {
++    char value[PROPERTY_VALUE_MAX];
++    return property_get_bool("ro.sagit.game.enabled", false) &&
++            property_get("sys.sagit.game.reclaim", value, "") > 0 &&
++            state->parse(value, sagit_now_ms());
++}
++
++// A separate init oneshot keeps procfs reclaim out of the critical lmkd loop.
++// The kernel validates the target UID and its cached score again before
++// scanning at most 8192 anonymous pages per request.
++static int sagit_compact() {
++    char value[PROPERTY_VALUE_MAX], extra;
++    int64_t expiry;
++    int pids[2];
++    unsigned uids[2];
++    if (getuid() != AID_LMKD || !property_get("sys.sagit.game.compact", value, "") ||
++        sscanf(value, "%" SCNd64 ":%d:%u:%d:%u%c", &expiry, &pids[0], &uids[0],
++               &pids[1], &uids[1], &extra) != 5) return 0;
++    for (int i = 0; i < 2; i++) {
++        SagitGame state;
++        struct sysinfo si{};
++        if (!sagit_active(&state) || expiry != state.until || sysinfo(&si) ||
++            static_cast<uint64_t>(si.freeswap) * si.mem_unit < 256ULL * 1024 * 1024) break;
++        if (!state.eligible(uids[i]) || pids[i] <= 1 || (i && pids[i] == pids[0])) continue;
++        char path[64], request[48];
++        snprintf(path, sizeof(path), "/proc/%d/reclaim", pids[i]);
++        android::base::unique_fd fd(open(path, O_WRONLY | O_CLOEXEC | O_NOFOLLOW));
++        if (fd.get() < 0) continue;
++        int n = snprintf(request, sizeof(request), "sagit_anon:%u", uids[i]);
++        if (n > 0 && static_cast<size_t>(n) < sizeof(request) && write(fd.get(), request, n) != n) {
++            ALOGV("Game reclaim skipped after process or memory state changed");
++        }
++    }
++    return 0;
++}
++
+ /*
+  * Find one process to kill at or above the given oom_score_adj level.
+  * Returns size of the killed process.
+  */
+ static int find_and_kill_process(int min_score_adj, struct kill_info *ki, union meminfo *mi,
+                                  struct wakeup_info *wi, struct timespec *tm,
+-                                 struct psi_data *pd) {
++                                 struct psi_data *pd, const SagitGame* game = nullptr) {
+     int i;
+     int killed_size = 0;
+     bool choose_heaviest_task = kill_heaviest_task;
+@@ -2624,6 +2668,10 @@ static int find_and_kill_process(int min_score_adj, struct kill_info *ki, union
+             if (!procp)
+                 break;
+ 
++            // Leave protected UIDs undisturbed by the extra policy. Skip
++            // this entire score bucket instead of rotating its LRU list.
++            if (game && (!procp->valid || !game->eligible(procp->uid))) break;
++
+             killed_size = kill_one_process(procp, min_score_adj, ki, mi, wi, tm, pd);
+             if (killed_size >= 0) {
+                 return killed_size;
+@@ -2805,6 +2853,8 @@ static void __mp_event_psi(enum event_source source, union psi_event_data data,
+     enum reclaim_state reclaim = NO_RECLAIM;
+     enum zone_watermark wmark = WMARK_NONE;
+     char kill_desc[LINE_MAX];
++    SagitGame sagit_game;
++    bool sagit_extra = false;
+     bool cut_thrashing_limit = false;
+     int min_score_adj = 0;
+     int swap_util = 0;
+@@ -3123,6 +3173,19 @@ update_watermarks:
+         min_score_adj = lowmem_min_oom_score;
+     }
+ 
++    // Tighten only the cached tier at the high watermark. Do not modify
++    // normal LMKD decisions, including emergency and vendor pressure paths.
++    sagit_extra = false;
++    if (kill_reason == NONE &&
++        SagitGame::shouldReclaim(source == PSI, critical_stall, wmark == WMARK_HIGH,
++                                 get_time_diff_ms(&last_kill_tm, &curr_tm)) &&
++        sagit_active(&sagit_game)) {
++        sagit_extra = true;
++        min_score_adj = 950;
++        kill_reason = LOW_MEM;
++        snprintf(kill_desc, sizeof(kill_desc), "sagit game cached tier below high watermark");
++    }
++
+     /* Kill a process if necessary */
+     if (kill_reason != NONE) {
+         struct kill_info ki = {
+@@ -3137,6 +3200,10 @@ update_watermarks:
+         if (first_kill) {
+             first_kill = false;
+             watermarks.high_wmark = 0;  // force recomputation
++            if (sagit_extra) {
++                kill_reason = NONE;
++                min_score_adj = 0;
++            }
+             goto update_watermarks;
+         }
+ 
+@@ -3146,7 +3213,8 @@ update_watermarks:
+         }
+         psi_parse_io(&psi_data);
+         psi_parse_cpu(&psi_data);
+-        int pages_freed = find_and_kill_process(min_score_adj, &ki, &mi, &wi, &curr_tm, &psi_data);
++        int pages_freed = find_and_kill_process(min_score_adj, &ki, &mi, &wi, &curr_tm, &psi_data,
++                                                sagit_extra ? &sagit_game : nullptr);
+         if (pages_freed > 0) {
+             killing = true;
+             max_thrashing = 0;
+@@ -4155,6 +4223,7 @@ static bool update_props() {
+ 
+ int main(int argc, char **argv) {
+     if ((argc > 1) && argv[1]) {
++        if (!strcmp(argv[1], "--sagit-compact")) return sagit_compact();
+         if (!strcmp(argv[1], "--reinit")) {
+             if (property_set(LMKD_REINIT_PROP, "")) {
+                 ALOGE("Failed to reset " LMKD_REINIT_PROP " property");
+diff --git a/lmkd.rc b/lmkd.rc
+index 82fa229b6b98c8308cb47189c907c8c75b10edd0..8f7653d03051051e9c3143ab249e3dc6c75478b7 100644
+--- a/lmkd.rc
++++ b/lmkd.rc
+@@ -7,6 +7,20 @@ service lmkd /system/bin/lmkd
+     socket lmkd seqpacket+passcred 0660 system system
+     task_profiles ServiceCapacityLow
+ 
++# Stage a bounded compaction only when system_server publishes candidates.
++# This process has no kill, scheduler or memory locking capability.
++service sagit-game-compact /system/bin/lmkd --sagit-compact
++    class late_start
++    user lmkd
++    group lmkd system readproc
++    capabilities DAC_OVERRIDE
++    task_profiles ServiceCapacityLow
++    disabled
++    oneshot
++
++on property:sys.sagit.game.compact=*
++    start sagit-game-compact
++
+ on property:lmkd.reinit=1
+     exec_background /system/bin/lmkd --reinit
+ 
+diff --git a/sagit_game.h b/sagit_game.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..923d0d186fdc62e04b661a98be200de6e750b554
+--- /dev/null
++++ b/sagit_game.h
+@@ -0,0 +1,35 @@
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++
++#include <inttypes.h>
++#include <stdio.h>
++#include <private/android_filesystem_config.h>
++
++struct SagitGame {
++    int64_t until = 0;
++    unsigned game = 0;
++    unsigned wechat = 0;
++    unsigned qq = 0;
++
++    bool parse(const char* value, int64_t now) {
++        char extra;
++        return sscanf(value, "%" SCNd64 ":%u:%u:%u%c", &until, &game, &wechat, &qq, &extra) == 4 &&
++               now > 0 && until > now && until - now <= 30000 && app(game) &&
++               (!wechat || sameUser(wechat)) && (!qq || sameUser(qq));
++    }
++
++    bool eligible(unsigned uid) const {
++        return app(uid) && sameUser(uid) && uid != game && uid != wechat && uid != qq;
++    }
++
++    static bool shouldReclaim(bool psi, bool stalled, bool high, long sinceKillMs) {
++        return psi && !stalled && high && sinceKillMs >= 30000;
++    }
++
++  private:
++    static bool app(unsigned uid) {
++        unsigned id = uid % AID_USER_OFFSET;
++        return id >= AID_APP_START && id <= AID_APP_END;
++    }
++    bool sameUser(unsigned uid) const { return uid / AID_USER_OFFSET == game / AID_USER_OFFSET; }
++};
+
+base-commit: c3601e823bd07c9c190f67e2f9bc7486e4978328

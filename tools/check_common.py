@@ -25,6 +25,9 @@ KERNEL = REPOS / "kernel/xiaomi/msm8998"
 GMS = "vendor/pixel/gms"
 PROJECTS = {
     "external/freetype": "android_external_freetype",
+    "frameworks/base": "android_frameworks_base",
+    "system/memory/lmkd": "android_system_memory_lmkd",
+    "system/sepolicy": "android_system_sepolicy",
     "system/logging": "android_system_logging",
     "system/vold": "android_system_vold",
     "vendor/lineage": "android_vendor_lineage",
@@ -164,7 +167,7 @@ def kernel():
         ZSTD_DECOMPRESS BOEFFLA_WL_BLOCKER VM_EVENT_COUNTERS
         THERMAL_MONITOR THERMAL_TSENS8974 CPU_THERMAL QCOM_THERMAL_LIMITS_DCVS
         CPU_FREQ_DEFAULT_GOV_SCHEDUTIL CPU_FREQ_GOV_SCHEDUTIL SCHED_TUNE CPU_BOOST
-        IOSCHED_BFQ DEFAULT_BFQ SCHED_HMP QCOM_KGSL SAGIT_THERMAL_VOTE ADRENO_IDLER TCP_CONG_CUBIC
+        IOSCHED_BFQ DEFAULT_BFQ SCHED_HMP QCOM_KGSL SAGIT_THERMAL_VOTE SAGIT_GAME_VOTE PROCESS_RECLAIM ADRENO_IDLER TCP_CONG_CUBIC
         TCP_CONG_BBR DEFAULT_BBR NET_SCH_FQ NET_SCH_FQ_CODEL NET_SCH_DEFAULT_FQ_CODEL"""
     expected.update({"CONFIG_" + option: "y" for option in required.split()})
     expected.update({"CONFIG_" + opt: "n" for opt in

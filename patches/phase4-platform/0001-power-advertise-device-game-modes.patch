@@ -1,0 +1,60 @@
+From 3f483159d5f060ab3be4a46a3e16aa819fd72081 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Tue, 15 Dec 2026 19:58:22 +0800
+Subject: [PATCH] power: report game support and reset device modes on service
+ restart
+
+Use the existing QTI mode extension for device-specific game policy.
+Expose supported game modes through the AIDL v7 mask as well as
+isModeSupported. Reset stale device hints before publishing the service
+when the extension implements the optional startup hook.
+---
+ Power.cpp |  9 +++++++++
+ main.cpp  | 11 +++++++++++
+ 2 files changed, 20 insertions(+)
+
+diff --git a/Power.cpp b/Power.cpp
+index be9a1f61083a24470dfda91c9754b447b342acc8..cecfe81da26c98baab01728f1f435c691923859a 100644
+--- a/Power.cpp
++++ b/Power.cpp
+@@ -343,6 +343,15 @@ ndk::ScopedAStatus Power::getSupportInfo(SupportInfo* _aidl_return) {
+                                       }};
+     // Copy the support object into the binder
+     *_aidl_return = supportInfo;
++#ifdef MODE_EXT
++    // Keep the AIDL v7 feature mask consistent with the device extension.
++    for (Mode mode : {Mode::GAME, Mode::GAME_LOADING}) {
++        bool supported = false;
++        if (isDeviceSpecificModeSupported(mode, &supported) && supported) {
++            _aidl_return->modes |= 1LL << static_cast<int32_t>(mode);
++        }
++    }
++#endif
+     return ndk::ScopedAStatus::ok();
+ }
+ 
+diff --git a/main.cpp b/main.cpp
+index 386cca30fc8e7e42f2d366561804d74514476f19..060567bcb69cba1d5ff7f702682429d9dfff4beb 100644
+--- a/main.cpp
++++ b/main.cpp
+@@ -35,7 +35,18 @@
+ 
+ using aidl::android::hardware::power::impl::Power;
+ 
++#ifdef MODE_EXT
++namespace aidl::android::hardware::power::impl {
++// Older device extensions have no volatile state to clear.
++void initDeviceSpecificModes() __attribute__((weak));
++}
++#endif
++
+ int main() {
++#ifdef MODE_EXT
++    using aidl::android::hardware::power::impl::initDeviceSpecificModes;
++    if (initDeviceSpecificModes) initDeviceSpecificModes();
++#endif
+     ABinderProcess_setThreadPoolMaxThreadCount(0);
+     std::shared_ptr<Power> vib = ndk::SharedRefBase::make<Power>();
+     const std::string instance = std::string() + Power::descriptor + "/default";
+
+base-commit: a6984e1ec7774cbd1956346b1f74d8b578138729
