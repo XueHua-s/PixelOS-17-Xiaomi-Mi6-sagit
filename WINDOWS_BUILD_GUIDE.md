@@ -1,6 +1,6 @@
 # 小米 6 PixelOS 17 编译与验收指南
 
-全量源码、编译和签名均在 Windows x64 的 WSL2 内进行。Windows 或 macOS 可通过 USB 验机、临时启动和卡刷。当前脚本已通过离线模拟，真实构建、镜像余量、签名链和开机结果仍需在相应环境验证。
+全量源码、编译和签名均在 Windows x64 的 WSL2 内进行。Windows 或 macOS 可通过 USB 验机、临时启动和卡刷。首次基线已完成真实同步并进入编译，整包、镜像余量、签名链和开机结果仍需验证。
 
 **顺序不可跳过。** 在 WSL2 构建基线，把基线装到小米 6，亲自确认桌面、Wi-Fi、触控与声音正常，再回到同一 WSL2 工作区确认，最后构建调优版。构建不会自动操作手机。
 
@@ -21,8 +21,9 @@ wsl -l -v
 
 ```ini
 [wsl2]
-memory=24GB
-swap=28GB
+memory=14GB
+swap=38GB
+processors=8
 ```
 
 在 Ubuntu 普通用户终端准备主控仓。Git 身份用自己的实际设置，已有设置可省略。
@@ -96,6 +97,14 @@ wsl.exe -d Ubuntu-24.04 -u sagit --exec findmnt -M /home/sagit/.sagit-release-ke
 2. 执行 `source build/envsetup.sh`、`breakfast sagit`、`m bootimage`、`m pixelos`、`m target-files-package otatools`。PixelOS 的 breakfast 默认拼出 `custom_sagit`，脚本仅在该 Bash 子进程中把产品转交给已注册的 `lineage_sagit`，保留平台发布代号与 userdebug。编译并发按可用内存预留 2 GB 后每 3 GB 一个任务，最多 8 个，并留出一个 CPU，最低 1 个任务。Swap 只用于缓冲峰值。仍需监控系统 OOM。
 3. 检查原始镜像、target-files、FCM 5 与非 A/B 约束。按 [AOSP 发布签名流程](https://source.android.com/docs/core/ota/sign_builds) 用 `sign_target_files_apks` 重新签署系统 APK、APEX 容器及载荷，保留预签名组件。检查已签 target-files 的 VINTF、系统发布标签、OTA 证书和镜像展开尺寸。用 `ota_from_target_files` 生成卡刷包，复核 OTA 设备、固件断言、整包签名、内含 boot 与独立镜像的一致性。签名中间包在专用临时目录中，最终文件仅在全部检查通过后发布。
 4. 本地密钥由 OpenSSL 生成并以无口令的私钥文件存放，以便无人值守签名。只在受保护的加密磁盘使用，密钥目录权限为 `0700`。**立即做离线加密备份，私钥不得上传、提交、复制给刷机主机或写入报告。** 同一设备升级必须沿用整套密钥。已存在的文件不会被覆盖。若缺失部分密钥，先从备份恢复，不要随意重新生成。
+
+### 从已同步的基线重试
+
+完整同步和基线补丁已成功后，可用 `./scripts/build_wsl2.sh baseline --resume --init-keys` 重试首次签名之前的失败。已有完整密钥时省略 `--init-keys`。先检查密钥卷与剩余空间，保留 `baseline/source` 和 `baseline/synced`。更新主控仓只使用经过核验的提交。不要删除状态记录、移动原始标签或在源码树中手工混入新补丁。
+
+`--resume` 使用本地清单和已下载的引用。控制器核对全部工程 HEAD、链接、复制文件、未跟踪文件、原始补丁、GMS 和 GPU，再按 [Phase 5 清单](patches/phase5-bringup/series) 叠加兼容修复。保留 `source-state.json` 和 `phase5-index.json`。已知上游清单 `f6569165` 仍链接 `vendor/pixel/extract-utils/extract-all.sh`，对应提交 `1d33f800` 只有 Python 版本。仅该精确组合允许保留上游的原始悬空链接。
+
+发布记录包含控制仓提交及各兼容补丁哈希。原始标签仅标识初始输入，复现还需对应控制仓提交和随包保存的完整清单。兼容修复变更后，须重新构建并验证基线。对签名前后两份 target-files 都检查 VINTF 执行标记、内核版本和配置、FCM 5 的内核约束。
 
 构建日志在 `~/pixelos-17/baseline/build-*.log`，可用 `tail -f` 查看。签名与同步错误显示于终端。只使用 `~/pixelos-17/releases/baseline/` 下的产物，保留构建终端打印的完整清单 SHA-256。
 

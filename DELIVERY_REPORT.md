@@ -1,16 +1,22 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-15 · 静态验收与首次 WSL2 基线同步
+2026-12-16 · WSL2 基线同步及编译排错
 
-**已完成 Stage A 的源码、补丁和静态检查，Phase 5 已启动基线源码同步。** 首次同步开始时，尚未完成全量拉取、应用补丁、Android 编译或签名。尚无可用的 ZIP、boot.img 或 recovery.img，未刷机。实际启动、镜像余量和性能仍待验证。
+**已完成 Stage A 的源码和静态检查，Phase 5 已完成首次基线同步、应用补丁并进入编译排错。** 尚未完成整包编译和签名，没有可安装的 ZIP、boot.img 或 recovery.img。未刷机。启动、镜像余量和实际性能仍待验证。
 
 ## Phase 5 首次运行记录
 
 - Windows x64 已启用虚拟机平台和 Linux 子系统。WSL 3.0.5 与 Ubuntu 24.04.5 LTS 的安装介质均通过 SHA-256 校验，WSL 安装包另通过 Microsoft 签名校验。重启后核实 Ubuntu 运行于 WSL2，内核为 `6.18.58.1-microsoft-standard-WSL2`。
 - 普通用户主目录、控制仓和基线工作区均在原生 ext4。同步前 Linux 可用空间约 954 GiB，承载虚拟盘的 Windows 分区实际可用约 782 GiB。RAM 与 Swap 合计 55.3 GB，12 个逻辑处理器，预检给出的编译并发为 7，同步并发为 4。
-- 从控制仓 `8bee2e8` 运行 `./scripts/build_wsl2.sh baseline --init-keys --depth=1`。基线输入来自 `975ae8d70c67c67e9103bc25c3d5a046fb4ff1fc`。上游 PixelOS 清单为 `f6569165434bab2e0e5b342d043aa873f66515c4`，本地清单与基线标签逐字节相同。Repo 列出 1,243 个项目。浅克隆仅限制历史，仍须核对固定提交、GMS 大文件及 40 个图形驱动文件。
+- 以控制仓 `8bee2e8` 运行 `./scripts/build_wsl2.sh baseline --init-keys --depth=1`。基线输入来自 `975ae8d70c67c67e9103bc25c3d5a046fb4ff1fc`。上游 PixelOS 清单为 `f6569165434bab2e0e5b342d043aa873f66515c4`，本地清单与基线标签逐字节相同。1,243 个项目同步完成，原始 8 份补丁成功应用到 7 个工程。设备和内核提交、固定项目、8 个 GMS LFS 文件和 40 个图形文件通过校验。40 个项目使用[中科大 AOSP 镜像](https://mirrors.ustc.edu.cn/help/aosp.html)预取，缓存与检出结果均复核了 Google 上游的标签和提交，已撤销临时 Git 路径映射。
 - Mac 上的 Fastboot 只读查询确认设备为 `sagit`、引导程序已解锁，system 实际容量为 5 GiB。该引导程序未返回 boot、recovery、cust 容量及固件、TrustZone 版本。安装前仍须单独核对，不能把设备树里的预算当作测量结果。
 - 签名目录使用独立的 LUKS2 加密 ext4 卷。已用空卷实测初始化、关闭、同账户跨会话解锁与挂载来源检查。挂载后普通编译账户有独占读写权限，关闭后该账户无法写入底层目录。此步骤仅验证存储，尚未生成 ROM 密钥或完成签名。恢复与备份要求见[构建指南](WINDOWS_BUILD_GUIDE.md#保护签名目录)。
+
+## 基线编译问题及处理
+
+1. `breakfast sagit` 已选中 `lineage_sagit`、`userdebug`、arm64 和 32 位 arm。首次 `m bootimage` 在 Soong 图生成阶段报告相机缺少 `android.frameworks.displayservice@1.0`。32 位 `camera.msm8998.so` 确有该动态依赖。以 LineageOS 现有接口恢复历史包名，四个 `hidl-gen -Lhash` 结果与 Android 17 的 `current.txt` 一致。保留原始 HAL，未增加服务实例。Soong 对历史接口登记的二次报错已一并处理，实机相机仍待验证。
+2. 首次重试期间 Windows 可用内存不足。专用 WSL2 改用 14 GB 内存、38 GB 交换空间和 8 个逻辑处理器。后续 `m bootimage` 调试并发设为 4。仅为 `lineage_sagit` 的宿主构建图生成器设置 `GOMEMLIMIT=11GiB` 与 `GOGC=35`，已在运行进程中核验。Go 的软限制仍允许进程超出目标，出现换页时需继续监控。
+3. [兼容修复清单](patches/phase5-bringup/series)与原始基线标签分开记录。每份补丁绑定项目的原始 HEAD，按文件顺序叠加。优化版必须重新使用同一批兼容修复并通过真机门控。
 
 ## 取用方式
 
