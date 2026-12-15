@@ -1,8 +1,15 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-15 · 源码与静态验收
+2026-12-15 · 静态验收与首次 WSL2 基线同步
 
-**交付范围为 Stage A 源码、补丁、检查工具和 Windows 构建流程。** Windows x64 可以通过 SSH 访问，首次检查时 WSL 和虚拟机平台均未启用。尚未在 WSL2 同步或编译，未生成真实密钥、签名 ZIP、boot.img 或 recovery.img，未刷机。当前不能据此认定系统可启动、分区余量充足或性能已有提升。
+**已完成 Stage A 的源码、补丁和静态检查，Phase 5 已启动基线源码同步。** 首次同步开始时，尚未完成全量拉取、应用补丁、Android 编译或签名。尚无可用的 ZIP、boot.img 或 recovery.img，未刷机。实际启动、镜像余量和性能仍待验证。
+
+## Phase 5 首次运行记录
+
+- Windows x64 已启用虚拟机平台和 Linux 子系统。WSL 3.0.5 与 Ubuntu 24.04.5 LTS 的安装介质均通过 SHA-256 校验，WSL 安装包另通过 Microsoft 签名校验。重启后核实 Ubuntu 运行于 WSL2，内核为 `6.18.58.1-microsoft-standard-WSL2`。
+- 普通用户主目录、控制仓和基线工作区均在原生 ext4。同步前 Linux 可用空间约 954 GiB，承载虚拟盘的 Windows 分区实际可用约 782 GiB。RAM 与 Swap 合计 55.3 GB，12 个逻辑处理器，预检给出的编译并发为 7，同步并发为 4。
+- 从控制仓 `8bee2e8` 运行 `./scripts/build_wsl2.sh baseline --init-keys --depth=1`。基线输入来自 `975ae8d70c67c67e9103bc25c3d5a046fb4ff1fc`。上游 PixelOS 清单为 `f6569165434bab2e0e5b342d043aa873f66515c4`，本地清单与基线标签逐字节相同。Repo 列出 1,243 个项目。浅克隆仅限制历史，仍须核对固定提交、GMS 大文件及 40 个图形驱动文件。
+- Mac 上的 Fastboot 只读查询确认设备为 `sagit`、引导程序已解锁，system 实际容量为 5 GiB。该引导程序未返回 boot、recovery、cust 容量及固件、TrustZone 版本。安装前仍须单独核对，不能把设备树里的预算当作测量结果。
 
 ## 取用方式
 
@@ -44,7 +51,7 @@
 
 ## 本机验证
 
-在同名四仓标签的工作区，按[基线依赖说明](docs/phase1.md)准备工具，另需 pkg-config、json-c 和支持 C++17 的宿主编译器。运行以下两条命令。第一条仅补齐锁定的浅层参考文件，第二条为离线静态门控。
+按[基线依赖说明](docs/phase1.md)准备工具，另需 pkg-config、json-c 和支持 C++17 的宿主编译器。在四仓 Phase 4 检查点运行以下两条命令。第一条仅补齐锁定的浅层参考文件，第二条为离线静态门控。主控仓更新至 `8bee2e8` 后再次通过完整检查，Python 测试由 37 项增至 40 项，其中 12 项 WSL2 控制脚本测试在 macOS 和 Ubuntu 上均通过。
 
 ```sh
 python3 -B tools/prepare_refs.py
