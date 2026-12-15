@@ -200,6 +200,7 @@ def sync(tree, manifest, scripts, jobs, depth=None):
 
 
 def prepare(tree, manifest, scripts, result, jobs, depth, resume):
+    controller, current = fixes.committed(CONTROL)
     if resume:
         local = tree / ".repo/local_manifests/sagit.xml"
         require((tree.parent / "synced").is_file() and not (tree.parent / "synced").is_symlink()
@@ -222,18 +223,24 @@ def prepare(tree, manifest, scripts, result, jobs, depth, resume):
     run(["repo", "manifest", "-o", declared], tree)
     run(["repo", "manifest", "-r", "-o", locked], tree)
     originals = scripts.parent / "patches"
-    current = fixes.load()
     fixes.audit(tree, declared, locked, current, originals, jobs, resume)
     report = fixes.reconcile(tree, originals, current)
     run([sys.executable, scripts / "check_partitions.py", "--root", tree], tree)
-    return report
+    return controller, report
+
+
+def verify_inputs(tree, scripts, controller, report):
+    current, patches = fixes.committed(CONTROL)
+    require(current == controller, "构建期间控制仓提交发生变化")
+    applied = fixes.reconcile(tree, scripts.parent / "patches", patches, verify=True)
+    require(applied == report, "签名前兼容补丁与本次构建不符")
 
 
 def baseline_identity(work):
     release = work / "releases/baseline"
     identity = check_release(release, "baseline", checkpoint("baseline"))
     info = json.loads((release / "release.json").read_text())
-    current = fixes.load()
+    _, current = fixes.committed(CONTROL)
     if current or "phase5" in info:
         require(info.get("phase5", {}).get("series_sha256") == fixes.fingerprint(current),
                 "兼容补丁已变更，请重新编译并实机验收基线")
@@ -297,7 +304,7 @@ def build(profile, work, keys, jobs, initialize, depth=None, resume=False):
         scripts = scratch / "scripts"
         result = scratch / "result"
         result.mkdir()
-        report = prepare(tree, manifest, scripts, result, jobs, depth, resume)
+        controller, report = prepare(tree, manifest, scripts, result, jobs, depth, resume)
         if profile == "baseline":
             (work / "baseline-confirmed.json").unlink(missing_ok=True)
         log = stage / f"build-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
@@ -308,7 +315,8 @@ def build(profile, work, keys, jobs, initialize, depth=None, resume=False):
         product = tree / "out/target/product/sagit"
         run([sys.executable, scripts / "check_partitions.py", "--root", tree,
              "--product-out", product], tree)
-        sign_release(tree, product, keys, result, scripts, profile, commit, initialize, report)
+        verify_inputs(tree, scripts, controller, report)
+        sign_release(tree, product, keys, result, scripts, profile, commit, initialize, controller, report)
         destination = work / "releases" / profile
         destination.parent.mkdir(exist_ok=True)
         if destination.exists():

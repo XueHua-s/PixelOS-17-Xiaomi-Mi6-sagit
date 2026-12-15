@@ -16,19 +16,36 @@ import wsl2
 import wsl_release as signing
 
 COMMIT = "a" * 40
+CONTROLLER = "b" * 40
+FCM = ('<compatibility-matrix type="framework" version="1.0" level="5">'
+       '<kernel version="4.4.302"><config><key>CONFIG_ARM64</key>'
+       '<value type="tristate">y</value></config></kernel></compatibility-matrix>')
+
+
+def write_target(tf, **overrides):
+    entries = {"OTA/android-info.txt": f"require version-trustzone={signing.TZ}\nrequire version-firmware=9.5.16\n",
+               "META/misc_info.txt": "allow_non_ab=true\nvintf_enforce=true\n",
+               "META/kernel_configs.txt": "# generated\nCONFIG_ARM64=y\n",
+               "META/kernel_version.txt": "4.4.302-perf+\n", signing.FCM: FCM}
+    for name, value in {**entries, **overrides}.items():
+        if value is not None:
+            tf.writestr(name, value)
+    for image in signing.IMAGES:
+        tf.writestr("IMAGES/" + image, b"")
 
 
 class WslTest(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        current = patch.object(wsl2.fixes, "load", return_value=())
+        current = patch.object(wsl2.fixes, "committed", return_value=(CONTROLLER, ()))
         self.fixes = current.start()
         self.addCleanup(current.stop)
         self.work = Path(tmp.name).resolve()
         self.release = self.work / "releases/baseline"
         self.release.mkdir(parents=True)
-        record = dict(profile="baseline", tag=flash.TAGS["baseline"], commit=COMMIT, files={},
+        record = dict(profile="baseline", tag=flash.TAGS["baseline"], commit=COMMIT,
+                      controller_commit=CONTROLLER, files={},
                       phase5={"series_sha256": wsl2.fixes.fingerprint(()), "applied": []})
         for name in flash.release_files("baseline"):
             target = self.release / name
@@ -116,10 +133,10 @@ class WslTest(unittest.TestCase):
             with patch("builtins.input", side_effect=["yes"] * 4 + [self.hash[:12]]):
                 wsl2.confirm(self.work)
         wsl2.check_confirmation(self.work)
-        self.fixes.return_value = (wsl2.fixes.Fix("device/sagit", COMMIT, "new.patch", b"new"),)
+        self.fixes.return_value = (CONTROLLER, (wsl2.fixes.Fix("device/sagit", COMMIT, "new.patch", b"new"),))
         with self.assertRaisesRegex(ValueError, "兼容补丁已变更"):
             wsl2.build("tuned", self.work, self.keys, 1, False)
-        self.fixes.return_value = ()
+        self.fixes.return_value = (CONTROLLER, ())
         (self.keys / "releasekey.x509.pem").write_bytes(b"different")
         with self.assertRaises(ValueError):
             wsl2.build("tuned", self.work, self.keys, 1, False)
@@ -251,12 +268,7 @@ class WslTest(unittest.TestCase):
             tf.writestr("META/apexkeys.txt", 'name="a.apex" public_key="payload.avbpubkey" '
                         'private_key="payload.pem" container_certificate="private/cart.x509.pem"\n'
                         'name="b.apex" container_certificate="PRESIGNED"\n')
-            tf.writestr("OTA/android-info.txt", "require version-trustzone=" + signing.TZ +
-                        "\nrequire version-firmware=9.5.16\n")
-            tf.writestr("META/misc_info.txt", "allow_non_ab=true\n")
-            tf.writestr("SYSTEM/etc/vintf/compatibility_matrix.5.xml", "fc")
-            for image in signing.IMAGES:
-                tf.writestr("IMAGES/" + image, b"")
+            write_target(tf)
             info = signing.check_target(tf)
             args, certs, payloads = signing.key_plan(tf, info, self.work, self.keys)
             self.assertEqual(list(payloads.values()), [4096])
@@ -273,6 +285,27 @@ class WslTest(unittest.TestCase):
                 signing.ensure_key(self.keys, "releasekey", 2048, True)
             run.assert_not_called()
 
+    def test_kernel_metadata_cannot_silently_skip_vintf(self):
+        for version in ("4.4.302", "4.4.302+", "4.4.302-perf-gabcdef-dirty"):
+            with ZipFile(io.BytesIO(), "w") as tf:
+                write_target(tf, **{"META/kernel_version.txt": version})
+                signing.check_target(tf)
+        for name, value in [
+            ("META/misc_info.txt", "allow_non_ab=true\n"),
+            ("META/misc_info.txt", "allow_non_ab=true\nvintf_enforce=false\n"),
+            ("META/kernel_configs.txt", None), ("META/kernel_configs.txt", "\n"),
+            ("META/kernel_configs.txt", "# placeholder\n"),
+            ("META/kernel_version.txt", None), ("META/kernel_version.txt", "  "),
+            ("META/kernel_version.txt", "4.4.3021"), ("META/kernel_version.txt", "4.4.301-perf+"),
+            (signing.FCM, None), (signing.FCM, FCM.replace("4.4.302", "4.4.0")),
+            (signing.FCM, FCM.replace('level="5"', 'level="6"')),
+            (signing.FCM, FCM.replace("<key>", "<k>").replace("</key>", "</k>")),
+        ]:
+            with self.subTest(name=name, value=value), ZipFile(io.BytesIO(), "w") as tf:
+                write_target(tf, **{name: value})
+                with self.assertRaises(ValueError):
+                    signing.check_target(tf)
+
     def test_ota_matches_boot_and_requires_firmware(self):
         for boot in (b"sample", b"wrong"):
             with ZipFile(io.BytesIO(), "w") as ota:
@@ -286,6 +319,50 @@ class WslTest(unittest.TestCase):
                 else:
                     with self.assertRaises(ValueError):
                         signing.check_ota(ota, self.release)
+
+    @patch.object(signing, "verify_signature")
+    @patch.object(signing, "key_plan", return_value=([], set(), {}))
+    @patch.object(signing.subprocess, "run")
+    def test_signed_target_is_rechecked_and_control_commit_is_recorded(self, run, _plan, _verify):
+        product = self.work / "product"
+        source = product / "obj/PACKAGING/target_files_intermediates/lineage_sagit-target_files.zip"
+        source.parent.mkdir(parents=True)
+        (product / "boot.img").touch()
+        self.keys.chmod(0o700)
+        with ZipFile(source, "w") as tf:
+            write_target(tf)
+        public = io.BytesIO()
+        with ZipFile(public, "w") as certs:
+            certs.writestr("releasekey.x509.pem", b"sample")
+        report = {"series_sha256": wsl2.fixes.fingerprint(()), "applied": []}
+        for valid in (False, True):
+            result = self.work / str(valid) / "release"
+            result.mkdir(parents=True)
+            (result / "manifest.xml").touch()
+            with ZipFile(result.parent / "signed-target_files.zip", "w") as tf:
+                write_target(tf, **{"META/kernel_version.txt": "4.4.302-perf+" if valid else ""})
+                tf.writestr("SYSTEM/build.prop", "ro.build.tags=release-keys")
+                tf.writestr("SYSTEM/etc/security/otacerts.zip", public.getvalue())
+            with ZipFile(result / flash.ota_name("baseline"), "w") as ota:
+                ota.writestr("META-INF/com/android/metadata",
+                             "ota-type=BLOCK\npre-device=sagit\npost-build=x\npost-build-incremental=123")
+                ota.writestr("META-INF/com/google/android/updater-script", "xiaomi.verify_trustzone " + signing.TZ)
+                ota.writestr("boot.img", b"")
+            args = (self.work, product, self.keys, result, self.work, "baseline",
+                    COMMIT, False, CONTROLLER, report)
+            if not valid:
+                with self.assertRaisesRegex(ValueError, "Linux"):
+                    signing.sign_release(*args)
+                self.assertFalse((result / "release.json").exists())
+                self.assertFalse(any("ota_from_target_files" in str(c.args[0][0]) for c in run.call_args_list))
+                continue
+            signing.sign_release(*args)
+            record = json.loads((result / "release.json").read_text())
+            self.assertEqual(record["commit"], COMMIT)
+            self.assertEqual(record["controller_commit"], CONTROLLER)
+            self.assertEqual(record["phase5"], report)
+            self.assertEqual(flash.check_release(result, "baseline", COMMIT),
+                             flash.digest(result / "release.json"))
 
     @patch.object(flash.subprocess, "run")
     @patch.object(sys.stdin, "isatty", return_value=True)

@@ -5,18 +5,22 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
 from flash_sagit import TAGS, digest, ota_name, release_files, require
 
 IMAGES = ("boot.img", "recovery.img", "vendor.img", "system.img")
 TZ = "TZ.BF.4.0.6-00178"
+KERNEL = "4.4.302"
+FCM = "SYSTEM/etc/vintf/compatibility_matrix.5.xml"
 
 
 def properties(data):
@@ -30,11 +34,25 @@ def check_target(tf):
             and info.get("use_dynamic_partitions") != "true", "不符合静态非 A/B 布局")
     names = set(tf.namelist())
     require({f"IMAGES/{name}" for name in IMAGES} <= names
-            and "SYSTEM/etc/vintf/compatibility_matrix.5.xml" in names
             and "META/dynamic_partitions_info.txt" not in names
             and not any(f"IMAGES/{name}.img" in names for name in (
                 "super", "super_empty", "product", "system_ext", "vendor_boot", "init_boot")),
-            "target-files 镜像或 FCM 5 缺失，或含非预期分区")
+            "target-files 镜像缺失或含非预期分区")
+    # check_target_files_vintf can report success without checking the
+    # framework or the kernel if its flag or either input file is absent.
+    require(info.get("vintf_enforce") == "true" and
+            {FCM, "META/kernel_version.txt", "META/kernel_configs.txt"} <= names,
+            "VINTF 未启用或缺少 FCM 5、内核元数据")
+    version = tf.read("META/kernel_version.txt").decode().strip()
+    require(re.fullmatch(re.escape(KERNEL) + r"(?:[-+][A-Za-z0-9_.+-]*)?", version)
+            and re.search(rb"^CONFIG_\w+=[^\r\n]+", tf.read("META/kernel_configs.txt"), re.M),
+            f"预期 Linux {KERNEL} 和非空内核配置，实际版本 {version!r}")
+    matrix = ET.fromstring(tf.read(FCM))
+    require(matrix.tag == "compatibility-matrix" and matrix.get("type") == "framework"
+            and matrix.get("level") == "5"
+            and any(kernel.get("version") == KERNEL and kernel.find("config/key") is not None
+                    for kernel in matrix.findall("kernel")),
+            f"FCM 5 缺少 Linux {KERNEL} 的配置约束")
     board = tf.read("OTA/android-info.txt").decode().splitlines()
     require("require version-trustzone=" + TZ in board and "require version-firmware=9.5.16" in board,
             "缺少 sagit 固件约束")
@@ -151,7 +169,7 @@ def verify_signature(archive, certificate):
             require(verify.wait() == 0, "OTA 整包签名校验失败")
 
 
-def sign_release(tree, product, keys, result, scripts, profile, commit, initialize, report):
+def sign_release(tree, product, keys, result, scripts, profile, commit, initialize, controller, report):
     host = tree / "out/host/linux-x86"
     env = dict(os.environ, PATH=str(host / "bin") + os.pathsep + os.environ["PATH"])
     env["ANDROID_HOST_OUT"] = str(host)
@@ -202,6 +220,7 @@ def sign_release(tree, product, keys, result, scripts, profile, commit, initiali
     with ZipFile(archive) as ota:
         metadata = check_ota(ota, result)
     verify_signature(archive, certificate)
-    record = {"profile": profile, "tag": TAGS[profile], "commit": commit, "metadata": metadata, "phase5": report,
+    record = {"profile": profile, "tag": TAGS[profile], "commit": commit, "metadata": metadata,
+              "controller_commit": controller, "phase5": report,
               "files": {name: digest(result / name) for name in release_files(profile)}}
     (result / "release.json").write_text(json.dumps(record, sort_keys=True, indent=2) + "\n")

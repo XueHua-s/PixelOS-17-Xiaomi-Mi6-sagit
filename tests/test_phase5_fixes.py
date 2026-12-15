@@ -7,6 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import phase5_fixes as fixes
@@ -108,6 +109,71 @@ class Phase5(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fixes.load(self.changes)
 
+    def test_links_and_copies_are_verified_not_just_allowlisted(self):
+        generated = self.tree / "links"
+        generated.mkdir()
+        project = ET.fromstring("""
+            <project name="system/lib">
+              <linkfile src="." dest="lib"/>
+              <linkfile src="dir" dest="lib-dir"/>
+              <linkfile src="dir/*.mk" dest="links"/>
+              <linkfile src="dir/*.unused" dest="nowhere"/>
+              <copyfile src="file" dest="copy"/>
+            </project>""")
+        (self.system / "dir").mkdir()
+        (self.tree / "lib").symlink_to("system/lib")
+        (self.tree / "lib-dir").symlink_to("system/lib/dir")
+        for file in ("a.mk", "b.mk"):
+            (self.system / "dir" / file).write_text("make")
+            (generated / file).symlink_to("../system/lib/dir/" + file)
+        target = self.tree / "copy"
+        shutil.copyfile(self.system / "file", target)
+
+        def verify():
+            return fixes.generated_files(self.tree, {"system/lib": project})
+
+        self.assertEqual(verify(), {"lib", "lib-dir", "links/a.mk", "links/b.mk", "copy"})
+        target.write_text("revision 5\n")
+        with self.assertRaisesRegex(ValueError, "copyfile"):
+            verify()
+        target.unlink()
+        target.symlink_to("system/lib/file")
+        with self.assertRaisesRegex(ValueError, "copyfile"):
+            verify()
+        target.unlink()
+        shutil.copyfile(self.system / "file", target)
+        (generated / "a.mk").unlink()
+        (generated / "a.mk").symlink_to("../system/lib/dir/b.mk")
+        with self.assertRaisesRegex(ValueError, "linkfile"):
+            verify()
+
+    def test_controller_commit_and_pending_fixes_before_signing(self):
+        control, _ = self.project("controller", 0)
+        files = control / fixes.DIRECTORY
+        shutil.copytree(self.changes, files)
+        with self.assertRaises(ValueError):
+            fixes.committed(control)
+        git(control, "add", "patches")
+        with self.assertRaises(ValueError):
+            fixes.committed(control)
+        git(control, "commit", "-qm", "controller")
+        controller, active = fixes.committed(control)
+        self.assertEqual(controller, git(control, "rev-parse", "HEAD").decode().strip())
+        self.assertEqual(active, self.bundle)
+        with patch.object(wsl2, "CONTROL", control):
+            report = fixes.reconcile(self.tree, self.originals, active, check=True)
+            with self.assertRaisesRegex(ValueError, "尚未完整应用"):
+                wsl2.verify_inputs(self.tree, self.scripts, controller, report)
+            fixes.reconcile(self.tree, self.originals, active)
+            wsl2.verify_inputs(self.tree, self.scripts, controller, report)
+            (files / "device.patch").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "未提交"):
+                wsl2.verify_inputs(self.tree, self.scripts, controller, report)
+            git(control, "restore", "patches")
+            git(control, "commit", "--allow-empty", "-qm", "updated")
+            with self.assertRaisesRegex(ValueError, "控制仓提交"):
+                wsl2.verify_inputs(self.tree, self.scripts, controller, report)
+
     def test_multiple_device_checkpoints_and_failed_second_project_roll_back(self):
         (self.changes / "series").write_text(self.rows + f"device/sagit {'a' * 40} device.patch\n")
         bundle = fixes.load(self.changes)
@@ -163,7 +229,8 @@ class Phase5(unittest.TestCase):
         def prepare():
             return wsl2.prepare(self.tree, manifest, self.scripts, result, 2, 1, True)
 
-        with patch.object(wsl2, "run", side_effect=export), patch.object(fixes, "load", return_value=self.bundle), \
+        with patch.object(wsl2, "run", side_effect=export), \
+                patch.object(fixes, "committed", return_value=("a" * 40, self.bundle)), \
                 patch.object(wsl2, "check_gpu") as gpu, patch.object(wsl2, "check_gms_lfs") as lfs:
             report = prepare()
             self.assertEqual(prepare(), report)

@@ -1,6 +1,7 @@
 """Layer verified Phase 5 fixes over a checkpoint without moving any Git HEAD."""
 
 from collections import defaultdict
+import glob
 import hashlib
 import json
 import os
@@ -11,9 +12,9 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import NamedTuple
 
 from apply_patches import DIFF, child, expected_diff, git, series
-from flash_sagit import require
+from flash_sagit import digest, require
 
-DIRECTORY = Path(__file__).resolve().parents[1] / "patches/phase5-bringup"
+DIRECTORY = Path("patches/phase5-bringup")
 STATE = "phase5-index.json"
 
 
@@ -28,7 +29,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def load(directory=DIRECTORY):
+def load(directory):
     if not directory.exists():
         return ()
     require(not directory.is_symlink(), "拒绝链接的 Phase 5 补丁目录")
@@ -54,6 +55,31 @@ def load(directory=DIRECTORY):
     require(fixes and {p for p in directory.rglob("*.patch")} == {directory / f.name for f in fixes},
             "Phase 5 补丁为空或有未列出的文件")
     return tuple(fixes)
+
+
+def committed(control):
+    """Use only the controller commit, without trusting staged or untracked patches."""
+    head = git(control, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    files = ["scripts/" + name for name in ("wsl2.py", "phase5_fixes.py", "apply_patches.py",
+                                           "wsl_release.py", "flash_sagit.py", "build_wsl2.sh")]
+    require(not git(control, "status", "--porcelain", "--untracked-files=all", "--", str(DIRECTORY), *files),
+            "控制脚本或 Phase 5 补丁含未提交改动")
+    with TemporaryDirectory() as temp:
+        target = Path(temp) / DIRECTORY
+        for item in git(control, "ls-tree", "-rz", head, "--", str(DIRECTORY)).split(b"\0"):
+            if not item:
+                continue
+            meta, filename = item.split(b"\t", 1)
+            path = Path(os.fsdecode(filename))
+            if path.name == "series" or path.suffix == ".patch":
+                mode, kind, oid = meta.split()
+                require(path.parent == DIRECTORY and kind == b"blob" and mode in (b"100644", b"100755"),
+                        f"非法补丁条目 {path}")
+                target.mkdir(parents=True, exist_ok=True)
+                (target / path.name).write_bytes(git(control, "cat-file", "blob", oid.decode()))
+        fixes = load(target)
+    require(fixes == load(control / DIRECTORY), "当前补丁与控制仓提交不匹配")
+    return head, fixes
 
 
 def describe(fixes):
@@ -94,7 +120,7 @@ def transition(project, current, original, fixes):
         return desired, delta
 
 
-def reconcile(tree, checkpoint_patches, fixes, *, reverse=False, check=False):
+def reconcile(tree, checkpoint_patches, fixes, *, reverse=False, check=False, verify=False):
     """Preflight all projects, then change only the verified compatibility layer."""
     marker = tree.parent / STATE
     require(not marker.is_symlink(), "Phase 5 索引不能是链接")
@@ -131,6 +157,9 @@ def reconcile(tree, checkpoint_patches, fixes, *, reverse=False, check=False):
             git(project, "apply", "--index", "--check", "-", data=delta)
             pending.append((project, head, staged, delta))
     report = {"series_sha256": fingerprint(fixes), "applied": describe(selected)}
+    if verify:
+        require(not pending and previous == updated, "Phase 5 补丁尚未完整应用")
+        return report
     if check:
         return report
     changed = []
@@ -153,6 +182,41 @@ def reconcile(tree, checkpoint_patches, fixes, *, reverse=False, check=False):
                 print(f"请核查 {project}，撤回失败 {error}", file=sys.stderr)
         raise
     return report
+
+
+def generated_files(tree, projects):
+    """Validate repo's relative links, wildcard directory expansion and ordinary copies."""
+    generated = set()
+    for name, project in projects.items():
+        for item in project:
+            if item.tag not in ("linkfile", "copyfile"):
+                continue
+            src, dest = item.get("src"), item.get("dest")
+            require(all(p and not Path(p).is_absolute() and ".." not in Path(p).parts
+                        for p in (src, dest)), f"{name} 文件映射路径非法")
+            base = tree / name
+            source, target = base / src, tree / dest
+            wildcard = item.tag == "linkfile" and glob.has_magic(src)
+            if wildcard:
+                require(not target.is_symlink() and (not target.exists() or target.is_dir()),
+                        f"通配符目标不是目录 {target}")
+            sources = map(Path, glob.iglob(str(source))) if wildcard else (source,)
+            for path in sources:
+                output = target / path.name if wildcard else target
+                require(path.resolve(strict=True).is_relative_to(base)
+                        and output.parent.resolve(strict=True) == output.parent,
+                        f"{output} 映射路径异常")
+                if item.tag == "copyfile":
+                    require(path.is_file() and not path.is_symlink() and output.is_file()
+                            and not output.is_symlink() and digest(output) == digest(path),
+                            f"copyfile 与来源不符 {output}")
+                else:
+                    link = (os.path.join(os.path.relpath(path.parent, target), path.name)
+                            if wildcard else os.path.relpath(path, output.parent))
+                    require(output.is_symlink() and os.readlink(output) == link,
+                            f"linkfile 指向错误 {output}")
+                generated.add(str(output.relative_to(tree)))
+    return generated
 
 
 def audit(tree, declared, locked, fixes, originals, jobs, resume):
@@ -179,8 +243,7 @@ def audit(tree, declared, locked, fixes, originals, jobs, resume):
         # Older controllers only left the synced marker on a failed first build.
         tracking = git(manifest, "rev-parse", "--verify", "refs/remotes/origin/seventeen^{commit}")
         require(tracking.decode().strip() == record["manifest"], "上游清单并非已同步的 seventeen")
-    generated = {e.get("dest") for item in projects.values() for e in item
-                 if e.tag in ("linkfile", "copyfile")}
+    generated = generated_files(tree, projects)
     allowed = set(series(tree, originals))
     for fix in fixes:
         require(fix.project in projects, f"补丁目标不在清单 {fix.project}")
