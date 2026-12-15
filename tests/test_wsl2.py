@@ -89,6 +89,8 @@ class WslTest(unittest.TestCase):
                 wsl2.build("baseline", self.work, self.keys, 1, False)
             with self.assertRaisesRegex(ValueError, "缺少基线真机验收"):
                 wsl2.build("tuned", self.work, self.keys, 1, False)
+            with self.assertRaisesRegex(ValueError, "缺少基线真机验收"):
+                wsl2.build("tuned", self.work, self.keys, 1, False, depth=1)
             sync.assert_not_called()
             self.assertEqual(existing.read_bytes(), b"keep")
             self.assertFalse((self.work / "tuned").exists())
@@ -119,7 +121,7 @@ class WslTest(unittest.TestCase):
         manifest = self.work / "sagit.xml"
         manifest.write_text("<manifest/>")
         with patch.object(wsl2, "run") as run, patch.object(wsl2, "check_gpu"), \
-                patch.object(wsl2, "check_projects"):
+                patch.object(wsl2, "check_projects"), patch.object(wsl2, "check_gms_lfs"):
             wsl2.sync(tree, manifest, self.work, 8)
             wsl2.sync(tree, manifest, self.work, 1)
             commands = [c.args[0] for c in run.call_args_list]
@@ -134,6 +136,100 @@ class WslTest(unittest.TestCase):
                     "m target-files-package otatools"]
         positions = [wsl2.COMPILE.index(step) for step in sequence]
         self.assertEqual(positions, sorted(positions))
+
+    def test_shallow_retry_checks_revisions_and_lfs_before_patching(self):
+        tree = self.work / "source"
+        (tree / ".repo").mkdir(parents=True)
+        manifest = self.work / "sagit.xml"
+        manifest.write_text("<manifest/>")
+        with patch.object(wsl2, "run") as run, patch.object(wsl2, "check_gpu") as gpu, \
+                patch.object(wsl2, "check_projects") as revisions, \
+                patch.object(wsl2, "check_gms_lfs") as lfs:
+            run.side_effect = [None, subprocess.CalledProcessError(1, "network")]
+            with self.assertRaises(subprocess.CalledProcessError):
+                wsl2.sync(tree, manifest, self.work, 8, 1)
+            revisions.assert_not_called()
+            run.side_effect = None
+            lfs.side_effect = ValueError("LFS pointer")
+            with self.assertRaisesRegex(ValueError, "LFS pointer"):
+                wsl2.sync(tree, manifest, self.work, 8, 1)
+            revisions.assert_called_once_with(tree, manifest)
+            gpu.assert_not_called()
+            self.assertFalse((self.work / "synced").exists())
+            lfs.side_effect = None
+            wsl2.sync(tree, manifest, self.work, 8, 1)
+            self.assertEqual(lfs.call_count, 2)
+            self.assertEqual(revisions.call_count, 2)
+            self.assertEqual(run.call_args_list[:6], [
+                call(["repo", "init", "-u", wsl2.ORIGIN, "-b", "seventeen", "--git-lfs",
+                      "--depth=1", "--no-clone-bundle"], tree),
+                call(["repo", "sync", "--current-branch", "--fail-fast", "-j4", "--no-tags",
+                      "--no-clone-bundle", "--optimized-fetch", "--retry-fetches=4"], tree),
+            ] * 3)
+            self.assertEqual(run.call_args_list[6].args[0][-1], "--check")
+
+    def test_lfs_filters_and_materialized_files(self):
+        for process, required in [("git-lfs filter-process --skip", "true"),
+                                  ("git-lfs filter-process", "false"), ("", "true")]:
+            with patch.object(wsl2, "output", side_effect=[process, required]), self.assertRaises(ValueError):
+                wsl2.check_lfs_filters(self.work)
+        with patch.object(wsl2, "output", side_effect=subprocess.CalledProcessError(1, "git")), \
+                self.assertRaisesRegex(ValueError, "git lfs install"):
+            wsl2.check_lfs_filters(self.work)
+        with patch.object(wsl2, "output", side_effect=["/usr/bin/git-lfs filter-process", "true"]):
+            wsl2.check_lfs_filters(self.work)
+        gms = self.work / "vendor/pixel/gms"
+        gms.mkdir(parents=True)
+        apk = gms / "Play services.apk"
+        apk.write_bytes(b"fake APK")
+        oid = flash.digest(apk)
+        materialized = f"{oid} * {apk.name}"
+        with patch.object(wsl2, "output", return_value=materialized):
+            wsl2.check_gms_lfs(self.work)
+            apk.write_bytes(b"tampered")
+            with self.assertRaises(ValueError):
+                wsl2.check_gms_lfs(self.work)
+        for listing in ["", f"{oid} - {apk.name}", f"{oid} * missing"]:
+            with patch.object(wsl2, "output", return_value=listing), self.assertRaises(ValueError):
+                wsl2.check_gms_lfs(self.work)
+
+    def test_explicit_tags_and_older_pin_survive_shallow_git_fetch(self):
+        # Local file transport only. Emulate repo's explicit tag and SHA refspecs.
+        def git(path, *args):
+            return subprocess.check_output([
+                "git", "-c", "user.email=test@example.invalid", "-c", "user.name=Test",
+                "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false",
+                "-c", "core.hooksPath=/dev/null", "-C", path, *args], text=True).strip()
+
+        remote = self.work / "upstream"
+        remote.mkdir()
+        git(remote, "init", "-q", "-b", "seventeen")
+        for version in ("old", "pinned", "new"):
+            (remote / "source").write_text(version)
+            git(remote, "add", "source")
+            git(remote, "commit", "-qm", version)
+            if version == "pinned":
+                pin = git(remote, "rev-parse", "HEAD")
+                for tag in ("android-17.0.0_r1", flash.TAGS["baseline"]):
+                    git(remote, "tag", "-a", tag, "-m", "immutable")
+        manifest = self.work / "sagit.xml"
+        entries = []
+        for name, ref in [("device", "refs/tags/" + flash.TAGS["baseline"]),
+                          ("aosp", "refs/tags/android-17.0.0_r1"), ("pinned", pin)]:
+            path = self.work / name
+            path.mkdir()
+            git(path, "init", "-q")
+            spec = [ref, "refs/heads/seventeen"] if ref == pin else [f"+{ref}:{ref}"]
+            git(path, "fetch", "-q", "--depth=1", "--no-tags", remote.as_uri(), *spec)
+            git(path, "checkout", "--quiet", "--detach", ref)
+            self.assertEqual(git(path, "rev-list", "--count", "HEAD"), "1")
+            self.assertEqual((path / "source").read_text(), "pinned")
+            entries.append(f'<project path="{name}" revision="{ref}"/>')
+        manifest.write_text("<manifest>" + "".join(entries) + "</manifest>")
+        wsl2.check_projects(self.work, manifest)
+        git(self.work / "pinned", "checkout", "--quiet", "--detach", git(remote, "rev-parse", "HEAD"))
+        with self.assertRaisesRegex(ValueError, "提交不符"):
+            wsl2.check_projects(self.work, manifest)
 
     def test_signing_plan_and_target_metadata(self):
         (self.work / "payload.avbpubkey").write_bytes((4096).to_bytes(4, "big"))

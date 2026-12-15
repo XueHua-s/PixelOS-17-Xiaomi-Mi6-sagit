@@ -42,7 +42,9 @@ free -h
 ./scripts/setup_wsl2.sh --install
 ```
 
-`--install` 使用 sudo 安装编译依赖。已有完整环境时运行 `./scripts/setup_wsl2.sh` 只做预检，尚不拉取源码。若软件源缺包，检查 Ubuntu 的 universe 仓库。Repo 安装与校验参见 [AOSP 主机构建要求](https://source.android.com/docs/setup/start/requirements)。预先确认 GitHub、GitLab、Android Git、Git LFS 可访问，必要的私有仓访问权限须在 WSL2 内配置好。不要把令牌写入 URL、清单或日志。
+`--install` 使用 sudo 安装编译依赖。已有完整环境时运行 `./scripts/setup_wsl2.sh` 只做预检，尚不拉取源码。Ubuntu 软件源需启用 main、universe 和 multiverse。[`repo` 位于 multiverse](https://packages.ubuntu.com/repo)，可用 `apt-cache policy repo` 确认有候选版本。Repo 安装与校验参见 [AOSP 主机构建要求](https://source.android.com/docs/setup/start/requirements)。预先确认 GitHub、GitLab、Android Git、Git LFS 可访问，必要的私有仓访问权限须在 WSL2 内配置好。不要把令牌写入 URL、清单或日志。
+
+预检和构建都会检查 Git LFS 的 `filter.lfs.process`、`filter.lfs.required`。若新用户尚未配置过滤器，请在 WSL2 普通用户终端运行 `git lfs install --skip-repo`，再运行 `./scripts/setup_wsl2.sh`。已有自定义配置时先用 `git config --show-origin --get-regexp '^filter\.lfs\.'` 检查，禁用跳过下载的设置。构建前会清除传入的 `GIT_*` 环境变量，Git 凭证与下载配置需在 WSL2 中有效。
 
 ## 2. 一键构建基线
 
@@ -53,6 +55,10 @@ free -h
 ```
 
 `baseline` 等同于 `checkpoint-phase1-bringup`。主控仓保持在 `seventeen-tuned`，脚本通过 Git 归档从指定标签提取清单、补丁、应用器和分区检查器。调优补丁不会进入基线。默认工作根目录为 `~/pixelos-17`，默认密钥目录为 `~/.sagit-release-keys`。可用 `--work` 和 `--keys` 指定相互独立的目录，后续命令保持相同参数。
+
+**网络较慢时可选浅克隆。** 首次构建可改用 `./scripts/build_wsl2.sh baseline --init-keys --depth=1`。这个选项让 `repo init` 请求一层历史并关闭 clone bundle。源码文件、预编译件和 LFS 内容仍须完整下载。同步会跳过无关标签，显式请求清单中的 Android 17 和设备标签。固定提交按 SHA 和 upstream 获取，不会替换成分支最新提交。Repo 允许清单单独指定深度，已下载的完整历史会保留。若服务器拒绝按 SHA 提供对象，Repo 可能为该项目补拉历史。参见 [Repo 的抓取实现](https://gerrit.googlesource.com/git-repo/+/refs/heads/stable/project.py)。
+
+浅克隆模式增加 `--optimized-fetch --retry-fetches=4`，使 Repo 在重试时复用本地已有的固定提交，并对暂时性网络错误进行有限重试。每次同步完成仍会复核标签、提交、GMS 的 LFS 文件 SHA-256 和图形库。网络中断后在原工作区重跑相同命令并保留 `--depth=1`，Repo 会记住之前的深度。新的工作区省略该参数时沿用默认同步方式。调优版在完成真机验收后也可单独选用 `./scripts/build_wsl2.sh tuned --depth=1`。
 
 1. 校验环境及内存，在 `~/pixelos-17/baseline/source` 运行 `repo init -u https://github.com/PixelOS-AOSP/android_manifest.git -b seventeen --git-lfs`，安装对应的 `.repo/local_manifests/sagit.xml`，执行 `repo sync --current-branch --fail-fast`。同步并发最多 4。核对三个开发仓标签和固定提交，核对 40 项 Adreno 图形库 SHA-1，检查并应用补丁，保存 `repo manifest -r`。分支依赖可能移动，复现时需同时保留产物中的清单和主仓标签。
 2. 执行 `source build/envsetup.sh`、`breakfast sagit`、`m bootimage`、`m pixelos`、`m target-files-package otatools`。PixelOS 的 breakfast 默认拼出 `custom_sagit`，脚本仅在该 Bash 子进程中把产品转交给已注册的 `lineage_sagit`，保留平台发布代号与 userdebug。编译并发按可用内存预留 2 GB 后每 3 GB 一个任务，最多 8 个，并留出一个 CPU，最低 1 个任务。Swap 只用于缓冲峰值。仍需监控系统 OOM。
@@ -160,6 +166,7 @@ cd ~/pixelos-sagit
 ## 5. 排查与重试
 
 - 同步中断时先查剩余空间、网络和 LFS。补丁不匹配时核对对应提交和标签。重复运行同一命令时仅反向撤销精确匹配的补丁集，拒绝接管未知非空目录或覆盖额外的暂存改动。保留第一条实际错误及前后文，避免盲目清理工作区。
+- GMS 检查失败时，在相应 Android 源码根目录运行 `git -C vendor/pixel/gms lfs ls-files --long`。[Git LFS 文件列表](https://github.com/git-lfs/git-lfs/blob/main/docs/man/git-lfs-ls-files.adoc)中的 `-` 表示仍是指针，`*` 表示工作区已有文件。检查 GitLab 连通性及访问权限，再用 `git -C vendor/pixel/gms lfs pull` 补齐当前版本并重试构建。不要跳过哈希检查。
 - 分区超限时按报错的展开尺寸检查 GMS 预装内容和镜像组成，禁止删 HAL、扩大物理上限、改 GPT 或直接刷入。VINTF 失败时核查 FCM 5、设备清单与 4.4 内核实际配置。签名失败时核查密钥备份、证书和 target-files，禁止改刷未签名输出。
 - 在已授权的 ADB 主机收集下列信息。将 SERIAL 替换成当前设备序列号。部分日志需具备相应读取权限的调试系统或 recovery，文件不存在或权限不足时记录现象即可。分享前清除账号、网络名、序列号等敏感信息。
 

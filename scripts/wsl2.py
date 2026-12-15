@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -135,7 +136,35 @@ def check_gpu(tree):
         require(digest(path, "sha1") == expected, f"图形库不匹配 {name}，检查 Git LFS 与 vendor 版本")
 
 
-def sync(tree, manifest, scripts, jobs):
+def check_lfs_filters(work):
+    # repo init --git-lfs permits Git's filters but does not install them.
+    try:
+        process = output("git", "config", "--get", "filter.lfs.process", cwd=work)
+        required = output("git", "config", "--bool", "--get", "filter.lfs.required", cwd=work)
+    except subprocess.CalledProcessError as error:
+        raise ValueError("缺少 Git LFS 过滤器，请在 WSL2 运行 git lfs install --skip-repo") from error
+    command = shlex.split(process)
+    if command:
+        command[0] = Path(command[0]).name
+    require(command in (["git-lfs", "filter-process"], ["git", "lfs", "filter-process"])
+            and required == "true",
+            "请检查 Git LFS 过滤器，须启用 filter-process 和 required，不能跳过 smudge")
+
+
+def check_gms_lfs(tree):
+    # A complete Git revision can still contain unmaterialized LFS pointers.
+    gms = tree / "vendor/pixel/gms"
+    listing = output("git", "lfs", "ls-files", "--long", cwd=gms)
+    require(listing, "未找到 GMS 的 Git LFS 文件")
+    for line in listing.splitlines():
+        oid, _, name = line.partition(" * ")
+        path = gms / name
+        require(re.fullmatch(r"[0-9a-f]{64}", oid) and path.is_file()
+                and path.resolve().is_relative_to(gms) and digest(path) == oid,
+                f"GMS 的 LFS 文件缺失或不匹配 {line}。请在 vendor/pixel/gms 运行 git lfs pull 后重试")
+
+
+def sync(tree, manifest, scripts, jobs, depth=None):
     patches = [scripts / "apply_patches.sh", "--root", tree]
     local = tree / ".repo/local_manifests/sagit.xml"
     require(not local.is_symlink(), "拒绝覆盖清单符号链接")
@@ -144,14 +173,22 @@ def sync(tree, manifest, scripts, jobs):
         if (tree.parent / "synced").exists():
             run([*patches, "--reverse"], tree)
             (tree.parent / "synced").unlink()
-    run(["repo", "init", "-u", ORIGIN, "-b", "seventeen", "--git-lfs"], tree)
+    init_args = ["repo", "init", "-u", ORIGIN, "-b", "seventeen", "--git-lfs"]
+    sync_args = ["repo", "sync", "--current-branch", "--fail-fast", f"-j{min(jobs, 4)}"]
+    if depth == 1:
+        # Explicit revisions are still fetched. Avoid unrelated tags and
+        # clone bundles, and let repo reuse verified SHA pins on retries.
+        init_args += ["--depth=1", "--no-clone-bundle"]
+        sync_args += ["--no-tags", "--no-clone-bundle", "--optimized-fetch", "--retry-fetches=4"]
+    run(init_args, tree)
     local.parent.mkdir(exist_ok=True)
     require(not any(p != local for p in local.parent.glob("*.xml")),
             "存在其他 local_manifests，拒绝合并")
     if not local.exists():
         shutil.copyfile(manifest, local)
-    run(["repo", "sync", "--current-branch", "--fail-fast", f"-j{min(jobs, 4)}"], tree)
+    run(sync_args, tree)
     check_projects(tree, manifest)
+    check_gms_lfs(tree)
     check_gpu(tree)
     run([*patches, "--check"], tree)
     (tree.parent / "synced").touch()
@@ -188,7 +225,7 @@ def check_confirmation(work):
             "缺少与当前基线匹配的真机确认")
 
 
-def build(profile, work, keys, jobs, initialize):
+def build(profile, work, keys, jobs, initialize, depth=None):
     if profile == "tuned":
         check_confirmation(work)
         require(not initialize, "调优版必须沿用基线密钥")
@@ -215,7 +252,7 @@ def build(profile, work, keys, jobs, initialize):
         scratch = Path(temp)
         manifest = snapshot(profile, commit, scratch)
         scripts = scratch / "scripts"
-        sync(tree, manifest, scripts, jobs)
+        sync(tree, manifest, scripts, jobs, depth)
         result = scratch / "result"
         result.mkdir()
         run(["repo", "manifest", "-r", "-o", result / "manifest.xml"], tree)
@@ -246,10 +283,13 @@ def main():
     parser.add_argument("--keys", type=Path, default=Path.home() / ".sagit-release-keys")
     parser.add_argument("--install", action="store_true", help="install Ubuntu packages during setup")
     parser.add_argument("--init-keys", action="store_true", help="create missing release keys for baseline")
+    parser.add_argument("--depth", type=int, choices=[1],
+                        help="request shallow Git history for every project, with complete source files")
     args = parser.parse_args()
     action = {v: k for k, v in TAGS.items()}.get(args.action, args.action)
     require(not args.install or action == "setup", "--install 仅用于 setup")
     require(not args.init_keys or action == "baseline", "--init-keys 仅用于基线")
+    require(args.depth is None or action in TAGS, "--depth=1 仅用于 baseline 或 tuned 构建")
     check_host()
     import fcntl
     # WSL appends Windows tools and directories containing spaces by default.
@@ -278,10 +318,6 @@ def main():
             run(["sudo", "apt-get", "install", "-y", *PACKAGES], work)
         for cmd in ("git", "git-lfs", "repo", "openssl", "make", "zip", "unzip"):
             require(shutil.which(cmd), f"缺少 {cmd}，请先运行 setup_wsl2.sh --install")
-        for key in ("user.name", "user.email"):
-            require(output("git", "config", "--get", key, cwd=work), f"缺少 git {key}")
-        if action == "setup":
-            return
         for name in list(os.environ):
             if name.startswith(("OUT_DIR", "ANDROID_", "TARGET_", "SOONG_", "NINJA_", "GIT_",
                                 "KERNEL_", "CUSTOM_", "BUILD_", "LINEAGE_")) or name in (
@@ -289,7 +325,11 @@ def main():
                 os.environ.pop(name)
         os.environ.update(TMPDIR=str(work), LANG="C.UTF-8", LC_ALL="C.UTF-8",
                           GIT_TERMINAL_PROMPT="0")
-        build(action, work, keys, jobs, args.init_keys)
+        for key in ("user.name", "user.email"):
+            require(output("git", "config", "--get", key, cwd=work), f"缺少 git {key}")
+        check_lfs_filters(work)
+        if action != "setup":
+            build(action, work, keys, jobs, args.init_keys, args.depth)
 
 
 if __name__ == "__main__":
