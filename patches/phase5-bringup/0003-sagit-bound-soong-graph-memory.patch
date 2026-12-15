@@ -1,0 +1,27 @@
+From 45b0dbfff2b351a0d3499dcbd13005818a67ed04 Mon Sep 17 00:00:00 2001
+From: Sagit Build <sagit-build@localhost>
+Date: Wed, 16 Dec 2026 00:07:56 +0800
+Subject: [PATCH] soong: constrain Go heap growth during sagit graph generation
+
+The Android.bp graph builder is launched through env -i. Supply a soft Go memory limit and collect earlier on this target. Only the host bootstrap graph generator is affected. Build checks and target code remain unchanged.
+---
+ ui/build/soong.go | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/ui/build/soong.go b/ui/build/soong.go
+index 4521b4a..f829b77 100644
+--- a/ui/build/soong.go
++++ b/ui/build/soong.go
+@@ -215,6 +215,12 @@ func (pb PrimaryBuilderFactory) primaryBuilderInvocation(config Config) bootstra
+ 
+ 	commonArgs = append(commonArgs, "-l", filepath.Join(pb.config.FileListDir(), "Android.bp.list"))
+ 	invocationEnv := make(map[string]string)
++	// The primary builder runs under env -i. Limit heap growth on the
++	// memory-constrained sagit host without changing other products.
++	if product, _ := pb.config.TargetProductOrErr(); product == "lineage_sagit" {
++		invocationEnv["GOMEMLIMIT"] = "11GiB"
++		invocationEnv["GOGC"] = "35"
++	}
+ 	if pb.debugPort != "" {
+ 		//debug mode
+ 		commonArgs = append(commonArgs, "--delve_listen", pb.debugPort,

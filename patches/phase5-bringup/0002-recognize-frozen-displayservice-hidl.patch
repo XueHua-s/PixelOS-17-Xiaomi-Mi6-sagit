@@ -1,0 +1,23 @@
+From 4a24bfc4aa2a26713d2fe40ef75b1f42b741e5fd Mon Sep 17 00:00:00 2001
+From: Sagit Build <sagit-build@localhost>
+Date: Wed, 16 Dec 2026 00:02:16 +0800
+Subject: [PATCH] hidl: recognize the frozen android.frameworks.displayservice
+ 1.0 interface
+
+The four archived hashes remain in frameworks/hardware/interfaces/current.txt. Permit exactly that existing legacy package for the sagit camera client. Keep all other interface checks intact.
+---
+ build/hidl_interface.go | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/build/hidl_interface.go b/build/hidl_interface.go
+index b517e84..47c4432 100644
+--- a/build/hidl_interface.go
++++ b/build/hidl_interface.go
+@@ -898,6 +898,7 @@ var allAospHidlInterfaces = map[string]bool{
+ 	"android.frameworks.cameraservice.service@2.0": true,
+ 	"android.frameworks.cameraservice.service@2.1": true,
+ 	"android.frameworks.cameraservice.service@2.2": true,
++	"android.frameworks.displayservice@1.0":        true,
+ 	"android.frameworks.sensorservice@1.0":         true,
+ 	"android.frameworks.stats@1.0":                 true,
+ 	"android.frameworks.vr.composer@1.0":           true,
