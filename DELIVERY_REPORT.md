@@ -1,8 +1,8 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-16 · WSL2 基线同步及编译排错
+2026-12-16 · WSL2 基线启动镜像通过编译，整包待验证
 
-**已完成 Stage A 的源码和静态检查，Phase 5 已完成首次基线同步、应用补丁并进入编译排错。** 尚未完成整包编译和签名，没有可安装的 ZIP、boot.img 或 recovery.img。未刷机。启动、镜像余量和实际性能仍待验证。
+**已完成 Stage A 的源码和静态检查，Phase 5 的基线内核与启动镜像已编译成功。** 首份 `boot.img` 是构建中间产物。尚无通过发布校验的卡刷包及配套镜像。未刷机。真机启动、分区余量和实际性能仍待验证。
 
 ## Phase 5 首次运行记录
 
@@ -17,6 +17,12 @@
 1. `breakfast sagit` 已选中 `lineage_sagit`、`userdebug`、arm64 和 32 位 arm。首次 `m bootimage` 在 Soong 图生成阶段报告相机缺少 `android.frameworks.displayservice@1.0`。32 位 `camera.msm8998.so` 确有该动态依赖。以 LineageOS 现有接口恢复历史包名，四个 `hidl-gen -Lhash` 结果与 Android 17 的 `current.txt` 一致。保留原始 HAL，未增加服务实例。Soong 对历史接口登记的二次报错已一并处理，实机相机仍待验证。
 2. 首次重试期间 Windows 可用内存不足。专用 WSL2 改用 14 GB 内存、38 GB 交换空间和 8 个逻辑处理器。后续 `m bootimage` 调试并发设为 4。仅为 `lineage_sagit` 的宿主构建图生成器设置 `GOMEMLIMIT=11GiB` 与 `GOGC=35`，已在运行进程中核验。Go 的软限制仍允许进程超出目标，出现换页时需继续监控。
 3. [兼容修复清单](patches/phase5-bringup/series)与原始基线标签分开记录。每份补丁绑定项目的原始 HEAD，按文件顺序叠加。优化版必须重新使用同一批兼容修复并通过真机门控。
+
+## 首次成功构建启动镜像
+
+- 12 月 16 日 01:31（UTC+8），`m bootimage -j4` 成功，用时 1 小时 23 分 28 秒。其中 Soong 生成构建文件耗时约 67 分钟。为减少磁盘换页，构建期间仅在 WSL2 内临时添加两个 6 GiB 的 zram 交换设备。未改变手机的内存配置。
+- 内核来自基线源码，版本 `4.4.302-perf+`。实际内核配置启用了 PSI、cgroup freezer、BPF、Binder、FUSE、F2FS 与 SELinux。首份启动镜像为 16,265,216 字节，低于设备树的 64 MiB 预算。解析 Android 启动头后逐字节核对了内嵌内核与 `Image.gz-dtb`、内嵌 ramdisk 与 `ramdisk.img`。这项检查不验证设备端兼容性。
+- 接着从主控提交 `217ec37` 执行 `./scripts/build_wsl2.sh baseline --init-keys --resume --depth=1`，核对全部 1,243 个工程和三份兼容补丁后，以并发 3 开始正式构建。只使用通过全部检查后发布到 `releases/baseline` 的配套文件。
 
 ## 取用方式
 
@@ -40,7 +46,7 @@
 
 | 项目 | Stage A 已检查 | Stage B 尚需证据 |
 | --- | --- | --- |
-| 主清单与依赖 | 设备标签、平台 SHA、vendor 引用、HAL 路径、补丁可逆 | 完整 repo 清单、LFS、40 个 GPU 文件哈希 |
+| 主清单与依赖 | 设备标签、平台 SHA、vendor 引用、HAL 路径、补丁可逆 | 首次同步已通过清单、LFS 和 40 个 GPU 文件校验，待对应签名发布记录 |
 | 分区与 GMS | 固定分区预算、安装集合、签名脚本的拒绝条件 | 实际展开尺寸、预装集合、首次设置与商店 |
 | 内核与 BPF | Kconfig、ARM64 语法、Binder、旧内核 BPF 分支 | 链接、JIT、加载器、网络策略、VPN、跨用户回环限制 |
 | F2FS 与加密 | fstab、fs_mgr、vold、密钥生命周期模型 | 格式化工具兼容、解锁、重启与凭据数据 |
@@ -58,7 +64,7 @@
 
 ## 本机验证
 
-按[基线依赖说明](docs/phase1.md)准备工具，另需 pkg-config、json-c 和支持 C++17 的宿主编译器。在四仓 Phase 4 检查点运行以下两条命令。第一条仅补齐锁定的浅层参考文件，第二条为离线静态门控。主控仓更新至 `8bee2e8` 后再次通过完整检查，Python 测试由 37 项增至 40 项，其中 12 项 WSL2 控制脚本测试在 macOS 和 Ubuntu 上均通过。
+按[基线依赖说明](docs/phase1.md)准备工具，另需 pkg-config、json-c 和支持 C++17 的宿主编译器。在四仓 Phase 4 检查点运行以下两条命令。第一条仅补齐锁定的浅层参考文件，第二条为离线静态门控。主控仓更新至 `217ec37` 后在 Mac 再次通过完整检查，Python 测试由 Phase 4 时的 37 项增至 51 项。
 
 ```sh
 python3 -B tools/prepare_refs.py
