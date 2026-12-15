@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Check the tuned sources, including every applicable bring-up test."""
+from pathlib import Path
+import json
+import re
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+
+import prepare_refs
+import check_common as base
+from check_common import ROOT, COMMON, SAGIT, KERNEL, REF, GMS, require, run
+
+CHECKPOINT = "checkpoint-phase2-power-mem"
+FRAMEWORK = prepare_refs.source("android_frameworks_base")
+
+
+def values(path):
+    root = ET.parse(path).getroot()
+    return {(n.tag, n.get("name")): n.text.strip() for n in root if n.text}
+
+
+def power():
+    target = SAGIT / "overlay/frameworks/base/core/res/res/values/config_device_idle.xml"
+    raw = values(target)
+    require(len(raw) == len(ET.parse(target).getroot()), "duplicate or empty idle resource")
+    original = {}
+    for filename in ("config.xml", "config_device_idle.xml"):
+        original.update(values(FRAMEWORK / "core/res/res/values" / filename))
+    require(not raw.keys() - original.keys(), "unknown Android 17 resource or wrong type")
+    source = (FRAMEWORK / "apex/jobscheduler/service/java/com/android/server/DeviceIdleController.java").read_text()
+    optimizer = (FRAMEWORK / "services/core/java/com/android/server/am/CachedAppOptimizer.java").read_text()
+    for kind, name in raw:
+        require(f"R.{kind}.{name}" in source + optimizer, f"unread resource {name}")
+    require(raw["bool", "config_enableAutoPowerModes"] == "true", "disabled Doze")
+    require(0 < int(raw["integer", "config_defaultFreezerDebounceTimeout"]) <= 10000 and
+            "DEFAULT_USE_FREEZER = true" in optimizer and "mFreezer.isFreezerSupported()" in optimizer,
+            "freezer switch or probe changed")
+    original.update(raw)
+
+    def ms(name):
+        return int(original["integer", "device_idle_" + name + "_ms"])
+
+    start = ms("inactive_to") + ms("idle_after_inactive_to")
+    maximum = start + 2 * ms("flex_time_short") + ms("sensing_to") + ms("locating_to")
+    require(180000 <= start <= maximum <= 300000, "deep idle timing outside requested window")
+    profiles = json.loads((REF / "android_system_core/libprocessgroup/profiles/task_profiles.json").read_text())
+    state, = [p for p in profiles["Attributes"] if p["Name"] == "FreezerState"]
+    require(state["Controller"] == "freezer" and state["File"] == "cgroup.freeze", state)
+    jni = (FRAMEWORK / "services/core/jni/com_android_server_am_Freezer.cpp").read_text()
+    for name, value in (("Frozen", "1"), ("Unfrozen", "0")):
+        profile, = [p for p in profiles["Profiles"] if p["Name"] == name]
+        require(profile["Actions"] == [{"Name": "SetAttribute",
+                 "Params": {"Name": "FreezerState", "Value": value}}] and f'"{name}"' in jni, name)
+    require("getProcessFreezeInfo" in jni and 'CgroupGetAttributePathForTask("FreezerState"' in jni,
+            "freezer interface changed")
+    print(f"Idle delay budget {start//1000}–{maximum//1000} s. Freezer and unfreezer profile checks passed.")
+
+
+def post_boot():
+    rootdir = COMMON / "rootdir"
+    script = (rootdir / "bin/init.qcom.post_boot.sh").read_text()
+    start = script.index("while read -r swap_device")
+    end = script.index("done < /proc/swaps", start) + len("done < /proc/swaps")
+    block = script[start:end]
+    # Run only the VM loop with a disposable directory for both its input and output.
+    vm = {"swappiness": "100", "page-cluster": "0", "vfs_cache_pressure": "50"}
+    require(set(re.findall(r">\s*(\S+)", block)) == {"/proc/sys/vm/" + key for key in vm},
+            "unexpected VM output path")
+    require(not re.search(r"drop_caches|\b(?:su|eval|exec)\b", script), "unsafe post-boot command")
+    simulation = block.replace("/proc/sys/vm/", "./").replace("/proc/swaps", "./swaps")
+    for name in ("", "/dev/block/zram0", "/dev/zram0", "/dev/block/zram1", "/swapfile"):
+        with tempfile.TemporaryDirectory() as tmp:
+            test = Path(tmp)
+            (test / "swaps").write_text("Filename Type Size Used Priority\n" +
+                                       (f"{name} partition 3145728 0 -2\n" if name else ""))
+            run("sh", "-eu", "-c", simulation, cwd=test)
+            out = {f.name: f.read_text().strip() for f in test.iterdir() if f.name != "swaps"}
+            require(out == (vm if name.endswith("/zram0") else {}), f"bad VM profile for {name}")
+    lines = "\n".join(p.read_text() for p in (rootdir / "etc").glob("init*.rc"))
+    require(len(re.findall(r"(?m)^\s*swapon_all\s+/vendor/etc/fstab.qcom\s*$", lines)) == 1,
+            "expected one zram initialization")
+    require("service vendor.qcom-post-boot /vendor/bin/init.qcom.post_boot.sh" in lines and
+            "start vendor.qcom-post-boot" in lines, "missing post-boot trigger")
+    print("VM defaults preserved without active zram0. Both zram0 names tested.")
+
+
+def platform(tree):
+    google = "common/proprietary/product/etc/sysconfig/google.xml"
+    orig = ET.parse(REF / base.PROJECTS[GMS] / google).getroot()
+    actual = ET.parse(tree / GMS / google).getroot()
+    pkg = "com.google.android.gms"
+    location, = orig.findall(f"allow-unthrottled-location[@package='{pkg}']")
+    orig.remove(location)
+    def normalized(element):
+        return ET.canonicalize(ET.tostring(element), strip_text=True)
+    require(normalized(orig) == normalized(actual), "unexpected GMS policy changes")
+    for tag in ("allow-in-power-save", "allow-in-data-usage-save", "allow-ignore-location-settings"):
+        require(actual.find(f"{tag}[@package='{pkg}']") is not None, f"missing GMS {tag}")
+    controller = (FRAMEWORK / "apex/jobscheduler/service/java/com/android/server/DeviceIdleController.java").read_text()
+    require('"sys-whitelist".equals(cmd)' in controller and "restoreSystemPowerWhitelistAppInternal(pkg)" in controller,
+            "unsupported GMS switch")
+    lineage = (tree / "vendor/lineage/config/common.mk").read_text()
+    # Evaluate the real conditional rather than just checking its spelling.
+    start = lineage.index("ifneq ($(SAGIT_PROFILE_GUIDED_DEXPREOPT),true)")
+    snippet = lineage[start:lineage.index("endif", start) + 5] + "\nshow:\n\t@echo $(PRODUCT_DEXPREOPT_SPEED_APPS) $(PRODUCT_PRODUCT_PROPERTIES)\n"
+    for value, expected in (("true", ""), ("false", "CarSystemUI SystemUI dalvik.vm.systemuicompilerfilter=speed")):
+        actual = run("make", "-rsf", "-", f"SAGIT_PROFILE_GUIDED_DEXPREOPT={value}", "show",
+                     input=snippet, stdout=subprocess.PIPE).stdout.strip()
+        require(actual == expected, "incorrect SystemUI filter selection")
+    print("GMS policy diff and SystemUI build-time selection passed.")
+
+
+def memory():
+    mgr = prepare_refs.source("android_system_fs_fs_mgr")
+    require("off64_t zram_size" in (mgr / "libfstab/include/fstab/fstab.h").read_text() and
+            "ParseInt(arg, &entry->zram_size)" in (mgr / "libfstab/fstab.cpp").read_text(),
+            "3 GiB requires a 64-bit fstab field")
+    fs_mgr = (mgr / "fs_mgr.cpp").read_text()
+    require('GetBoolProperty("mmd.zram.enabled", false)' in fs_mgr and
+            'PRId64' in fs_mgr and 'swapon(entry.blk_device.c_str(), flags)' in fs_mgr,
+            "fs_mgr swap handling changed")
+    fstab = (COMMON / "rootdir/etc/fstab.qcom").read_text()
+    rows = [line.partition("#")[0].split() for line in fstab.splitlines()]
+    swap, = [row for row in rows if row[2:3] == ["swap"]]
+    require(swap == ["/dev/block/zram0", "none", "swap", "defaults", "wait,zramsize=3221225472"],
+            "incorrect 3 GiB zram entry")
+    properties = (COMMON / "vendor.prop").read_text().splitlines()
+    for key, value in (("mmd.zram.enabled", "false"), ("ro.lmk.use_minfree_levels", "false"),
+                       ("ro.lmk.use_new_strategy", "true"), ("ro.lmk.psi_partial_stall_ms", "70"),
+                       ("ro.lmk.psi_complete_stall_ms", "700")):
+        require([s for s in properties if s.startswith(key + "=")] == [f"{key}={value}"], key)
+    product = (SAGIT / "lineage_sagit.mk").read_text()
+    for flag in ("SAGIT_PROFILE_GUIDED_DEXPREOPT := true",
+                 "PRODUCT_DEX_PREOPT_DEFAULT_COMPILER_FILTER := speed-profile",
+                 "PRODUCT_SYSTEM_SERVER_COMPILER_FILTER := speed-profile",
+                 "dalvik.vm.systemuicompilerfilter=speed-profile",
+                 "dalvik.vm.systemservercompilerfilter=speed-profile",
+                 "pm.dexopt.first-boot=speed-profile", "pm.dexopt.boot-after-ota=speed-profile",
+                 "pm.dexopt.boot-after-mainline-update=speed-profile"):
+        require(flag in product.split("$(call inherit-product", 1)[0], flag)
+    qti = (COMMON / "sepolicy/vendor/qti_init_shell.te").read_text()
+    for rule in ("proc_swaps:file { open read }", "proc_page_cluster:file { open write }"):
+        require(f"allow qti_init_shell {rule};" in qti, rule)
+    print("3 GiB zram, PSI, VM permissions and ART profile settings verified.")
+
+
+def kernel_power():
+    core = (KERNEL / "kernel/cgroup.c").read_text()
+    for name in ('"cgroup.freeze"', '"frozen %d', 'cgroup_freeze_write',
+                 'cgroup_freezer_migrate_task', 'cgroup_update_frozen'):
+        require(name in core, name)
+    signals = (KERNEL / "kernel/signal.c").read_text()
+    for symbol in ("JOBCTL_TRAP_FREEZE", "cgroup_enter_frozen", "cgroup_leave_frozen"):
+        require(symbol in signals, f"missing freezer task hook {symbol}")
+    zram = (KERNEL / "drivers/block/zram/zram_drv.c").read_text()
+    require('IS_ENABLED(CONFIG_ZRAM_DEF_COMP_LZ4) ? "lz4"' in zram, "wrong zram default")
+    vmstat = (KERNEL / "mm/vmstat.c").read_text()
+    for counter in ("pgscan_direct", "pgscan_kswapd", "pgrefill"):
+        require(f'"{counter} %lu' in vmstat, f"missing global {counter} for lmkd")
+    names = ["qcom_rx_wakelock", "wlan_rx_wake", "wlan_ctrl_wake", "IPA_WS", "netmgr_wl"]
+    blocker = (KERNEL / "drivers/base/power/boeffla_wl_blocker.c").read_text()
+    sources = blocker.split("source_names[] = {", 1)[1].split("};", 1)[0]
+    require(re.findall(r'"([^"]+)"', sources) == names, "unexpected wakeup sources or mask order")
+    require("module_param_cb(enabled," in blocker and "module_param_cb(mask," in blocker and
+            "static bool enabled = true;" in blocker and "!strcmp(name, source_names[i])" in blocker,
+            "network wakelock control must support exact matching and rollback")
+    require((KERNEL / "drivers/base/power/wakeup.c").read_text().count("boeffla_wl_blocked(ws->name)") == 2,
+            "missing persistent or timed wakeup filter")
+    print("Freezer hooks, LMKD counters, zram compressor and wakeup filter checked.")
+
+
+def main():
+    base.run_checks(CHECKPOINT, platform, "patches/phase2-kernel/check-kernel.sh")
+    power()
+    post_boot()
+    memory()
+    kernel_power()
+    print(f"Static gate passed for {CHECKPOINT}. WSL2 and device tests pending.")
+
+
+if __name__ == "__main__":
+    main()

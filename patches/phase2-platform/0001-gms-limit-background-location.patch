@@ -1,0 +1,28 @@
+From c1b1729728f10ed5cc1180de3ea55ea41984a316 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Tue, 15 Dec 2026 19:13:05 +0800
+Subject: [PATCH] sagit: retain FCM exemptions while throttling background
+ location
+
+Apply only in a dedicated tuned checkout. Keep Play services on the
+Doze and Data Saver lists, retain emergency location overrides and
+leave the C2DM receiver and application standby grants untouched.
+---
+ common/proprietary/product/etc/sysconfig/google.xml | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/common/proprietary/product/etc/sysconfig/google.xml b/common/proprietary/product/etc/sysconfig/google.xml
+index 4e018363c1238f1ad69832280509b902c7f0971c..7a8d555419e55209f9087242a6461fabd4dc6f7d 100644
+--- a/common/proprietary/product/etc/sysconfig/google.xml
++++ b/common/proprietary/product/etc/sysconfig/google.xml
+@@ -22,7 +22,7 @@
+     <!-- GmsCore must always have network access for GCM and other things. -->
+     <allow-in-power-save package="com.google.android.gms" />
+     <allow-in-data-usage-save package="com.google.android.gms" />
+-    <allow-unthrottled-location package="com.google.android.gms" />
++    <!-- Apply normal background location throttling on the tuned Mi 6. -->
+     <allow-ignore-location-settings package="com.google.android.gms" attributionTag="com.google.android.gms.thunderbird" />
+     <allow-ignore-location-settings package="com.google.android.dialer" attributionTag="*" />
+ 
+
+base-commit: 7feb3322ac4a0849f32d8b95e565e73cf6774a20

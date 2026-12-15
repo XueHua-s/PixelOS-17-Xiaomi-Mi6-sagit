@@ -1,0 +1,34 @@
+From 32e85743a68a721b50934fecb3a37a2bdb3133bf Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Tue, 15 Dec 2026 19:13:28 +0800
+Subject: [PATCH] lineage: let tuned sagit request profile-guided SystemUI
+ compilation
+
+Keep the existing speed list and compiler filter for other products.
+The tuned product supplies its own speed-profile compiler filter.
+---
+ config/common.mk | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/config/common.mk b/config/common.mk
+index 8a3592a407a9395d98e1e6c8eed430c2b0221830..d77494d470ab00fdfad1947ea4d5bafdca583682 100644
+--- a/config/common.mk
++++ b/config/common.mk
+@@ -264,6 +264,7 @@ PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += \
+ endif
+ endif
+ 
++ifneq ($(SAGIT_PROFILE_GUIDED_DEXPREOPT),true)
+ # SystemUI
+ PRODUCT_DEXPREOPT_SPEED_APPS += \
+     CarSystemUI \
+@@ -271,6 +272,7 @@ PRODUCT_DEXPREOPT_SPEED_APPS += \
+ 
+ PRODUCT_PRODUCT_PROPERTIES += \
+     dalvik.vm.systemuicompilerfilter=speed
++endif
+ 
+ ifeq ($(TARGET_BUILD_VARIANT),userdebug)
+ PRODUCT_PRODUCT_PROPERTIES += \
+
+base-commit: 3f73ef0b60af04cfd20cef3b2ab6c134d16df568

@@ -1,0 +1,21 @@
+{
+  "android_frameworks_base": {
+    "sha": "1d1b7f8bdd3b157764b41d3ae7f2dd3746ee4189",
+    "files": {
+      "core/res/res/values/config.xml": "21a2e1f853a52a5f845cdb2eac27ff0c2e7f6763d98d09ce918d7a63887b8851",
+      "core/res/res/values/config_device_idle.xml": "7223a13c4c49e4ea7d72aa629b7bff0aab2594e07d7dced2cd24ad69ac656e80",
+      "apex/jobscheduler/service/java/com/android/server/DeviceIdleController.java": "ad6a1cbf0fdadade2613b689dbc601098f45d3637f151c4982c019b213f49c48",
+      "services/core/java/com/android/server/SystemConfig.java": "2d0bf76dac844930c4b065335895674d2abab1349b8ea65b0e7f852b70a12c61",
+      "services/core/java/com/android/server/am/CachedAppOptimizer.java": "ab8f5407147eea2d132527787235a6447b721a01d82806717b98c3386c366a5e",
+      "services/core/jni/com_android_server_am_Freezer.cpp": "f508de7d99acce14271d454fa583392956b62df0a5af9fbc1a5ebebfa8e86edc"
+    }
+  },
+  "android_system_fs_fs_mgr": {
+    "sha": "1f448cc962ac62b0a180b42bea38f030062b13f1",
+    "files": {
+      "fs_mgr.cpp": "52b8efcec778ccadfe341bc14d7f1b3062c8eaf5d580c66bf8d00ff1be7376c3",
+      "libfstab/fstab.cpp": "2667f00763b474e55d658920e25923d17ec6c38eafa4243f33ad1924349338b5",
+      "libfstab/include/fstab/fstab.h": "4108c6977507b74277c25d2100cbeada66462fc773e0d6b25b69413b0e84dc11"
+    }
+  }
+}

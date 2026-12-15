@@ -26,6 +26,7 @@ GMS = "vendor/pixel/gms"
 PROJECTS = {
     "external/freetype": "android_external_freetype",
     "system/vold": "android_system_vold",
+    "vendor/lineage": "android_vendor_lineage",
     "system/bpf": "android_system_bpf",
     "system/core": "android_system_core",
     "packages/modules/Connectivity": "android_packages_modules_Connectivity",
@@ -54,7 +55,7 @@ def files(repo):
 
 def parse_files(paths):
     counts = Counter()
-    makefiles = []
+    makefiles, java = [], []
     for path in paths:
         ext = path.suffix
         if ext == ".xml":
@@ -66,17 +67,19 @@ def parse_files(paths):
             list(yaml.safe_load_all(path.read_text()))
         elif ext in (".bp", ".mk") or path.name == "Makefile":
             makefiles.append(path)
-        elif ext == ".sh":
+        elif ext in (".sh", ".bash"):
             run("bash", "-n", path)
         elif ext == ".rs":
             run("rustfmt", "--edition", "2021", "--emit", "stdout", path, stdout=subprocess.DEVNULL)
         elif ext == ".java":
-            run("java", ROOT / "tools/ParseJava.java", path)
+            java.append(path)
         elif ext == ".py":
             ast.parse(path.read_text(), filename=str(path))
         else:
             continue
         counts[ext] += 1
+    if java:
+        run("java", ROOT / "tools/ParseJava.java", *java)
     if makefiles:
         env = dict(os.environ, GOPROXY="off", GOWORK="off", GOTOOLCHAIN="local")
         env.pop("GOROOT", None)
@@ -85,7 +88,7 @@ def parse_files(paths):
     print("Syntax:", dict(counts), flush=True)
 
 
-def manifest():
+def manifest(checkpoint):
     default = ET.parse(ROOT / "default.xml").getroot()
     require(default.find("default").get("revision") == "refs/tags/android-17.0.0_r1",
             "unexpected PixelOS release")
@@ -109,7 +112,7 @@ def manifest():
     for path in ("device/xiaomi/sagit", "device/xiaomi/msm8998-common", "kernel/xiaomi/msm8998"):
         node = projects[path]
         require(node.get("name") == "XueHua-s/android_" + path.replace("/", "_")
-                and node.get("revision") == "refs/tags/checkpoint-phase1-bringup", path)
+                and node.get("revision") == "refs/tags/" + checkpoint, path)
     for name in ("sagit", "msm8998-common"):
         node = projects["vendor/xiaomi/" + name]
         require(node.get("name") == "TheMuppets/proprietary_vendor_xiaomi_" + name
@@ -117,8 +120,11 @@ def manifest():
     for path in ("hardware/xiaomi", "hardware/qcom-caf/msm8998/audio",
                  "hardware/qcom-caf/msm8998/media", "hardware/qcom-caf/msm8998/display"):
         require(path in projects, f"missing {path}")
-    inputs = {**PROJECTS, "vendor/custom": "android_vendor_custom",
-              "vendor/lineage": "android_vendor_lineage"}
+    inputs = {**PROJECTS, "vendor/custom": "android_vendor_custom"}
+    for path in ("frameworks/base", "system/fs/fs_mgr"):
+        name = "android_" + path.replace("/", "_")
+        require(projects[path].get("revision") == prepare_refs.INPUTS[name]["sha"],
+                f"unexpected API version for {path}")
     for path, ref in inputs.items():
         revision = git(REF / ref, "rev-parse", "HEAD")
         require(projects[path].get("revision") == revision, f"base not pinned for {path}")
@@ -152,10 +158,13 @@ def kernel():
     required = """CGROUPS CGROUP_BPF CPUSETS PSI MEMCG MEMCG_SWAP MEMBARRIER BLK_CGROUP
         ANDROID_BINDER_IPC FUSE_FS F2FS_FS F2FS_FS_XATTR F2FS_FS_SECURITY F2FS_FS_ENCRYPTION
         FS_ENCRYPTION CRYPTO_AES CRYPTO_XTS CRYPTO_CTS BPF BPF_SYSCALL BPF_JIT BPF_JIT_ALWAYS_ON BPF_UNPRIV_DEFAULT_OFF BPF_EVENTS ANDROID_BINDERFS
-        NETFILTER_XT_MATCH_BPF NET_CLS_BPF NET_ACT_BPF SECURITY_SELINUX"""
+        NETFILTER_XT_MATCH_BPF NET_CLS_BPF NET_ACT_BPF SECURITY_SELINUX
+        CGROUP_FREEZER SWAP ZRAM ZRAM_DEF_COMP_LZ4 CRYPTO_LZ4 CRYPTO_ZSTD ZSTD_COMPRESS
+        ZSTD_DECOMPRESS BOEFFLA_WL_BLOCKER VM_EVENT_COUNTERS"""
     expected.update({"CONFIG_" + option: "y" for option in required.split()})
     expected.update({"CONFIG_" + opt: "n" for opt in
-                     ("PSI_DEFAULT_DISABLED", "LTO_CLANG", "LTO", "CC_OPTIMIZE_FOR_PERFORMANCE_O3")})
+                     ("PSI_DEFAULT_DISABLED", "LTO_CLANG", "LTO", "CC_OPTIMIZE_FOR_PERFORMANCE_O3",
+                      "ANDROID_LOW_MEMORY_KILLER")})
     mismatches = [f"{k} expected {v}, got {actual.get(k, 'n')}" for k, v in expected.items()
                   if actual.get(k, "n") != v]
     require(not mismatches, "\n".join(mismatches))
@@ -181,7 +190,7 @@ def kernel():
                          (KERNEL / "Makefile").read_text(), re.M)
     require(".".join(version) == ET.parse(base / "android-base-conditional.xml").getroot().get("minlts"),
             "check 4.4 minlts against the kernel version")
-    print(f"Kconfig: {len(expected)} effective FCM and bring-up settings checked", flush=True)
+    print(f"Kconfig: {len(expected)} effective FCM, kernel and device settings checked", flush=True)
 
 
 def key_lifecycle():
@@ -260,7 +269,7 @@ def gms_packages(project, minimal):
     return set(result.stdout.split())
 
 
-def patches():
+def patches(extra_check=None):
     # Copy only the local sparse checkouts. Never materialize omitted blobs,
     # mutate reference indexes or let Git contact a promisor remote.
     with tempfile.TemporaryDirectory() as tmp:
@@ -282,6 +291,8 @@ def patches():
             changed.extend(repo / f for f in names if (repo / f).is_file())
         parse_files(changed)
         check_platform.check(tree)
+        if extra_check:
+            extra_check(tree)
         minimal = gms_packages(tree / GMS, "true")
         require(original == gms_packages(tree / GMS, "false"), "changed non-sagit GMS")
         require(minimal == original - {"Maps", "Photos", "PrebuiltGmail"}
@@ -293,7 +304,7 @@ def patches():
         print(f"Patches: check, apply twice and reverse passed for {len(changed)} files", flush=True)
 
 
-def main():
+def run_checks(checkpoint, extra_check, kernel_check):
     os.environ.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="file", PYTHONDONTWRITEBYTECODE="1")
     prepare_refs.verify()
     for repo in (ROOT, SAGIT, COMMON, KERNEL):
@@ -301,16 +312,11 @@ def main():
         leftovers = git(repo, "ls-files", "--cached", "--others", "--exclude-standard", "*.rej", "*.orig")
         require(not leftovers, f"unresolved rejects in {repo}: {leftovers}")
     parse_files(files(ROOT) + files(SAGIT) + files(COMMON))
-    manifest()
+    manifest(checkpoint)
     device()
     kernel()
-    run("bash", ROOT / "patches/phase1-bpf-4.4/check-kernel.sh", KERNEL)
+    run("bash", ROOT / kernel_check, KERNEL)
     key_lifecycle()
     check_policy.main()
     run(sys.executable, "-B", "-m", "unittest", "discover", "-b", "-s", "tests")
-    patches()
-    print("Phase 1 static gate passed. WSL2 build, size and on-device checks remain.")
-
-
-if __name__ == "__main__":
-    main()
+    patches(extra_check)

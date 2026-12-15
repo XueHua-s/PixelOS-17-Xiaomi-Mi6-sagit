@@ -1,0 +1,2 @@
+vendor/pixel/gms 0001-gms-limit-background-location.patch
+vendor/lineage 0002-lineage-respect-systemui-profiles.patch

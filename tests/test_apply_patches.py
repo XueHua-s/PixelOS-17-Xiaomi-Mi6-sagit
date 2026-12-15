@@ -79,6 +79,34 @@ class ApplyPatches(unittest.TestCase):
         self.assertIn("base-commit", self.invoke(success=False).stderr)
         self.assertEqual(git(self.first, "status", "--porcelain"), b"")
 
+    def test_ordered_phases_in_the_same_project(self):
+        # Split a real series of dependent edits across disposable checkpoints.
+        first = self.series.parent / "phase1-platform"
+        repo = self.project("vendor/pixel/gms", first, 4)
+        rows = (first / "series").read_text().splitlines(keepends=True)
+        (first / "series").write_text(rows[0])
+        for phase, row in enumerate(rows[1:], 2):
+            directory = self.series.parent / f"phase{phase}-platform"
+            directory.mkdir()
+            (first / row.split()[1]).rename(directory / "change.patch")
+            (directory / "series").write_text("vendor/pixel/gms change.patch\n")
+
+        self.invoke("--check")
+        self.assertEqual(git(repo, "status", "--porcelain"), b"")
+        self.invoke()
+        self.invoke()
+        self.assertEqual(git(repo, "show", ":source"), b"line 4\n")
+        self.invoke("--reverse")
+        self.assertEqual(git(repo, "status", "--porcelain"), b"")
+
+    def test_unlisted_tuned_patch_fails_before_baseline_changes(self):
+        tuned = self.series.parent / "phase2-platform"
+        tuned.mkdir()
+        (tuned / "series").write_text("# missing entry\n")
+        shutil.copy(next(self.series.glob("*.patch")), tuned / "unlisted.patch")
+        self.assertIn("unlisted patches", self.invoke(success=False).stderr)
+        self.assertEqual(git(self.first, "status", "--porcelain"), b"")
+
     def test_bad_context_and_path_escape(self):
         last = next(self.series.glob("0002-*.patch"))
         last.write_text(last.read_text().replace("-line 1", "-line X"))

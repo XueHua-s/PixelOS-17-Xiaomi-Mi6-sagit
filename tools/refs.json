@@ -131,7 +131,8 @@
     "sparse": [
       "/common/common-vendor.mk",
       "/common/Android.bp",
-      "/products/gms.mk"
+      "/products/gms.mk",
+      "/common/proprietary/product/etc/sysconfig/google.xml"
     ],
     "url": "https://gitlab.com/PixelOS-AOSP/proprietary_vendor_pixel_gms-17.git"
   }

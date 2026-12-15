@@ -16,6 +16,19 @@ TEXT = {
 }
 
 
+INPUTS = json.loads(Path(__file__).with_name("framework-inputs.json").read_text())
+
+
+def source(project):
+    return REF / "api/PixelOS-AOSP" / project / INPUTS[project]["sha"]
+
+
+for project, spec in INPUTS.items():
+    for path, checksum in spec["files"].items():
+        local = (source(project) / path).relative_to(REF).as_posix()
+        TEXT[local] = (local.removeprefix("api/"), checksum)
+
+
 def git(repo, *args):
     return subprocess.check_output(["git", "-c", "http.version=HTTP/1.1", *args],
                                    cwd=repo, text=True).strip()
@@ -38,7 +51,10 @@ def fetch(name, spec):
     sparse = spec.get("sparse")
     if name.startswith("proprietary_"):
         # Never accept a full checkout or a server without partial clone support.
-        if set(sparse or []) != {"/common/common-vendor.mk", "/products/gms.mk", "/common/Android.bp"}:
+        if set(sparse or []) != {
+            "/common/common-vendor.mk", "/products/gms.mk", "/common/Android.bp",
+            "/common/proprietary/product/etc/sysconfig/google.xml",
+        }:
             raise ValueError("unexpected GMS metadata selection")
         result = subprocess.run(["git", "-c", "http.version=HTTP/1.1", "-c", "protocol.version=2",
                                  "ls-remote", url, "refs/heads/seventeen"], capture_output=True,
