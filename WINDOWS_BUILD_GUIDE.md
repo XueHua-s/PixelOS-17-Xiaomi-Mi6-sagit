@@ -46,6 +46,38 @@ free -h
 
 预检和构建都会检查 Git LFS 的 `filter.lfs.process`、`filter.lfs.required`。若新用户尚未配置过滤器，请在 WSL2 普通用户终端运行 `git lfs install --skip-repo`，再运行 `./scripts/setup_wsl2.sh`。已有自定义配置时先用 `git config --show-origin --get-regexp '^filter\.lfs\.'` 检查，禁用跳过下载的设置。构建前会清除传入的 `GIT_*` 环境变量，Git 凭证与下载配置需在 WSL2 中有效。
 
+### 保护签名目录
+
+若主机已提供受保护的加密存储，沿用原方案。对于全新且尚无密钥的 WSL2 环境，本仓库提供独立加密卷。它只在 Linux ext4 内新建一个 96 MiB 的普通文件，使用 LUKS2 加密，内部文件系统也是 ext4。辅助程序拒绝接管已有密钥目录。不要为已有签名身份重复初始化。
+
+首次部署时先核对可信的两个脚本。Ubuntu 需要 `cryptsetup-bin`、`e2fsprogs`、`util-linux` 和 Python 3。示例使用专用账户 `sagit`，在 Windows PowerShell 中执行。其余环境按实际发行版和普通用户名修改变量。
+
+```powershell
+$distro = 'Ubuntu-24.04'
+$builder = 'sagit'
+$scripts = "/home/$builder/pixelos-sagit/scripts"
+$tools = Join-Path $HOME 'sagit-wsl-setup\keys'
+New-Item -ItemType Directory -Force -Path $tools | Out-Null
+$dest = wsl.exe -d $distro -u $builder --exec /usr/bin/wslpath -u $tools
+if ($LASTEXITCODE -ne 0 -or !$dest) { throw 'Cannot locate the Windows tools folder.' }
+wsl.exe -d $distro -u $builder --exec /bin/cp "$scripts/wsl_key_volume.ps1" "$scripts/wsl_key_volume.sh" $dest
+if ($LASTEXITCODE -ne 0) { throw 'Cannot copy public helper scripts.' }
+wsl.exe -d $distro -u root --exec /usr/bin/install -o root -g root -m 0700 "$scripts/wsl_key_volume.sh" /usr/local/sbin/sagit-key-volume
+if ($LASTEXITCODE -ne 0) { throw 'Cannot install the trusted helper.' }
+Set-Location $tools
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\wsl_key_volume.ps1 -Distro $distro -BuildUser $builder -Action status
+```
+
+只在状态为 `absent` 且确实需要全新卷时运行一次 `-Action init`。空卷初始化后，在首次签名前用 `-Action close` 关闭，再从同一 Windows 用户的新会话调用 `-Action open`。每次重启 WSL 后先打开该卷，检查状态为 `open`，再启动构建。运行中不要卸载。构建和备份完成后可以关闭。若状态为 `mapped`，先排查挂载失败原因，确认无人使用后关闭映射并重新打开。遇到初始化中断或身份不符时保留原文件，切勿重复格式化。
+
+```powershell
+Set-Location (Join-Path $HOME 'sagit-wsl-setup\keys')
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\wsl_key_volume.ps1 -Distro Ubuntu-24.04 -BuildUser sagit -Action open
+wsl.exe -d Ubuntu-24.04 -u sagit --exec findmnt -M /home/sagit/.sagit-release-keys -no SOURCE,FSTYPE,OPTIONS
+```
+
+上述实例的挂载来源应为 `/dev/mapper/sagit-signing-sagit`，文件系统应为 ext4，目录应归编译用户所有且权限为 `0700`。卷关闭时，底层目录为 root 私有。Windows 只处理卷的随机解锁值，通过 [DPAPI CurrentUser](https://learn.microsoft.com/dotnet/api/system.security.cryptography.dataprotectionscope) 保护。Linux 端将密文封装和卷文件保存在 `/var/lib/sagit-signing/<用户>/`。签名私钥留在 WSL2，挂载期间构建用户与 root 能够读取它们。**重装 Windows 或丢失用户配置后可能无法解锁。** 首次签名完成后另做可独立恢复的离线加密备份，包含签名目录内所有密钥和证书，排除文件系统的 `lost+found` 目录，并核对恢复后的证书指纹。
+
 ## 2. 一键构建基线
 
 **首次创建本地签名身份**才使用 `--init-keys`。若已有本项目的完整密钥目录，先安全恢复，再去掉该参数。所有命令从 `~/pixelos-sagit` 执行。
