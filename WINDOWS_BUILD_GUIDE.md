@@ -142,6 +142,27 @@ wsl.exe -d Ubuntu-24.04 -u sagit --exec findmnt -M /home/sagit/.sagit-release-ke
 python3 -B tools/check_vendor_deps.py ~/pixelos-17/baseline/source/out/target/product/sagit --strict
 ```
 
+### 检查 ANT 和 Google Play 服务
+
+R7 的公共补丁需同时包含 0014 至 0017。仅更换 boot 无法修复 system 内的 ANT 和 GMS。用 WSL2 的宿主工具先检查编译产物，签名后还要检查从 OTA 还原的 system 镜像中相同路径的文件。
+
+```bash
+cd ~/pixelos-sagit
+S=~/pixelos-17/baseline/source
+H="$S/out/host/linux-x86/bin"
+P="$S/out/target/product/sagit/system"
+G="$P/product/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk"
+python3 -B tools/check_ant_receiver.py --dexdump "$H/dexdump" "$P/system_ext/app/AntHalService-Soong/AntHalService-Soong.apk"
+echo "c497bb73e10f6b94d7d59be2befe04dfae2728721deaeb921bec41d8747519b5  $G" | sha256sum -c -
+"$H/apksigner" verify --print-certs "$G"
+"$H/aapt2" dump badging "$G" | grep '^package:'
+test ! -e "$P/product/apex/com.google.android.gmssystem.prodvic.apex"
+```
+
+原 Google 证书 SHA-256 为 `5f2391277b1dbd489000467e4c2fa6af802430080457dce2f618992e9dfb5402`。包名必须为 `com.google.android.gms`。设置完成并授权 USB 调试后，检查 `adb shell pm path com.google.android.gms` 和 `adb shell pm path com.android.vending`。还需单独验证服务运行、联网和更新。原签名不会自动带来设备认证。
+
+### 安装前确认
+
 如果手机已经用第四套 Recovery 格式化为对应的 F2FS，更新同一签名、同一布局的修复版时，先核实文件系统和备份，**跳过恢复出厂设置**。若 `adb devices` 显示 `unauthorized`，在 PixelOS Recovery 里选 Advanced → Enable ADB，等状态变为 `recovery` 再执行预检。若首次启动停在 MI 标志，优先保留 `/sys/fs/pstore/` 中的记录，避免重复重启。供电事件的[回归测试](tools/health-filter/README.md)分别验证加载和实际过滤行为，正常开机后还应核对 `bpf.progs_loaded`、`sys.boot_completed` 与电池状态更新。
 
 **先核实备份、设备与恢复能力。** 仅适用已解锁的小米 6 `sagit`，先准备可恢复的旧系统、经过验证的机外个人数据备份、充足电量和可靠 USB 连接。固件要求 MIUI 9.5.16 或更新，并须通过包内的 `TZ.BF.4.0.6-00178` 检查。遇到不匹配或签名错误时停止，不移除断言或关闭验签。

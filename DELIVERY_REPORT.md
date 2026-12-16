@@ -1,10 +1,14 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-17 · Phase 1 第六套基线在设置向导后反复重启，已停用
+2026-12-17 · Phase 5 基线排错，前六套已停用，未通过真机验收
 
 第六套通过整包签名和写入校验。用户看到了初始设置界面，随后手机反复返回开机画面。前六套均已停用。尚未确认稳定进入桌面、Wi-Fi、触控与声音。优化版尚未构建。
 
 [刷机脚本 27d00a9](https://github.com/XueHua-s/pixelos-sagit/commit/27d00a9920b723e3716a2f5ad8b8833bf4007fd1) 的 SHA-256 为 `a1aab4a9d52bed1711a0c31e57b106ca3e5533e04094c2a3fc7c1e0b3cfefbc4`。已用第六套真实签名包验证，脚本会在连接手机前拒绝再次安装。已通过 69 项离线测试，保留只读检查和确认后的临时引导。
+
+## R7 基线候选
+
+03:43:50 启动的主控 903f2bd 已编出修复内核与 ANT APK。新增检查在 R6 的编译 APK 上检出缺少标志，修复后通过。复查发现 GMS 的文件系统兼容问题，03:53:27 在签名前主动停止此轮，没有安装。核实构建退出及工作区锁释放后，于 03:54:12 在原 WSL2 ext4 工作区增量重试。主控 [407c940](https://github.com/XueHua-s/pixelos-sagit/commit/407c9405199fe2972c8d80a8e41bbf1fc5c2e5a2)，基线仍为 `checkpoint-phase1-bringup`，选中 17 份补丁。完整兼容清单 SHA-256 为 `9707f8d8c354eccfd0925676ce5d4f577877b82f928a3c96c8a4c35e2c482f68`。已重新核验原机 boot、recovery、system、cust 机外备份，不含用户数据。
 
 ## 已停用的第六套签名基线
 
@@ -67,7 +71,14 @@ WSL2 的独立目录 `~/sagit-logs/r6check.q0Kvmdei` 保存本轮源码、配置
 
 2026-12-17 03:26:08（UTC+8）通过 Fastboot 临时引导 `diag-0014.img`，传输和启动均返回 OKAY。操作者观察到进入桌面后又回到开机画面并循环。03:26:31 到 03:31:29 的 USB 采样中未观察到设备重新枚举，直至操作者按键进入 Fastboot。Android 侧普通 ADB shell 和文件同步均返回 `closed`，仅受限的 tradeinmode 命令有响应。未取得 boot ID、uptime 或 `sys.boot_completed`，不能用 USB 现象判定退出原因。
 
-03:31:34 再次核实机型与解锁状态，临时引导已核验的配套 Recovery。未重新安装 R6。待 Recovery 侧启用 ADB 后，首先核对本轮 pstore 是否留下首次退出码和异常栈，再决定修复范围。尚未通过持续运行、再次启动、内存回收、Wi-Fi、触控和声音验收。未触发优化版构建。
+03:31:34 再次核实机型与解锁状态，临时引导已核验的配套 Recovery。未重新安装 R6。已启用 ADB，四份日志已在本地逐项核对 SHA-256。尚未通过持续运行、再次启动、内存回收、Wi-Fi、触控和声音验收。未触发优化版构建。
+
+#### D1 取证结论与修复
+
+- 两份 dmesg 哈希与先前 R6 记录分别一致，属于留存的同一次崩溃。D1 的新证据来自 pmsg 和 console。首次系统进程退出前，pmsg 保留了 3,159 条完整记录，其中 crash 缓冲区有一条。PID 1946 的主线程创建 `com.dsi.ant.server.AntService` 时抛出 `SecurityException`。在 `AntService.java:753` 注册的接收器包含非系统广播，缺少导出标志。服务清单指定 `android.uid.system` 和 `android:process="system"`，异常发生在系统进程内。
+- console 的首段已被覆盖。后段保留七轮 `system_server` 主线程 `exit=9 group=9`。以其中第一轮为例，206.345 秒系统进程退出，206.675 秒记录 SurfaceFlinger 请求启动动画，206.737 秒主 zygote 收到 SIGKILL，207.019 秒副 zygote 收到 SIGKILL。这个顺序与 RuntimeInit 的致命异常退出路径和 zygote 的子进程退出处理相符。后七轮没有逐轮 Java 栈，不能用它们替代首次异常记录。
+- [0016](patches/phase5-bringup/0016-ant-private-receiver.patch) 只将同 UID 的 ANT 启停请求接收器设为 `RECEIVER_NOT_EXPORTED`，保留独立的受保护蓝牙状态广播、原服务及 HAL。未修改系统广播权限检查。未发现 PSI 引发这次崩溃的证据。
+- R6 包管理器记录缺少 `com.google.android.gms`，D1 也报告找不到该包。已核实 Google 主包位于 `com.google.android.gmssystem.prodvic.apex` 的 EROFS 载荷内，当前内核无 EROFS 支持。仅检查外层插件目录不能确认 Play 服务可用。[0017](patches/phase5-bringup/0017-sagit-gms-core-apk.patch) 从锁定的 PixelOS APEX 提取原签名 APK，版本码 261136035。宿主上已核实 Google 签名、对齐与压缩方式，product 已覆盖 APEX 的 136 项权限和三类用户配置。此方案不使用该模块的 APEX 更新通道。Play 服务更新、Play 商店登录和认证需分开验证。
 
 ## 优化版内存扩展
 
