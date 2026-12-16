@@ -195,12 +195,28 @@ void swap_and_repeat() {
         CHECK(m.calls == previous && m.backing == enabled);
         CHECK(m.props.at(status) == (enabled ? "active" : "off"));
     }
-    start("lost property write", {"publish"});
-    auto entries = baseline();
-    CHECK(invoke(entries) && m.logs == 1 && !m.props.count(status));
-    m.faults.clear();
-    CHECK(!invoke(entries) && m.props.at(status) == "error");
-    CHECK(m.swaps.size() == 1 && !m.count("open-reset") && m.active && m.backing);
+    for (const string scenario : {"active", "off", "low_space", "fallback", "failed"}) {
+        start("lost property write: " + scenario, {"publish"});
+        if (scenario == "off") m.props[setting] = "0";
+        if (scenario == "low_space") m.before = 0;
+        if (scenario == "fallback" || scenario == "failed") m.faults.insert("first-swap");
+        if (scenario == "failed") m.faults.insert("retry");
+        const bool ok = scenario != "failed";
+        const string state = scenario == "fallback" || !ok ? "error" : scenario;
+        auto entries = baseline();
+        CHECK(invoke(entries) == ok && m.logs == 1 && !m.props.count(status));
+        CHECK(m.active == ok && m.backing == (scenario == "active"));
+        CHECK(m.swaps.size() == (scenario == "fallback" || !ok ? 2u : 1u));
+        auto previous = m.calls;
+        m.props[setting] = scenario == "off" ? "1" : "0";
+        auto fresh = baseline();
+        CHECK(invoke(fresh) == ok && m.logs == 2 && !m.props.count(status));
+        m.faults.clear();
+        CHECK(invoke(fresh) == ok && m.props.at(status) == state);
+        CHECK(invoke(fresh));  // The published state gates every later invocation.
+        previous.insert(previous.end(), {"publish", "publish"});
+        CHECK(m.calls == previous);
+    }
 }
 }  // namespace
 

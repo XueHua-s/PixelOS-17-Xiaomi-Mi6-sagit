@@ -123,7 +123,13 @@ def platform(tree):
     check_gms_core(tree / GMS)
     check_perf.logging(tree)
     check_game.check(tree)
-    check_game_java.check(tree)
+    repo = tree / "frameworks/base"
+    patch = ROOT / "patches/phase5-tuned/0108-preserve-active-game-on-profile-stop.patch"
+    run("git", "apply", "--index", "--whitespace=error", patch, cwd=repo)
+    try:
+        check_game_java.check(tree)
+    finally:
+        run("git", "apply", "--reverse", "--index", patch, cwd=repo)
     google = "common/proprietary/product/etc/sysconfig/google.xml"
     orig = ET.parse(REF / base.PROJECTS[GMS] / google).getroot()
     actual = ET.parse(tree / GMS / google).getroot()
@@ -208,7 +214,46 @@ def kernel_power():
     print("Freezer hooks, LMKD counters, zram compressor and wakeup filter checked.")
 
 
-def workingset_shadow():
+def memory_expansion(kernel, env):
+    directory = ROOT / "patches/phase5-tuned"
+    checks = ROOT / "tools/memory-expansion"
+    entries = [line.split() for line in (directory / "series").read_text().splitlines()
+               if line.strip() and not line.startswith("#")]
+    common_head = base.git(COMMON, "rev-parse", CHECKPOINT + "^{commit}")
+    name = "0103-delay-zram-until-key-ready.patch"
+    require([r for r in entries if r[-1] == name] ==
+            [["device/xiaomi/msm8998-common", common_head, name]], "wrong ZRAM init base")
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        rc = "rootdir/etc/init.target.rc"
+        for path in (rc, "vendor.prop"):
+            (root / path).parent.mkdir(exist_ok=True, parents=True)
+            (root / path).write_bytes(subprocess.check_output(
+                ["git", "-C", COMMON, "show", common_head + ":" + path]))
+        run("git", "apply", "--whitespace=error-all", directory / name, cwd=root)
+        lines = (root / rc).read_text().splitlines()
+        order, trigger = [], ""
+        for line in lines:
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if not line[0].isspace():
+                trigger = line.strip()
+                continue
+            cmd = line.strip()
+            if cmd.startswith("swapon_all") or (cmd == "start vendor.qcom-post-boot"
+                                                 and trigger != "on charger"):
+                order.append((trigger, cmd))
+        completed = "on property:sys.boot_completed=1"
+        require(order == [(completed, "swapon_all /vendor/etc/fstab.qcom"),
+                          (completed, "start vendor.qcom-post-boot")], "wrong ZRAM init order")
+        run("git", "apply", "--reverse", "--check", directory / name, cwd=root)
+    run(sys.executable, "-B", checks / "check.py")
+    run(sys.executable, "-B", checks / "check_memory_settings.py")
+    run(sys.executable, "-B", checks / "check-zram-writeback.py", kernel,
+        directory / "0101-zram-encrypted-writeback.patch", env=env)
+
+
+def kernel_regressions():
     directory = ROOT / "patches/phase5-bringup"
     patch = directory / "0014-fix-workingset-shadow-tags.patch"
     revisions = []
@@ -242,11 +287,13 @@ def workingset_shadow():
             kernel, "--ref", revision, env=env)
         run(sys.executable, "-B", ROOT / "tools/memfd/test-seals.py",
             kernel, "--ref", revision, env=env)
+    memory_expansion(kernel, env)
 
 
 def main():
     base.run_checks(CHECKPOINT, platform, "patches/phase4-kernel/check-kernel.sh")
-    workingset_shadow()
+    kernel_regressions()
+    run(sys.executable, "-B", ROOT / "tools/test-game-boost.py")
     power()
     post_boot()
     memory()

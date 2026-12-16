@@ -18,6 +18,9 @@ def check(tree):
     base = Path(tree) / "frameworks/base"
     services = base / "services/core/java/com/android/server"
     game = (services / "app/GameManagerService.java").read_text()
+    if "mHandler.post(() -> stopSagitGameForUser(userId))" not in block(
+            game, "void onUserStopping(TargetUser user)"):
+        raise ValueError("Missing user-specific game cleanup on the handler")
     am = (services / "am/ActivityManagerService.java").read_text()
     jobs = base / "apex/jobscheduler/service/java/com/android/server/job"
     restriction = (jobs / "restrictions/SagitGameRestriction.java").read_text()

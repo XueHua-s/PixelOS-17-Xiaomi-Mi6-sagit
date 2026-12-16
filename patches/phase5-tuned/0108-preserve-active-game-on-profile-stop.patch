@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sagit Build <sagit-build@localhost>
+Date: Thu, 17 Dec 2026 06:39:23 +0800
+Subject: [PATCH] GameManagerService: scope game cleanup to the stopping user
+
+Apply after the Phase 4 game framework patch. Compare the current UID on the handler so a late profile-stop event cannot cancel the foreground session. Keep the unconditional cleanup on actual user switches.
+---
+ .../java/com/android/server/app/GameManagerService.java  | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/services/core/java/com/android/server/app/GameManagerService.java b/services/core/java/com/android/server/app/GameManagerService.java
+index e67af016a9fa82269fa512051486b1a7f316eb15..014f58096311aaa95fa2c401e56cacb83f24f031 100644
+--- a/services/core/java/com/android/server/app/GameManagerService.java
++++ b/services/core/java/com/android/server/app/GameManagerService.java
+@@ -1638,8 +1638,8 @@ public final class GameManagerService extends IGameManagerService.Stub {
+     }
+ 
+     void onUserStopping(TargetUser user) {
+-        if (SAGIT) mHandler.post(this::stopSagitGame);
+         final int userId = user.getUserIdentifier();
++        if (SAGIT) mHandler.post(() -> stopSagitGameForUser(userId));
+ 
+         synchronized (mLock) {
+             if (!mSettings.containsKey(userId)) {
+@@ -2384,6 +2384,13 @@ public final class GameManagerService extends IGameManagerService.Stub {
+         }
+     }
+ 
++    private void stopSagitGameForUser(int userId) {
++        // A background profile can stop while another user's game remains in front.
++        if (mSagitUid >= 0 && UserHandle.getUserId(mSagitUid) == userId) {
++            stopSagitGame();
++        }
++    }
++
+     private void stopSagitGame() {
+         mHandler.removeCallbacks(mSagitRefresh);
+         sQuietUntil = 0;
+
+base-commit: 1d1b7f8bdd3b157764b41d3ae7f2dd3746ee4189

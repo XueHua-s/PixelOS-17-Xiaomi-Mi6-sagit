@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sagit Build <sagit-build@localhost>
+Date: Thu, 17 Dec 2026 06:38:18 +0800
+Subject: [PATCH] sagit: shorten active loading votes and gate thermal hints
+
+Cancel an old CPU floor before submitting the shorter remainder. Keep
+the daily thermal policy when either operation fails. Exercise profile
+changes, failed cancellation, rejected replacement, retry and expiry.
+---
+ configs/sagit-power/game.cpp      |  2 +-
+ configs/sagit-power/game.h        | 15 +++++++++++---
+ configs/sagit-power/game_test.cpp | 33 +++++++++++++++++++++++++++++-
+ 3 files changed, 45 insertions(+), 5 deletions(-)
+
+diff --git a/configs/sagit-power/game.cpp b/configs/sagit-power/game.cpp
+index 80b073fd65485248ec7f50ccd464902eb50efcca..a174fbfc1028468f383947704594c16cc71de175 100644
+--- a/configs/sagit-power/game.cpp
++++ b/configs/sagit-power/game.cpp
+@@ -219,7 +219,7 @@ bool apply(Runtime& device, const Profiles* profiles, Hint hint, uint64_t now) {
+     // Never extend the framework deadline. The thermal daemon validates it
+     // independently and automatically returns to daily settings on expiry.
+     bool ufs = update(device, kUfs, ok && pulse && loading ? p->readAhead : 128);
+-    bool thermal = update(device, kThermal, ok && p && p->gameThermal ? hint.expiry : 0);
++    bool thermal = update(device, kThermal, ok && pulse && p && p->gameThermal ? hint.expiry : 0);
+     return ok && pulse && ufs && thermal;
+ }
+ 
+diff --git a/configs/sagit-power/game.h b/configs/sagit-power/game.h
+index 77fbbfcbf01be951b57dd256a3dc4d3b658d4529..f089df5042dd414f03eef515eedc0b1e612a650d 100644
+--- a/configs/sagit-power/game.h
++++ b/configs/sagit-power/game.h
+@@ -42,8 +42,7 @@ class Runtime {
+     virtual std::string property(const char* key) = 0;
+     virtual bool set(const char* key, const std::string& value) = 0;
+ 
+-    // Profile changes and lease renewals may shorten an existing loading
+-    // edge. They must never extend it or submit a second nonzero request.
++    // Changes can shorten an existing loading edge but never extend it.
+     uint64_t loadingEnd(uint64_t start, uint64_t deadline) {
+         if (start != edge_ || deadline < end_) end_ = deadline;
+         edge_ = start;
+@@ -54,7 +53,17 @@ class Runtime {
+ 
+     bool limitUntil(uint64_t deadline, uint64_t now) {
+         if (deadline == previousDeadline_) return true;
+-        if (deadline && previousDeadline_ != UINT64_MAX && previousDeadline_ > now) return true;
++        if (deadline && previousDeadline_ != UINT64_MAX && previousDeadline_ > now) {
++            if (deadline > previousDeadline_) return false;
++            // The kernel rejects overlapping floors. Drop the old one before
++            // replacing it and count time spent refreshing the CPU policies.
++            if (!loadingVote(0)) return false;
++            previousDeadline_ = 0;
++#ifdef __ANDROID__
++            now = nowMs();
++            if (!now || now >= deadline) return false;
++#endif
++        }
+         uint64_t remaining = deadline > now ? deadline - now : 0;
+         if (remaining > 5000 || !loadingVote(static_cast<uint32_t>(remaining))) return false;
+         previousDeadline_ = deadline;
+diff --git a/configs/sagit-power/game_test.cpp b/configs/sagit-power/game_test.cpp
+index a838b48b2258f7e102c59cceb9e410c429485587..de22904fb0b512b234593769f1e7dd282941fd69 100644
+--- a/configs/sagit-power/game_test.cpp
++++ b/configs/sagit-power/game_test.cpp
+@@ -18,6 +18,7 @@ class Fake : public Runtime {
+     uint32_t duration = 0;
+     int votes = 0;
+     bool failVote = false;
++    bool failPositive = false;
+     Node failNode = Count;
+     bool failSnapshot = false;
+ 
+@@ -30,7 +31,7 @@ class Fake : public Runtime {
+     }
+     bool loadingVote(uint32_t ms) override {
+         assert(ms <= 5000);
+-        if (failVote) return false;
++        if (failVote || (ms && failPositive)) return false;
+         ++votes;
+         duration = ms;
+         return true;
+@@ -187,7 +188,37 @@ static void testRecovery(const Profiles& profiles) {
+     }
+ }
+ 
++static void testShorterVote(const Profiles& profiles) {
++    Fake d;
++    const Hint performance{2, 40000, 10000};
++    assert(apply(d, &profiles, performance, 10000));
++    assert(d.duration == 4000);
++    assert(apply(d, &profiles, {3, 40000, 10000}, 10500));
++    assert(d.votes == 3 && d.duration == 500 && d.property(kThermal) == "0");
++    assert(apply(d, &profiles, performance, 10600));
++    assert(d.votes == 3 && d.loadingRemaining(10600) == 400);
++    assert(apply(d, &profiles, performance, 11000));
++    assert(d.votes == 4 && !d.duration && d.property(kUfs) == "128");
++
++    d = Fake{};
++    const Hint shorter{2, 11500, 10000};
++    assert(apply(d, &profiles, performance, 10000));
++    d.failVote = true;
++    assert(!apply(d, &profiles, shorter, 10500));
++    assert(d.votes == 1 && d.property(kThermal) == "0" && d.property(kUfs) == "128");
++    d.failVote = false;
++    d.failPositive = true;
++    assert(!apply(d, &profiles, shorter, 10600));
++    assert(d.votes == 2 && !d.duration && d.property(kThermal) == "0");
++    d.failPositive = false;
++    assert(apply(d, &profiles, shorter, 11000));
++    assert(d.duration == 500 && d.votes == 3);
++    assert(apply(d, &profiles, shorter, 11500));
++    assert(!d.duration && d.values == daily && d.property(kThermal) == "0");
++}
++
+ int main() {
++    testShorterVote(readConfig());
+     const auto profiles = readConfig();
+     testModes();
+     testProfiles(profiles);
+
+base-commit: 393b24467d6f59b09c8c68d30fc84176fb784ddd

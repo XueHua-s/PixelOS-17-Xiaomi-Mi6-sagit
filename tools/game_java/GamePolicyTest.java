@@ -324,6 +324,14 @@ class GamePolicyTest {
         mode = 1;
         observer.onUidStateChanged(GAME, 2, 3, 0);
         check(mSagitUid == GAME, "balanced entry");
+        Runnable pending = mHandler.delayed;
+        stopSagitGameForUser(USER + 1);
+        check(mSagitUid == GAME && mHandler.delayed == pending && pending != null,
+                "background profile stop interrupted game");
+        stopSagitGameForUser(USER);
+        checkStopped();
+        scheduleSagitGame();
+        check(mSagitUid == GAME, "owner reentry");
         for (int gate = 0; gate < 4; gate++) {
             interactive = gate != 0;
             locked = gate == 1;

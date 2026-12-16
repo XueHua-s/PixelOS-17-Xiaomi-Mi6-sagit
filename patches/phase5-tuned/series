@@ -5,3 +5,5 @@ device/xiaomi/msm8998-common bb6c98e2f1348c45efe3234f1d0caf1fd469d80e 0103-delay
 system/core a2eb9b585295d0186a1df81f83feed6ab4b43b67 0104-init-memory-expansion.patch
 system/sepolicy 99c58a7cc9a44fe33c93808452d018e756d84753 0105-memory-expansion-policy.patch
 packages/apps/Settings 391118e516d264381f0e278e448693ff26dc3362 0106-settings-memory-expansion.patch
+device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0107-game-boost-expiry.patch
+frameworks/base 1d1b7f8bdd3b157764b41d3ae7f2dd3746ee4189 0108-preserve-active-game-on-profile-stop.patch

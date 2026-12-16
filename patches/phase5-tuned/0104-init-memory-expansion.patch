@@ -1,13 +1,14 @@
-From 1b34863d1ca76c18a7e2e4eecea6652dbfb44f3b Mon Sep 17 00:00:00 2001
+From fc303d10665c5efe0b5d836d234750f45c2f5d6a Mon Sep 17 00:00:00 2001
 From: Sagit Build <sagit-build@localhost>
-Date: Thu, 17 Dec 2026 00:31:46 +0800
+Date: Thu, 17 Dec 2026 06:38:14 +0800
 Subject: [PATCH] init: back sagit ZRAM with a verified per-boot encrypted file
  on request
 
+Retry failed status publication on the next boot-completed action without rerunning swap setup or inferring the outcome from disksize.
 ---
  init/builtins.cpp   |   3 +-
- init/sagit_memory.h | 165 ++++++++++++++++++++++++++++++++++++++++++++
- 2 files changed, 167 insertions(+), 1 deletion(-)
+ init/sagit_memory.h | 181 ++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 183 insertions(+), 1 deletion(-)
  create mode 100644 init/sagit_memory.h
 
 diff --git a/init/builtins.cpp b/init/builtins.cpp
@@ -33,10 +34,10 @@ index 2e4a3b4dc77c57b9edbc9ed5350aa4f546af409b..191876ee506c0cae6f1cb196f250cea5
  
 diff --git a/init/sagit_memory.h b/init/sagit_memory.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..c52a4b3a1d3ec901e17afcc490aa3867da660946
+index 0000000000000000000000000000000000000000..90f1e6610ed715640ea153094e1bee4581098a29
 --- /dev/null
 +++ b/init/sagit_memory.h
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,181 @@
 +/*
 + * Sagit optional memory expansion
 + * SPDX-License-Identifier: Apache-2.0
@@ -175,12 +176,31 @@ index 0000000000000000000000000000000000000000..c52a4b3a1d3ec901e17afcc490aa3867
 +
 +    // sys.boot_completed may be published again after a system_server restart.
 +    // Never invoke mkswap on a running device, even if the user changed the switch.
-+    if (!GetProperty(kStatus, "").empty()) return true;
++    // Init serializes these actions. If publication failed, retry only the
++    // property write, preserving both the original result and swap outcome.
++    struct Pending {
++        const char* state;
++        bool swapped;
++    };
++    static Pending pending{};
++    auto publish = [](const char* state, bool swapped) {
++        if (android::base::SetProperty(kStatus, state)) {
++            pending = {};
++        } else {
++            pending = {state, swapped};
++            LOG(ERROR) << "Cannot publish sagit expansion state";
++        }
++        return swapped;
++    };
++    if (!GetProperty(kStatus, "").empty()) {
++        pending = {};
++        return true;
++    }
++    if (pending.state) return publish(pending.state, pending.swapped);
 +    std::string size;
 +    if (!android::base::ReadFileToString("/sys/block/zram0/disksize", &size) ||
 +        (size != "0\n" && size != "0")) {
-+        android::base::SetProperty(kStatus, "error");
-+        return false;
++        return publish("error", false);
 +    }
 +    Result result = Result::Off;
 +    if (GetProperty("persist.sys.sagit.memory_expand", "0") == "1") {
@@ -195,10 +215,9 @@ index 0000000000000000000000000000000000000000..c52a4b3a1d3ec901e17afcc490aa3867
 +        result = Result::Error;
 +        swapped = fs_mgr_swapon_all(entries);
 +    }
-+    if (!android::base::SetProperty(kStatus, Status(result, swapped))) {
-+        LOG(ERROR) << "Cannot publish sagit expansion state";
-+    }
-+    return swapped;
++    return publish(Status(result, swapped), swapped);
 +}
 +
 +}  // namespace android::init::sagit_memory
+
+base-commit: a2eb9b585295d0186a1df81f83feed6ab4b43b67
