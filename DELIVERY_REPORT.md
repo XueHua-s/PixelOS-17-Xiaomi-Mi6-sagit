@@ -1,8 +1,23 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-16 · Phase 1 真机排错，第一套基线禁止安装
+2026-12-16 · Phase 1 修复版已签名，临时 Recovery 已点亮
 
-**第一套基线的 Recovery 临时启动失败。** Windows x64 的 WSL2 已开始重编修复版。尚未安装系统或格式化数据分区。Phase 2 至 4 已完成源码开发和静态检查，优化版构建仍须等待基线真机验收。
+**当前进度**。小米 6 已显示 PixelOS Recovery。系统尚未安装，未格式化数据分区。桌面、Wi-Fi、触控与声音仍需真机验收。Phase 2 至 4 仅完成源码开发和静态检查，优化版构建尚未启动。
+
+## 当前基线发布记录
+
+Windows x64 的 WSL2 于 2026-12-16 17:47:55（UTC+8）完成修复版构建和签名。以 `checkpoint-phase1-bringup` 为基线，使用主控 [4cfbf60](https://github.com/XueHua-s/pixelos-sagit/commit/4cfbf600856e040c7339f65875c8c6ee2f1b5ddb) 和 9 份兼容补丁。发布目录为 WSL2 的 `~/pixelos-17/releases/baseline/`，Windows 导出目录为 `%USERPROFILE%\sagit-export\baseline\`。两处已复核同一份清单和全部文件。
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `PixelOS_sagit-17.0-baseline.zip` | 2,213,183,323 | `4462cf80bc02eb046b4c90b408294f856c6bf0575dfed47b201c72075e82d907` |
+| `boot.img` | 16,265,216 | `8d12fe45ce1122af56c5c2bb75742e83eb0668b85438783e62e633c9b53e6297` |
+| `recovery.img` | 30,351,360 | `8ca9077e1d376b23b1b9404509c11d336df086b9e16e2f263a4db81e1bfe035f` |
+| `release.json` | 3,630 | `1b01b1a91c79d3ae07de5bf204ea5250e40be1ac7e26558da3ad7d7b809b4a48` |
+
+- **签名和内容**。沿用首套签名密钥。整包 CMS 签名、ZIP CRC、系统与 recovery 内的 OTA 证书、OTA 内的 boot 镜像、TrustZone 与设备型号断言均通过复核。签名后 VINTF 检查通过。系统版本 Android 17、SDK 37、增量号 `1797413816`、`release-keys`。
+- **分区**。从 OTA 转移表和 Brotli 数据按块重建 system 和 vendor，复核各块边界、无重复及完整覆盖。两份 ext4 镜像均通过 `e2fsck -fn`。系统占用 969,652 / 1,310,720 个 4 KiB 块，vendor 占用 114,358 / 212,992 个块。vendor 预编译策略与本次构建一致。
+- **真机范围**。临时测试镜像使用修复后的内核和首套 recovery ramdisk。用户确认手机显示 PixelOS Recovery，Mac 枚举到恢复模式 ADB 接口。正式版 boot、recovery 与临时镜像的完整内核及附加设备树 SHA-256 均为 `c292aa38855e3abe0444b60f7d48cd061209d74fcde52a55a27ca84ef2d20de7`。对照两份 ramdisk 的 649 个条目，仅 `prop.default` 文件内容变化，差异限于时间和版本属性。正式安装前需临时启动同次发布的 recovery，核对 ADB、加密迁移和机外备份。未完成检查前不得清除数据或执行安装。
 
 ## 真机启动排错
 
@@ -10,6 +25,8 @@
 
 - **实机证据**。基线内核 4.4.302 解开了 initramfs，约 2.60 秒时 PID 1 退出，记录为 `Kernel panic - not syncing: Attempted to kill init! exitcode=0x00007f00`。在 TWRP 的内存文件系统中解开同一份 ramdisk，独立调用 `linker64 --list /system/bin/init` 和 `sh` 均出现 `arc4random data MADV_WIPEONFORK failed: Invalid argument`。单独运行[无 libc 依赖的 ARM64 测试](tools/wipeonfork-smoke.c)在 TWRP 内核返回 EINVAL，退出码 11。原基线内核的 `mm/madvise.c` 也缺少该分支。
 - **修复**。Android 17 bionic 使用这项功能防止子进程继承父进程的随机数状态。主控提交 [58411c2](https://github.com/XueHua-s/pixelos-sagit/commit/58411c28938436d7a3c19faaef39cd28d19e9799) 增加 [0008 内核补丁](patches/phase5-bringup/0008-backport-wipeonfork.patch)，移植了 [Linux 的实现](https://github.com/torvalds/linux/commit/d2cd9ede6e193dd7d88b6d27399e96229a551b19)及[匿名页反向映射修复](https://github.com/torvalds/linux/commit/93949bb21b52aae924fd26f9775c8655dd9e885e)。保留 bionic 的失败检查。测试覆盖子、孙进程清零，父进程内容及邻页不变，取消标记后恢复正常写时复制等行为。
+- **第二个故障**。单独替换内核的 58411c2 临时镜像进入了 `init first stage`，确认首个故障已解除。加载 `/sepolicy` 时，内核误判为 Android M 兼容格式，输出 `avtab: invalid type or class` 并重启到 Fastboot。检查了实际 recovery 策略的 88,974 条记录和 vendor 策略的 86,332 条记录。旧解析器遇到 NLMSG 子类型 3 会少读一个字节，导致后一条记录错位。
+- **SELinux 修复**。主控提交 [4cfbf60](https://github.com/XueHua-s/pixelos-sagit/commit/4cfbf600856e040c7339f65875c8c6ee2f1b5ddb) 的 [0009](patches/phase5-bringup/0009-enforce-netlink-xperm.patch) 采用 v30 标准读取格式，回移 16 位 netlink 消息权限检查及 ioctl 缓存隔离。保留平台策略与强制访问控制，并停止自动猜测旧 Android M 的非标准格式。宿主回放验证 recovery 主访问表逐字节往返一致，覆盖 103 条 NLMSG 和 1,426 条 ioctl 扩展权限，还检查了畸形记录拒绝、缓存和旧能力分支。两次修复均按原始检查点 SHA 绑定，不改变标签。
 - **安装前检查**。正常解锁的 sagit，system 5,120 MiB、cust 832 MiB、boot 和 recovery 各 64 MiB。TrustZone 字符串与包中断言 `TZ.BF.4.0.6-00178` 匹配。原 recovery 的 fstab 使用 fscrypt v2，userdata 实测 ext4。迁移到本版 F2FS、fscrypt v1 会清空内部存储。原机 boot 与 recovery 已分别做全分区副本，并与设备计算的 SHA-256 一致。恢复完整旧系统还需要匹配的 system、cust 和个人数据备份。
 
 ## 已停用的首次签名基线
