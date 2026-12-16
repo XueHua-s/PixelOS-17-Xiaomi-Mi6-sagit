@@ -1,12 +1,26 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-16 · Phase 1 第四套基线已安装，正在验证首次开机
+2026-12-16 · Phase 1 第四套基线停在 MI 标志，正在验证供电事件过滤器修复
 
-Recovery 已完成第四套签名基线的安装，返回状态 0。已发出正常重启指令。桌面、Wi-Fi、触控与声音仍需真机验收。前三套基线均已停用。Phase 2 至 4 仅完成源码开发和静态检查，优化版构建尚未启动。
+第四套签名基线安装成功后未进入桌面。前四套基线均已停用，启动、Wi-Fi、触控与声音的验收仍未通过。Phase 2 至 4 仅完成源码开发和静态检查，优化版构建尚未启动。
 
-## 当前基线发布记录
+## 首次启动与供电事件过滤器
 
-Windows x64 的 WSL2 于 2026-12-16 19:01:09（UTC+8）完成第四套基线构建。使用 `checkpoint-phase1-bringup`、主控 [a447213](https://github.com/XueHua-s/pixelos-sagit/commit/a447213f6532162c7156fcf384723b8ddf7f1b55) 和 11 份兼容补丁。WSL2 的 `~/pixelos-17/releases/baseline/` 与 Windows 的 `%USERPROFILE%\sagit-export\baseline\` 均已核对全部文件。仅使用包含 [1b856fd](https://github.com/XueHua-s/pixelos-sagit/commit/1b856fd166b906d78f0bf84dd80e8b2805d4340a) 的刷机脚本，拒绝下列三套旧包。
+第四套基线重启后，用户报告 MI 标志持续超过 22 分钟。回到 Fastboot 后临时引导 TWRP，取回 `pmsg-ramoops-0`，没有找到本次启动的控制台记录。部分字符损坏，仍可辨识出加载器进入旧版 BPF 加载流程，以及有线程等待 `bpf.progs_loaded`。记录中未见该属性置位，也没有直接记录具体哪个对象导致启动停滞。原始日志仅存放在本机。
+
+检查第四套成品的 `/vendor/etc/bpf/filterPowerSupplyEvents.o`，确认它标记为 `critical=healthd`，程序必须加载，版本范围覆盖 4.4.302。原版 50 个指令槽中包含回跳形成的循环。该内核的校验器拒绝有环控制流。关键对象加载失败会使 `vendorBpfLoader` 返回进程退出码 121。启动脚本在 `load-bpf-programs` 中等待 `bpf.progs_loaded=1`，之后才执行 `zygote-start`。仍需实机确认后续启动阶段。
+
+[0012](patches/phase5-bringup/0012-unroll-health-filter.patch) 绑定 `hardware/interfaces` 提交 `557052f4f3c8bbf3175e4dc74d428a13f298ccc1`。修复版先检查报文长度，再用三个有重叠的 32 位读取匹配首个完整标记，最后核对供电事件类型。保留原有 224 个起始偏移、短报文回退、强制加载标记、属主与版本范围。未改内核限制、访问控制或启动条件。
+
+| 测试 | 结果 |
+| --- | --- |
+| Clang r596125，BPF v1 | 第一版展开后有 3,606 个指令槽，超过套接字默认的 20 KiB 限额，签名前停止构建。最终候选为 2,152 个指令槽，共 17,216 字节，所有跳转向前。 |
+| WSL2 用户态对照 | 用内存中的合成报文模拟辅助函数，在 UBSan 下对照原版与修复版 C 函数。466 个固定用例中 235 个保留、231 个丢弃。加上截断、偏移 0 至 280 和逐字节替换，共 1,733,955 个样本与预期一致。 |
+| [目标内核回归测试](tools/health-filter/README.md) | 待在临时 Recovery 中核对真实内核的加载、套接字附加和 466 个用例。 |
+
+## 已停用的第四套签名基线
+
+Windows x64 的 WSL2 于 2026-12-16 19:01:09（UTC+8）完成第四套基线构建。使用 `checkpoint-phase1-bringup`、主控 [a447213](https://github.com/XueHua-s/pixelos-sagit/commit/a447213f6532162c7156fcf384723b8ddf7f1b55) 和 11 份兼容补丁。WSL2 与 Windows 导出目录当时均已核对全部文件。[5e04b46](https://github.com/XueHua-s/pixelos-sagit/commit/5e04b462727d6a5b69f03a7aa8b226964f7d8abc) 起脚本禁止再次安装此包。
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |

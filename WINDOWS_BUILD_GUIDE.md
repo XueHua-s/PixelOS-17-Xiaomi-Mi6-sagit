@@ -123,15 +123,18 @@ wsl.exe -d Ubuntu-24.04 -u sagit --exec findmnt -M /home/sagit/.sagit-release-ke
 
 ## 3. USB 验机和安装
 
-**以下三套旧包均已停用。** 以 `release.json` 的 SHA-256 前 12 位识别。
+**以下四套旧包均已停用。** 以 `release.json` 的 SHA-256 前 12 位识别。
 
 | 清单哈希前缀 | 停用原因 |
 | --- | --- |
 | `a2382e4da0ea` | bionic 初始化失败，内核崩溃 |
 | `1b01b1a91c79` | Binder 节点标签错误，服务反复重启 |
 | `718ff4a5dd6e` | 缺少 F2FS 项目配额回调，用户与组的配额也会停用 |
+| `958214051208` | 安装后停在 MI 标志，强制加载的供电事件过滤器含 4.4 不支持的循环 |
 
-详见[真机排错记录](DELIVERY_REPORT.md#真机启动排错)。应同时包含 0008 至 0011 兼容修复，核对同一套签名产物及完整哈希。临时启动的 TWRP 3.7.0_9-0 实测没有 F2FS 支持，只用于读取崩溃记录。
+详见[真机排错记录](DELIVERY_REPORT.md#真机启动排错)和[过滤器复核](DELIVERY_REPORT.md#首次启动与供电事件过滤器)。应同时包含 0008 至 0012 兼容修复，核对同一套签名产物及完整哈希。使用包含 `5e04b46` 的新版刷机脚本。临时启动的 TWRP 3.7.0_9-0 实测没有 F2FS 支持，只用于读取崩溃记录。
+
+如果手机已经用第四套 Recovery 格式化为对应的 F2FS，更新同一签名、同一布局的修复版时，先核实文件系统和备份，**跳过恢复出厂设置**。若 `adb devices` 显示 `unauthorized`，在 PixelOS Recovery 里选 Advanced → Enable ADB，等状态变为 `recovery` 再执行预检。若首次启动停在 MI 标志，优先保留 `/sys/fs/pstore/` 中的记录，避免重复重启。供电事件的[回归测试](tools/health-filter/README.md)分别验证加载和实际过滤行为，正常开机后还应核对 `bpf.progs_loaded`、`sys.boot_completed` 与电池状态更新。
 
 **先核实备份、设备与恢复能力。** 仅适用已解锁的小米 6 `sagit`，先准备可恢复的旧系统、经过验证的机外个人数据备份、充足电量和可靠 USB 连接。固件要求 MIUI 9.5.16 或更新，并须通过包内的 `TZ.BF.4.0.6-00178` 检查。遇到不匹配或签名错误时停止，不移除断言或关闭验签。
 
