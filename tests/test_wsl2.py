@@ -60,6 +60,17 @@ def write_target(tf, boot=b"", **overrides):
         tf.writestr("IMAGES/" + image, boot if image == "boot.img" else b"")
 
 
+def recovery_certs(cert=b"sample", duplicate=False):
+    archive = io.BytesIO()
+    with ZipFile(archive, "w") as ota:
+        ota.writestr("vendor/lineage/build/target/product/security/lineage.x509.pem", b"other")
+        if cert is not None:
+            ota.writestr("home/sagit/.sagit-release-keys/releasekey.x509.pem", cert)
+        if duplicate:
+            ota.writestr("other/releasekey.x509.pem", b"sample")
+    return archive.getvalue()
+
+
 class WslTest(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
@@ -72,6 +83,7 @@ class WslTest(unittest.TestCase):
         self.release.mkdir(parents=True)
         record = dict(profile="baseline", tag=flash.TAGS["baseline"], commit=COMMIT,
                       controller_commit=CONTROLLER, files={},
+                      metadata={"post-build-incremental": "1797390972"},
                       phase5={"series_sha256": wsl2.fixes.fingerprint(()), "applied": []})
         for name in flash.release_files("baseline"):
             target = self.release / name
@@ -454,16 +466,79 @@ class WslTest(unittest.TestCase):
     def test_sideload_requires_recovery_backup_and_same_device(self, _, run):
         for answers, state in [(["no"], "sideload"), (["yes", "no"], "sideload"),
                                (["yes", "yes", self.hash[:12], ""], "device")]:
-            with patch.object(flash, "read", side_effect=["recovery", "sagit", "recovery", state]), \
+            with patch.object(flash, "read", side_effect=["recovery", "sagit", "recovery", "f2fs", state]), \
                     patch("builtins.input", side_effect=answers), self.assertRaises(ValueError):
                 flash.operate("sideload", "123", self.release, "baseline")
             run.assert_not_called()
-        with patch.object(flash, "read", side_effect=["recovery", "sagit", "recovery", "sideload"]) as read, \
+        with patch.object(flash, "read", side_effect=["device", "sagit", "recovery", "f2fs", "sideload"]) as read, \
                 patch("builtins.input", side_effect=["yes", "yes", self.hash[:12], ""]):
             flash.operate("sideload", "123", self.release, "baseline")
             self.assertEqual(read.call_args, call("adb", "-s", "123", "get-state"))
         run.assert_called_once_with(["adb", "-s", "123", "sideload",
                                      self.release / flash.ota_name("baseline")], check=True)
+
+    @patch.object(flash.subprocess, "run")
+    @patch.object(sys.stdin, "isatty", return_value=True)
+    def test_unknown_bootmode_requires_running_matching_recovery(self, _, run):
+        device = ["adb", "-s", "123"]
+        replies = ["recovery", "sagit", "unknown", "nodev\tproc\n\text4\n\tf2fs", "running", "1797390972"]
+        for answers in (["no"], ["yes", "no"], ["yes", "yes", "wrong"]):
+            with patch.object(flash, "read", side_effect=replies), \
+                    patch.object(flash.subprocess, "check_output", return_value=recovery_certs()), \
+                    patch("builtins.input", side_effect=answers), self.assertRaises(ValueError):
+                flash.operate("sideload", "123", self.release, "baseline")
+            run.assert_not_called()
+        with patch.object(flash, "read", side_effect=replies + ["sideload"]) as read, \
+                patch.object(flash.subprocess, "check_output", return_value=recovery_certs()) as get_cert, \
+                patch("builtins.input", side_effect=["yes", "yes", self.hash[:12], ""]) as confirm:
+            flash.operate("sideload", "123", self.release, "baseline")
+            self.assertEqual(confirm.call_count, 4)
+            self.assertEqual(read.call_args_list, [
+                call(*device, "get-state"),
+                call(*device, "shell", "getprop", "ro.product.device"),
+                call(*device, "shell", "getprop", "ro.bootmode"),
+                call(*device, "shell", "cat", "/proc/filesystems"),
+                call(*device, "shell", "getprop", "init.svc.recovery"),
+                call(*device, "shell", "getprop", "ro.build.version.incremental"),
+                call(*device, "get-state"),
+            ])
+            get_cert.assert_called_once_with([*device, "exec-out", "cat", "/system/etc/security/otacerts.zip"],
+                                             timeout=20)
+        run.assert_called_once_with([*device, "sideload", self.release / flash.ota_name("baseline")], check=True)
+
+    @patch.object(flash.subprocess, "run")
+    @patch.object(sys.stdin, "isatty", return_value=True)
+    @patch("builtins.input")
+    def test_unverified_recovery_rejected_before_confirmation(self, confirm, _, run):
+        valid = ["recovery", "sagit", "unknown", "f2fs", "running", "1797390972"]
+        for index, invalid in ((0, "device"), (0, "sideload"), (1, "other"), (2, "normal"), (2, ""),
+                               (3, "ext4\nnodev\tf2fs"), (3, "not-f2fs"), (4, "stopped"), (4, ""),
+                               (5, "1797390973"), (5, "")):
+            replies = valid.copy()
+            replies[index] = invalid
+            with self.subTest(index=index, invalid=invalid), patch.object(flash, "read", side_effect=replies), \
+                    patch.object(flash.subprocess, "check_output", return_value=recovery_certs()), \
+                    self.assertRaises(ValueError):
+                flash.operate("sideload", "123", self.release, "baseline")
+        for archive in (b"bad", recovery_certs(None), recovery_certs(b"wrong!"), recovery_certs(duplicate=True)):
+            with patch.object(flash, "read", side_effect=valid), \
+                    patch.object(flash.subprocess, "check_output", return_value=archive), \
+                    self.assertRaisesRegex(ValueError, "证书"):
+                flash.operate("sideload", "123", self.release, "baseline")
+        with patch.object(flash, "read", side_effect=["recovery", "sagit", "recovery", "ext4"]), \
+                self.assertRaisesRegex(ValueError, "F2FS"):
+            flash.operate("sideload", "123", self.release, "baseline")
+        with patch.object(flash, "read", side_effect=valid), \
+                patch.object(flash.subprocess, "check_output", side_effect=subprocess.TimeoutExpired("read", 20)), \
+                self.assertRaises(subprocess.TimeoutExpired):
+            flash.operate("sideload", "123", self.release, "baseline")
+        record = json.loads(self.record.read_text())
+        del record["metadata"]
+        self.record.write_text(json.dumps(record))
+        with patch.object(flash, "read", side_effect=valid), self.assertRaisesRegex(ValueError, "增量版本"):
+            flash.operate("sideload", "123", self.release, "baseline")
+        confirm.assert_not_called()
+        run.assert_not_called()
 
 
 if __name__ == "__main__":
