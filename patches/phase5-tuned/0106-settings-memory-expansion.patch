@@ -1,0 +1,299 @@
+From c9cd6d772836f306a9c2972d7decf52ed131861f Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Thu, 17 Dec 2026 00:30:38 +0800
+Subject: [PATCH] Settings: offer opt-in storage-backed memory expansion on
+ sagit
+
+Show the request separately from the current boot state on both
+System dashboard layouts. Require the foreground system owner, a
+supported build, and 5 GiB available before enabling. Disable without
+a free-space check. Verify the property write before updating the
+switch and leave reboot timing to the user.
+---
+ res/values-zh-rCN/sagit_memory_expansion.xml  |  16 ++
+ res/values-zh-rHK/sagit_memory_expansion.xml  |  16 ++
+ res/values-zh-rTW/sagit_memory_expansion.xml  |  16 ++
+ res/values/sagit_memory_expansion.xml         |  16 ++
+ res/xml/system_dashboard_fragment.xml         |   7 +
+ res/xml/system_dashboard_fragment_desktop.xml |   7 +
+ ...itMemoryExpansionPreferenceController.java | 141 ++++++++++++++++++
+ 7 files changed, 219 insertions(+)
+ create mode 100644 res/values-zh-rCN/sagit_memory_expansion.xml
+ create mode 100644 res/values-zh-rHK/sagit_memory_expansion.xml
+ create mode 100644 res/values-zh-rTW/sagit_memory_expansion.xml
+ create mode 100644 res/values/sagit_memory_expansion.xml
+ create mode 100644 src/com/android/settings/system/SagitMemoryExpansionPreferenceController.java
+
+diff --git a/res/values-zh-rCN/sagit_memory_expansion.xml b/res/values-zh-rCN/sagit_memory_expansion.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..fd4974688cfed1fb731dd78e189d568791c932b1
+--- /dev/null
++++ b/res/values-zh-rCN/sagit_memory_expansion.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- SPDX-License-Identifier: Apache-2.0 -->
++<resources>
++    <string name="sagit_memory_expansion_title">内存扩展</string>
++    <string name="sagit_memory_expansion_off">至少需要 5 GiB 可用空间。开启并重启后，将使用 1 GiB 存储空间扩展内存。速度低于物理内存，且会增加闪存写入。</string>
++    <string name="sagit_memory_expansion_starting">重启后开启内存扩展。请保留至少 5 GiB 可用空间。</string>
++    <string name="sagit_memory_expansion_active">正在使用 1 GiB 存储空间。关闭并重启后可释放这部分空间。</string>
++    <string name="sagit_memory_expansion_stopping">内存扩展仍在运行。重启后将关闭并释放 1 GiB 空间。</string>
++    <string name="sagit_memory_expansion_low_space">启动时空间不足，内存扩展未生效。请确保至少有 5 GiB 可用空间，然后重启重试。</string>
++    <string name="sagit_memory_expansion_failed">内存扩展启动失败。可重启重试，或关闭并重启以释放预留空间。</string>
++    <string name="sagit_memory_expansion_cleanup">已选择关闭内存扩展。存储出现错误，请重启以释放预留空间。</string>
++    <string name="sagit_memory_expansion_unknown">无法确认当前状态。重启后将应用所选设置。</string>
++    <string name="sagit_memory_expansion_need_space">至少需要 5 GiB 可用的内部存储空间才能开启内存扩展。</string>
++    <string name="sagit_memory_expansion_save_failed">无法保存内存扩展设置，请重试。</string>
++    <string name="sagit_memory_expansion_unavailable">无法读取内存扩展设置，请重新打开“设置”后重试。</string>
++</resources>
+diff --git a/res/values-zh-rHK/sagit_memory_expansion.xml b/res/values-zh-rHK/sagit_memory_expansion.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..dda5aa95ff078e058d96c370f4029de3144790f5
+--- /dev/null
++++ b/res/values-zh-rHK/sagit_memory_expansion.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- SPDX-License-Identifier: Apache-2.0 -->
++<resources>
++    <string name="sagit_memory_expansion_title">記憶體擴充</string>
++    <string name="sagit_memory_expansion_off">至少需要 5 GiB 可用空間。開啟並重新啟動後，會使用 1 GiB 儲存空間擴充記憶體。速度較實體記憶體慢，亦會增加快閃記憶體的寫入量。</string>
++    <string name="sagit_memory_expansion_starting">重新啟動後便會開啟記憶體擴充。請保留至少 5 GiB 可用空間。</string>
++    <string name="sagit_memory_expansion_active">正在使用 1 GiB 儲存空間。關閉並重新啟動後即可釋放空間。</string>
++    <string name="sagit_memory_expansion_stopping">記憶體擴充仍在運作。重新啟動後便會關閉並釋放 1 GiB 空間。</string>
++    <string name="sagit_memory_expansion_low_space">啟動時空間不足，記憶體擴充未生效。請確保至少有 5 GiB 可用空間，然後重新啟動再試。</string>
++    <string name="sagit_memory_expansion_failed">記憶體擴充啟動失敗。請重新啟動再試，或關閉並重新啟動以釋放預留空間。</string>
++    <string name="sagit_memory_expansion_cleanup">已選擇關閉記憶體擴充。儲存空間發生錯誤，請重新啟動以釋放預留空間。</string>
++    <string name="sagit_memory_expansion_unknown">無法確認目前狀態。重新啟動後便會套用所選設定。</string>
++    <string name="sagit_memory_expansion_need_space">至少需要 5 GiB 可用的內部儲存空間，才可開啟記憶體擴充。</string>
++    <string name="sagit_memory_expansion_save_failed">無法儲存記憶體擴充設定，請再試。</string>
++    <string name="sagit_memory_expansion_unavailable">無法讀取記憶體擴充設定。請重新開啟「設定」後再試。</string>
++</resources>
+diff --git a/res/values-zh-rTW/sagit_memory_expansion.xml b/res/values-zh-rTW/sagit_memory_expansion.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..0c54085d2e49540d15663047dada62e428e31bf7
+--- /dev/null
++++ b/res/values-zh-rTW/sagit_memory_expansion.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- SPDX-License-Identifier: Apache-2.0 -->
++<resources>
++    <string name="sagit_memory_expansion_title">記憶體擴充</string>
++    <string name="sagit_memory_expansion_off">至少需要 5 GiB 可用空間。開啟並重新啟動後，會使用 1 GiB 儲存空間擴充記憶體。速度比實體記憶體慢，也會增加快閃記憶體的寫入量。</string>
++    <string name="sagit_memory_expansion_starting">重新啟動後即會開啟記憶體擴充。請保留至少 5 GiB 可用空間。</string>
++    <string name="sagit_memory_expansion_active">正在使用 1 GiB 儲存空間。關閉並重新啟動後即可釋出這些空間。</string>
++    <string name="sagit_memory_expansion_stopping">記憶體擴充仍在運作。重新啟動後即會關閉並釋出 1 GiB 空間。</string>
++    <string name="sagit_memory_expansion_low_space">啟動時空間不足，記憶體擴充未生效。請確保至少有 5 GiB 可用空間，然後重新啟動再試一次。</string>
++    <string name="sagit_memory_expansion_failed">記憶體擴充啟動失敗。請重新啟動再試一次，或關閉並重新啟動以釋出預留空間。</string>
++    <string name="sagit_memory_expansion_cleanup">已選擇關閉記憶體擴充。儲存空間發生錯誤，請重新啟動以釋出預留空間。</string>
++    <string name="sagit_memory_expansion_unknown">無法確認目前狀態。重新啟動後即會套用所選設定。</string>
++    <string name="sagit_memory_expansion_need_space">至少需要 5 GiB 可用的內部儲存空間，才能開啟記憶體擴充。</string>
++    <string name="sagit_memory_expansion_save_failed">無法儲存記憶體擴充設定，請再試一次。</string>
++    <string name="sagit_memory_expansion_unavailable">無法讀取記憶體擴充設定。請重新開啟「設定」後再試一次。</string>
++</resources>
+diff --git a/res/values/sagit_memory_expansion.xml b/res/values/sagit_memory_expansion.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..0f24388894704be99b4c131aec1712199cb632c3
+--- /dev/null
++++ b/res/values/sagit_memory_expansion.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- SPDX-License-Identifier: Apache-2.0 -->
++<resources>
++    <string name="sagit_memory_expansion_title">Memory expansion</string>
++    <string name="sagit_memory_expansion_off">Requires 5 GiB free. After restart, this uses 1 GiB of storage as extra memory. It is slower than RAM and increases storage writes.</string>
++    <string name="sagit_memory_expansion_starting">Restart to turn on memory expansion. Keep at least 5 GiB free until then.</string>
++    <string name="sagit_memory_expansion_active">Using 1 GiB of storage. Turn off and restart to free this space.</string>
++    <string name="sagit_memory_expansion_stopping">Still active. Restart to turn off memory expansion and free 1 GiB.</string>
++    <string name="sagit_memory_expansion_low_space">Inactive because storage was low at startup. Make at least 5 GiB available and restart to retry.</string>
++    <string name="sagit_memory_expansion_failed">Memory expansion failed to start. Restart to retry, or turn it off and restart to release any reserved space.</string>
++    <string name="sagit_memory_expansion_cleanup">Memory expansion is set to off. A storage error occurred. Restart to release any reserved space.</string>
++    <string name="sagit_memory_expansion_unknown">Current status unavailable. Restart to apply your choice.</string>
++    <string name="sagit_memory_expansion_need_space">At least 5 GiB of free internal storage is required to turn on memory expansion.</string>
++    <string name="sagit_memory_expansion_save_failed">Could not save the memory expansion setting. Try again.</string>
++    <string name="sagit_memory_expansion_unavailable">Could not read this setting. Reopen Settings to try again.</string>
++</resources>
+diff --git a/res/xml/system_dashboard_fragment.xml b/res/xml/system_dashboard_fragment.xml
+index 17000c15cc2b245ab52243aa2fb46865038f1184..21f306ab1b5b98c1642014546f0ad92f8d611176 100644
+--- a/res/xml/system_dashboard_fragment.xml
++++ b/res/xml/system_dashboard_fragment.xml
+@@ -162,6 +162,13 @@
+             android:fragment="com.android.settings.datetime.DateTimeSettings"
+             settings:controller="com.android.settings.datetime.DateTimePreferenceController"/>
+ 
++        <SwitchPreferenceCompat
++            android:key="sagit_memory_expansion"
++            android:title="@string/sagit_memory_expansion_title"
++            android:icon="@drawable/ic_settings_memory"
++            android:persistent="false"
++            settings:controller="com.android.settings.system.SagitMemoryExpansionPreferenceController" />
++
+         <Preference
+             android:key="system_multiuser"
+             android:title="@string/user_settings_title"
+diff --git a/res/xml/system_dashboard_fragment_desktop.xml b/res/xml/system_dashboard_fragment_desktop.xml
+index e0cb8cf38135608304d450d706ee5eac62e28043..7347d1f749778dbd6319a9b9e7acc61e68a02444 100644
+--- a/res/xml/system_dashboard_fragment_desktop.xml
++++ b/res/xml/system_dashboard_fragment_desktop.xml
+@@ -107,6 +107,13 @@
+             android:fragment="com.android.settings.datetime.DateTimeSettings"
+             settings:controller="com.android.settings.datetime.DateTimePreferenceController"/>
+ 
++        <SwitchPreferenceCompat
++            android:key="sagit_memory_expansion"
++            android:title="@string/sagit_memory_expansion_title"
++            android:icon="@drawable/ic_settings_memory"
++            android:persistent="false"
++            settings:controller="com.android.settings.system.SagitMemoryExpansionPreferenceController" />
++
+         <Preference
+             android:key="system_multiuser"
+             android:title="@string/user_settings_title"
+diff --git a/src/com/android/settings/system/SagitMemoryExpansionPreferenceController.java b/src/com/android/settings/system/SagitMemoryExpansionPreferenceController.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..dbdc0f17fe964c7ddc5484ac49f063fdd956cc76
+--- /dev/null
++++ b/src/com/android/settings/system/SagitMemoryExpansionPreferenceController.java
+@@ -0,0 +1,141 @@
++// SPDX-License-Identifier: Apache-2.0
++package com.android.settings.system;
++
++import android.content.Context;
++import android.os.Build;
++import android.os.Environment;
++import android.os.StatFs;
++import android.os.SystemProperties;
++import android.os.UserHandle;
++import android.os.UserManager;
++import android.util.Log;
++import android.widget.Toast;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.StringRes;
++import androidx.preference.Preference;
++import androidx.preference.TwoStatePreference;
++
++import com.android.settings.R;
++import com.android.settings.core.BasePreferenceController;
++import com.android.settingslib.utils.ThreadUtils;
++
++/** The switch controls the next boot. The summary reports the current boot separately. */
++public final class SagitMemoryExpansionPreferenceController extends BasePreferenceController
++        implements Preference.OnPreferenceChangeListener {
++    private static final String TAG = "SagitMemoryExpansion";
++    private static final String SUPPORTED = "ro.sagit.memory_expand.supported";
++    private static final String REQUEST = "persist.sys.sagit.memory_expand";
++    private static final String STATUS = "sys.sagit.memory_expand";
++    private static final long MIN_FREE_BYTES = 5L << 30;
++
++    private boolean mSaving;
++
++    public SagitMemoryExpansionPreferenceController(@NonNull Context context, @NonNull String key) {
++        super(context, key);
++    }
++
++    @Override
++    public int getAvailabilityStatus() {
++        try {
++            if (!"sagit".equals(Build.DEVICE) || !"true".equals(SystemProperties.get(SUPPORTED))) {
++                return UNSUPPORTED_ON_DEVICE;
++            }
++            final UserManager users = mContext.getSystemService(UserManager.class);
++            return UserHandle.myUserId() == UserHandle.USER_SYSTEM && users != null
++                    && users.isSystemUser() && users.isMainUser() && users.isUserForeground()
++                    ? AVAILABLE : DISABLED_FOR_USER;
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Cannot verify memory expansion access", e);
++            return CONDITIONALLY_UNAVAILABLE;
++        }
++    }
++
++    @Override
++    public void updateState(Preference preference) {
++        final boolean available = isAvailable();
++        preference.setVisible(available);
++        if (!available || !(preference instanceof TwoStatePreference toggle)) {
++            return;
++        }
++        try {
++            final String value = SystemProperties.get(REQUEST, "0");
++            if (!"0".equals(value) && !"1".equals(value)) {
++                throw new IllegalStateException("Invalid memory expansion request");
++            }
++            final boolean requested = "1".equals(value);
++            toggle.setChecked(requested);
++            toggle.setEnabled(!mSaving);
++            final String status = SystemProperties.get(STATUS, "off");
++            toggle.setSummary(summary(requested, status));
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Cannot read memory expansion state", e);
++            toggle.setEnabled(false);
++            toggle.setSummary(R.string.sagit_memory_expansion_unavailable);
++        }
++    }
++
++    @StringRes
++    private static int summary(boolean requested, String status) {
++        switch (status) {
++            case "active":
++                return requested ? R.string.sagit_memory_expansion_active
++                        : R.string.sagit_memory_expansion_stopping;
++            case "low_space":
++                return requested ? R.string.sagit_memory_expansion_low_space
++                        : R.string.sagit_memory_expansion_off;
++            case "error":
++                return requested ? R.string.sagit_memory_expansion_failed
++                        : R.string.sagit_memory_expansion_cleanup;
++            case "off":
++                return requested ? R.string.sagit_memory_expansion_starting
++                        : R.string.sagit_memory_expansion_off;
++            default:
++                return R.string.sagit_memory_expansion_unknown;
++        }
++    }
++
++    @Override
++    public boolean onPreferenceChange(Preference preference, Object newValue) {
++        if (mSaving || !preference.isEnabled() || !preference.isVisible()
++                || !(newValue instanceof Boolean requested) || !isAvailable()) {
++            return false;
++        }
++        mSaving = true;
++        preference.setEnabled(false);
++        ThreadUtils.getBackgroundExecutor().execute(() -> {
++            final int error = saveRequest(requested);
++            mContext.getMainExecutor().execute(() -> {
++                mSaving = false;
++                updateState(preference);
++                if (error != 0 && preference.isVisible()) {
++                    Toast.makeText(mContext, error, Toast.LENGTH_LONG).show();
++                }
++            });
++        });
++        // Display only the value read back from the system property.
++        return false;
++    }
++
++    private int saveRequest(boolean requested) {
++        try {
++            if (requested && new StatFs(Environment.getDataDirectory().getPath())
++                    .getAvailableBytes() < MIN_FREE_BYTES) {
++                return R.string.sagit_memory_expansion_need_space;
++            }
++            // The foreground user can change while the storage check is queued.
++            if (!isAvailable()) {
++                return R.string.sagit_memory_expansion_save_failed;
++            }
++            final String value = requested ? "1" : "0";
++            SystemProperties.set(REQUEST, value);
++            if (value.equals(SystemProperties.get(REQUEST))) {
++                return 0;
++            }
++            Log.w(TAG, "Memory expansion request did not persist");
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Cannot save memory expansion request", e);
++        }
++        return R.string.sagit_memory_expansion_save_failed;
++    }
++}
+
+base-commit: 391118e516d264381f0e278e448693ff26dc3362

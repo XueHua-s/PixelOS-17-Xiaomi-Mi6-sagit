@@ -1,0 +1,25 @@
+From 6145b811a0f9d8a41df4da0c115556cd70ae89ac Mon Sep 17 00:00:00 2001
+From: Sagit Build <sagit-build@localhost>
+Date: Thu, 17 Dec 2026 00:29:19 +0800
+Subject: [PATCH] sagit: expose memory expansion support in the tuned product
+
+Advertise the optional Settings control without supplying a persistent
+request. The memory expansion feature remains off until the user opts in.
+---
+ lineage_sagit.mk | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/lineage_sagit.mk b/lineage_sagit.mk
+index c1ff48cc696042b32685007d1d6970d0637a8b02..73cff1a6f53193e26ac577aee02ba6f2e98ffb14 100644
+--- a/lineage_sagit.mk
++++ b/lineage_sagit.mk
+@@ -43,6 +43,7 @@ PRODUCT_SYSTEM_PROPERTIES += ro.logd.debug_rate=120
+ 
+ # Enable the sagit policy in GameManagerService.
+ PRODUCT_SYSTEM_PROPERTIES += ro.sagit.game.enabled=true
++PRODUCT_SYSTEM_PROPERTIES += ro.sagit.memory_expand.supported=true
+ 
+ # Inherit from those products. Most specific first.
+ $(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit.mk)
+
+base-commit: 393b24467d6f59b09c8c68d30fc84176fb784ddd

@@ -1,0 +1,52 @@
+From 3323cf00d4c0a4c8ed19bd2f86defdbb86aa6f87 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Thu, 17 Dec 2026 00:27:39 +0800
+Subject: [PATCH] sagit: configure ZRAM once after per-boot storage is ready
+
+Use the first boot-completed action in init.target.rc so Android has
+created /data/per_boot and loaded the expansion request. Keep the
+existing fstab and perform the swap setup before the post-boot VM
+script inspects /proc/swaps. Charger mode leaves swap untouched.
+---
+ rootdir/etc/init.target.rc | 5 ++++-
+ vendor.prop                | 2 +-
+ 2 files changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/rootdir/etc/init.target.rc b/rootdir/etc/init.target.rc
+index ad9c63cca2493455722ff4a1dfe3a526b8ba4005..bb1582b60d31f5706f2c80308bf6d46b05b585c2 100644
+--- a/rootdir/etc/init.target.rc
++++ b/rootdir/etc/init.target.rc
+@@ -99,7 +99,6 @@ on init
+ 
+ on fs
+     mount_all /vendor/etc/fstab.qcom
+-    swapon_all /vendor/etc/fstab.qcom
+ 
+     restorecon_recursive /mnt/vendor/persist
+     mkdir /mnt/vendor/persist/alarm 0777 system system
+@@ -120,6 +119,10 @@ on post-fs-data
+     mkdir /data/vendor/thermal/config 0771 root system
+ 
+ on property:sys.boot_completed=1
++    # Wait for init to create /data/per_boot before configuring ZRAM.
++    # The post-boot VM tuning script checks /proc/swaps after this action.
++    swapon_all /vendor/etc/fstab.qcom
++
+     # Enable UFS powersaving
+     write /sys/devices/soc/1da4000.ufshc/clkscale_enable 1
+     write /sys/devices/soc/1da4000.ufshc/clkgate_enable 1
+diff --git a/vendor.prop b/vendor.prop
+index 8d68ca06af35f57b1592fba7964884ea789eb66d..9b7b53630ec86498f74c452fe4b79fcbd9b225a9 100644
+--- a/vendor.prop
++++ b/vendor.prop
+@@ -138,7 +138,7 @@ ro.lmk.use_new_strategy=true
+ ro.lmk.psi_partial_stall_ms=70
+ ro.lmk.psi_complete_stall_ms=700
+ 
+-# The fs-stage swapon_all in init.target.rc owns the single zram device.
++# The sys.boot_completed action in init.target.rc configures the single ZRAM device.
+ mmd.zram.enabled=false
+ 
+ # Network manager
+
+base-commit: bb6c98e2f1348c45efe3234f1d0caf1fd469d80e

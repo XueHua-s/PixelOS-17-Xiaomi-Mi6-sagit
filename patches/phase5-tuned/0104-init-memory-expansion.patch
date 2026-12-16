@@ -1,0 +1,204 @@
+From 1b34863d1ca76c18a7e2e4eecea6652dbfb44f3b Mon Sep 17 00:00:00 2001
+From: Sagit Build <sagit-build@localhost>
+Date: Thu, 17 Dec 2026 00:31:46 +0800
+Subject: [PATCH] init: back sagit ZRAM with a verified per-boot encrypted file
+ on request
+
+---
+ init/builtins.cpp   |   3 +-
+ init/sagit_memory.h | 165 ++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 167 insertions(+), 1 deletion(-)
+ create mode 100644 init/sagit_memory.h
+
+diff --git a/init/builtins.cpp b/init/builtins.cpp
+index 2e4a3b4dc77c57b9edbc9ed5350aa4f546af409b..191876ee506c0cae6f1cb196f250cea5fbc1f581 100644
+--- a/init/builtins.cpp
++++ b/init/builtins.cpp
+@@ -81,6 +81,7 @@
+ #include "property_service.h"
+ #include "reboot.h"
+ #include "rlimit_parser.h"
++#include "sagit_memory.h"
+ #include "selabel.h"
+ #include "selinux.h"
+ #include "service.h"
+@@ -698,7 +699,7 @@ static Result<void> do_swapon_all(const BuiltinArguments& args) {
+         }
+     }
+ 
+-    if (!fs_mgr_swapon_all(fstab)) {
++    if (!sagit_memory::Swapon(fstab, fscrypt_key_per_boot_ref)) {
+         return Error() << "fs_mgr_swapon_all() failed";
+     }
+ 
+diff --git a/init/sagit_memory.h b/init/sagit_memory.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..c52a4b3a1d3ec901e17afcc490aa3867da660946
+--- /dev/null
++++ b/init/sagit_memory.h
+@@ -0,0 +1,165 @@
++/*
++ * Sagit optional memory expansion
++ * SPDX-License-Identifier: Apache-2.0
++ */
++#pragma once
++
++#include <fcntl.h>
++#include <linux/fscrypt.h>
++#include <linux/loop.h>
++#include <linux/magic.h>
++#include <linux/major.h>
++#include <sys/ioctl.h>
++#include <sys/stat.h>
++#include <sys/statvfs.h>
++#include <sys/sysmacros.h>
++#include <sys/vfs.h>
++#include <unistd.h>
++
++#include <cerrno>
++#include <cstdint>
++#include <cstring>
++#include <string>
++
++#include <android-base/file.h>
++#include <android-base/logging.h>
++#include <android-base/properties.h>
++#include <android-base/unique_fd.h>
++#include <fs_mgr.h>
++#include <private/android_filesystem_config.h>
++
++namespace android::init::sagit_memory {
++
++constexpr int64_t kGiB = INT64_C(1) << 30;
++constexpr char kStatus[] = "sys.sagit.memory_expand";
++constexpr char kBacking[] = "/sys/block/zram0/backing_dev";
++enum class Result { Off, Ready, LowSpace, Error };
++
++inline bool HasRoom(const struct statvfs& space, uint64_t bytes) {
++    return space.f_frsize && space.f_bavail >= (bytes - 1) / space.f_frsize + 1;
++}
++
++// Only allow a new, unlinked file under the directory that Android init
++// recreates with this boot's key. Never open an existing swap file or a partition.
++inline bool CheckDirectory(int fd, const std::string& key_path) {
++    struct stat st {};
++    struct statfs fs {};
++    struct fscrypt_policy_v1 policy {};
++    std::string ref;
++    return fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == AID_SYSTEM &&
++           (st.st_mode & 0777) == 0710 && fstatfs(fd, &fs) == 0 &&
++           static_cast<uint32_t>(fs.f_type) == F2FS_SUPER_MAGIC &&
++           ioctl(fd, FS_IOC_GET_ENCRYPTION_POLICY, &policy) == 0 &&
++           policy.version == FSCRYPT_POLICY_V1 &&
++           policy.contents_encryption_mode == FSCRYPT_MODE_AES_256_XTS &&
++           policy.filenames_encryption_mode == FSCRYPT_MODE_AES_256_CTS &&
++           android::base::ReadFileToString(key_path, &ref) &&
++           ref.size() == sizeof(policy.master_key_descriptor) &&
++           memcmp(ref.data(), policy.master_key_descriptor, ref.size()) == 0;
++}
++
++inline bool Store(const char* path, const std::string& value) {
++    android::base::unique_fd fd(open(path, O_WRONLY | O_CLOEXEC | O_NOFOLLOW));
++    return fd.ok() && android::base::WriteStringToFd(value, fd.get());
++}
++
++inline Result Prepare(const std::string& key_path) {
++    using android::base::unique_fd;
++    unique_fd dir(open("/data/per_boot", O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
++    if (!dir.ok() || !CheckDirectory(dir.get(), key_path)) return Result::Error;
++    struct statvfs space {};
++    if (fstatvfs(dir.get(), &space) != 0) return Result::Error;
++    if (!HasRoom(space, 5 * kGiB)) return Result::LowSpace;
++
++    constexpr char name[] = "sagit_zram";
++    unique_fd file(openat(dir.get(), name, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
++                          0600));
++    if (!file.ok() || unlinkat(dir.get(), name, 0) != 0) return Result::Error;
++    if (fallocate(file.get(), 0, 0, kGiB) != 0) {
++        return errno == ENOSPC ? Result::LowSpace : Result::Error;
++    }
++    struct stat st {};
++    if (fstat(file.get(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink ||
++        st.st_size != kGiB || st.st_blocks < kGiB / 512 ||
++        fstatvfs(dir.get(), &space) != 0) return Result::Error;
++    if (!HasRoom(space, 4 * kGiB)) return Result::LowSpace;
++
++    // Linux 4.4 does not have LOOP_CONFIGURE. Never clear an occupied loop.
++    unique_fd control(open("/dev/loop-control", O_RDWR | O_CLOEXEC | O_NOFOLLOW));
++    if (!control.ok()) return Result::Error;
++    const int id = ioctl(control.get(), LOOP_CTL_GET_FREE, 0);
++    if (id < 0) return Result::Error;
++    const std::string path = "/dev/block/loop" + std::to_string(id);
++    unique_fd loop(open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW));
++    if (!loop.ok() || fstat(loop.get(), &st) != 0 || !S_ISBLK(st.st_mode) ||
++        major(st.st_rdev) != LOOP_MAJOR || minor(st.st_rdev) != static_cast<unsigned>(id) ||
++        ioctl(loop.get(), LOOP_SET_FD, file.get()) != 0) return Result::Error;
++
++    struct loop_info64 info {};
++    info.lo_flags = LO_FLAGS_AUTOCLEAR;
++    if (ioctl(loop.get(), LOOP_SET_STATUS64, &info) != 0) {
++        if (ioctl(loop.get(), LOOP_CLR_FD, 0) != 0) PLOG(ERROR) << "sagit loop cleanup";
++        return Result::Error;
++    }
++    // Closing loop from now on detaches the file unless zram holds it.
++    if (ioctl(loop.get(), LOOP_SET_BLOCK_SIZE, 4096UL) != 0 ||
++        ioctl(loop.get(), LOOP_SET_DIRECT_IO, 1UL) != 0 || !Store(kBacking, path)) {
++        return Result::Error;
++    }
++    return Result::Ready;
++}
++
++inline const char* Status(Result result, bool swapped) {
++    if (!swapped) return "error";
++    switch (result) {
++        case Result::Off: return "off";
++        case Result::Ready: return "active";
++        case Result::LowSpace: return "low_space";
++        case Result::Error: return "error";
++    }
++    return "error";
++}
++
++inline bool Swapon(android::fs_mgr::Fstab& entries, const std::string& key_ref) {
++    using android::base::GetProperty;
++    android::fs_mgr::FstabEntry* target = nullptr;
++    for (auto& entry : entries) {
++        if (entry.fs_type != "swap") continue;
++        if (target || entry.blk_device != "/dev/block/zram0" || entry.zram_size != 3 * kGiB ||
++            entry.zram_backingdev_size != 0) return fs_mgr_swapon_all(entries);
++        target = &entry;
++    }
++    if (!target || GetProperty("ro.sagit.memory_expand.supported", "") != "true" ||
++        GetProperty("ro.product.device", "") != "sagit" ||
++        GetProperty("sys.boot_completed", "") != "1" ||
++        access("/system/bin/recovery", F_OK) == 0) return fs_mgr_swapon_all(entries);
++
++    // sys.boot_completed may be published again after a system_server restart.
++    // Never invoke mkswap on a running device, even if the user changed the switch.
++    if (!GetProperty(kStatus, "").empty()) return true;
++    std::string size;
++    if (!android::base::ReadFileToString("/sys/block/zram0/disksize", &size) ||
++        (size != "0\n" && size != "0")) {
++        android::base::SetProperty(kStatus, "error");
++        return false;
++    }
++    Result result = Result::Off;
++    if (GetProperty("persist.sys.sagit.memory_expand", "0") == "1") {
++        result = Prepare("/data" + key_ref);
++        if (result == Result::Ready) target->zram_size += kGiB;
++    }
++    bool swapped = fs_mgr_swapon_all(entries);
++    target->zram_size = 3 * kGiB;
++    // Only our freshly installed, inactive device can be reset. The kernel
++    // refuses reset while in use. Never swapoff, even when the setting changes.
++    if (!swapped && result == Result::Ready && Store("/sys/block/zram0/reset", "1")) {
++        result = Result::Error;
++        swapped = fs_mgr_swapon_all(entries);
++    }
++    if (!android::base::SetProperty(kStatus, Status(result, swapped))) {
++        LOG(ERROR) << "Cannot publish sagit expansion state";
++    }
++    return swapped;
++}
++
++}  // namespace android::init::sagit_memory
