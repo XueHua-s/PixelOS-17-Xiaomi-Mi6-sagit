@@ -9,10 +9,17 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 from zipfile import BadZipFile, ZipFile
 import zlib
 
 TAGS = {"baseline": "checkpoint-phase1-bringup", "tuned": "checkpoint-phase4-gamemode"}
+# SHA-256 of the original release.json bytes. Leave these builds available
+# for inspection and temporary boot diagnostics, never for installation.
+BLOCKED_SIDELOAD = {
+    "a2382e4da0ea3eea3172b24970976e8ae07089725fc5b3819e12a94d570d4857",
+    "1b01b1a91c79d3ae07de5bf204ea5250e40be1ac7e26558da3ad7d7b809b4a48",
+}
 
 
 def require(condition, message):
@@ -59,6 +66,17 @@ def read(*args):
     return subprocess.check_output(args, stderr=subprocess.STDOUT, text=True, timeout=20).strip()
 
 
+def check_recovery_runtime(device):
+    require(read(*device, "shell", "getenforce") == "Enforcing", "recovery SELinux 未处于 Enforcing")
+    require(read(*device, "shell", "cat", "/sys/fs/selinux/policy_capabilities/netlink_xperm") == "1",
+            "recovery 未启用 netlink_xperm")
+    for prop, expected in (("init.svc.servicemanager", "running"),
+                           ("init.svc.vendor.health-recovery", "running"),
+                           ("servicemanager.ready", "true")):
+        require(read(*device, "shell", "getprop", prop) == expected,
+                f"recovery 运行状态异常，预期 {prop}={expected}")
+
+
 def check_recovery(device, folder, info):
     state = read(*device, "get-state")
     require(state in {"device", "recovery"}
@@ -71,7 +89,7 @@ def check_recovery(device, folder, info):
     require(any(line.strip() == "f2fs" for line in filesystems.splitlines()),
             "当前 recovery 内核未提供 F2FS")
     if mode == "recovery":
-        return
+        return mode
 
     # A temporary boot may omit the recovery boot mode. Only accept the
     # project's running recovery with this build's incremental and OTA key.
@@ -96,6 +114,12 @@ def check_recovery(device, folder, info):
                     "recovery OTA 证书与本次发布不匹配")
     except (BadZipFile, RuntimeError, zlib.error) as exc:
         raise ValueError("无法校验 recovery OTA 证书包") from exc
+    # A working menu can mask a restart loop. Sample over at least six seconds.
+    for sample in range(4):
+        if sample:
+            time.sleep(2)
+        check_recovery_runtime(device)
+    return mode
 
 
 def operate(action, serial, folder, profile):
@@ -115,7 +139,8 @@ def operate(action, serial, folder, profile):
     require(folder and profile, "必须指定 --release 和 --profile")
     identity, info = verified_release(folder, profile)
     if action == "sideload":
-        check_recovery(device, folder, info)
+        require(identity not in BLOCKED_SIDELOAD, f"已知故障基线，禁止安装 {identity}")
+        mode = check_recovery(device, folder, info)
     require(sys.stdin.isatty(), "请在交互式终端确认")
     print(f"{serial} sagit {profile} {action}，产物清单 SHA-256 {identity}")
     if action == "sideload":
@@ -124,6 +149,8 @@ def operate(action, serial, folder, profile):
                 "未确认 recovery 兼容性和备份")
     require(input("请核对 WSL 构建输出，输入清单哈希前 12 位继续 ") == identity[:12], "未确认产物")
     if action == "sideload":
+        if mode == "unknown":
+            check_recovery_runtime(device)
         input("在 recovery 选择 Apply update from ADB，等候连接后按回车 ")
         require(read(*device, "get-state") == "sideload", "同一设备未进入 sideload")
         subprocess.run([*device, "sideload", folder / ota_name(profile)], check=True)

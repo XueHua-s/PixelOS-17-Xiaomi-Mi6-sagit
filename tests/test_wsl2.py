@@ -478,21 +478,47 @@ class WslTest(unittest.TestCase):
                                      self.release / flash.ota_name("baseline")], check=True)
 
     @patch.object(flash.subprocess, "run")
+    @patch.object(flash, "read")
+    @patch("builtins.input")
+    def test_faulty_releases_blocked_before_any_sideload_path(self, confirm, read, run):
+        for identity in ("a2382e4da0ea3eea3172b24970976e8ae07089725fc5b3819e12a94d570d4857",
+                         "1b01b1a91c79d3ae07de5bf204ea5250e40be1ac7e26558da3ad7d7b809b4a48"):
+            with patch.object(flash, "verified_release", return_value=(identity, {})), \
+                    self.assertRaisesRegex(ValueError, "禁止安装 " + identity):
+                flash.operate("sideload", "123", self.release, "baseline")
+        # Test raw-byte hashing with an actual fixture, including its whitespace.
+        self.record.write_bytes(self.record.read_bytes() + b"\n")
+        identity = flash.digest(self.record)
+        with patch.object(flash, "BLOCKED_SIDELOAD", {identity}):
+            self.assertEqual(flash.check_release(self.release, "baseline"), identity)
+            with self.assertRaisesRegex(ValueError, "禁止安装 " + identity):
+                flash.operate("sideload", "123", self.release, "baseline")
+            read.assert_not_called()
+            read.return_value = "product: sagit"
+            flash.operate("check", "123", None, None)
+        confirm.assert_not_called()
+        run.assert_not_called()
+
+    @patch.object(flash.time, "sleep")
+    @patch.object(flash.subprocess, "run")
     @patch.object(sys.stdin, "isatty", return_value=True)
-    def test_unknown_bootmode_requires_running_matching_recovery(self, _, run):
+    def test_unknown_bootmode_requires_running_matching_recovery(self, _, run, sleep):
         device = ["adb", "-s", "123"]
         replies = ["recovery", "sagit", "unknown", "nodev\tproc\n\text4\n\tf2fs", "running", "1797390972"]
+        replies += ["Enforcing", "1", "running", "running", "true"] * 5
         for answers in (["no"], ["yes", "no"], ["yes", "yes", "wrong"]):
             with patch.object(flash, "read", side_effect=replies), \
                     patch.object(flash.subprocess, "check_output", return_value=recovery_certs()), \
                     patch("builtins.input", side_effect=answers), self.assertRaises(ValueError):
                 flash.operate("sideload", "123", self.release, "baseline")
             run.assert_not_called()
+        sleep.reset_mock()
         with patch.object(flash, "read", side_effect=replies + ["sideload"]) as read, \
                 patch.object(flash.subprocess, "check_output", return_value=recovery_certs()) as get_cert, \
                 patch("builtins.input", side_effect=["yes", "yes", self.hash[:12], ""]) as confirm:
             flash.operate("sideload", "123", self.release, "baseline")
             self.assertEqual(confirm.call_count, 4)
+            self.assertEqual(sleep.call_args_list, [call(2)] * 3)
             self.assertEqual(read.call_args_list, [
                 call(*device, "get-state"),
                 call(*device, "shell", "getprop", "ro.product.device"),
@@ -500,11 +526,36 @@ class WslTest(unittest.TestCase):
                 call(*device, "shell", "cat", "/proc/filesystems"),
                 call(*device, "shell", "getprop", "init.svc.recovery"),
                 call(*device, "shell", "getprop", "ro.build.version.incremental"),
-                call(*device, "get-state"),
-            ])
+            ] + [
+                call(*device, "shell", "getenforce"),
+                call(*device, "shell", "cat", "/sys/fs/selinux/policy_capabilities/netlink_xperm"),
+                call(*device, "shell", "getprop", "init.svc.servicemanager"),
+                call(*device, "shell", "getprop", "init.svc.vendor.health-recovery"),
+                call(*device, "shell", "getprop", "servicemanager.ready"),
+            ] * 5 + [call(*device, "get-state")])
             get_cert.assert_called_once_with([*device, "exec-out", "cat", "/system/etc/security/otacerts.zip"],
                                              timeout=20)
         run.assert_called_once_with([*device, "sideload", self.release / flash.ota_name("baseline")], check=True)
+
+    @patch.object(flash.time, "sleep")
+    @patch.object(flash.subprocess, "run")
+    @patch.object(sys.stdin, "isatty", return_value=True)
+    def test_unknown_bootmode_rejects_unstable_services_and_policy(self, _, run, sleep):
+        initial = ["recovery", "sagit", "unknown", "f2fs", "running", "1797390972"]
+        sample = ["Enforcing", "1", "running", "running", "true"]
+        for attempt in (0, 2, 3, 4):
+            for index, invalid in enumerate(("Permissive", "0", "restarting", "restarting", "false")):
+                replies = initial + sample * attempt + sample[:index] + [invalid]
+                sleep.reset_mock()
+                with self.subTest(attempt=attempt, index=index), \
+                        patch.object(flash, "read", side_effect=replies), \
+                        patch.object(flash.subprocess, "check_output", return_value=recovery_certs()), \
+                        patch("builtins.input", side_effect=["yes", "yes", self.hash[:12]]) as confirm, \
+                        self.assertRaises(ValueError):
+                    flash.operate("sideload", "123", self.release, "baseline")
+                self.assertEqual(confirm.call_count, 3 if attempt == 4 else 0)
+                self.assertEqual(sleep.call_count, min(attempt, 3))
+                run.assert_not_called()
 
     @patch.object(flash.subprocess, "run")
     @patch.object(sys.stdin, "isatty", return_value=True)
