@@ -1,6 +1,6 @@
 # 小米 6 PixelOS 17 编译与验收指南
 
-全量源码、编译和签名均在 Windows x64 的 WSL2 内进行。Windows 或 macOS 可通过 USB 验机、临时启动和卡刷。首次基线已完成真实同步并进入编译，整包、镜像余量、签名链和开机结果仍需验证。
+全量源码、编译和签名均在 Windows x64 的 WSL2 内进行。Windows 或 macOS 可通过 USB 验机、临时启动和卡刷。实际构建记录见[交付报告](DELIVERY_REPORT.md)。只使用发布检查全部通过的配套文件，不能直接安装编译目录里的测试包。
 
 **顺序不可跳过。** 在 WSL2 构建基线，把基线装到小米 6，亲自确认桌面、Wi-Fi、触控与声音正常，再回到同一 WSL2 工作区确认，最后构建调优版。构建不会自动操作手机。
 
@@ -25,6 +25,8 @@ memory=14GB
 swap=38GB
 processors=8
 ```
+
+此次实测主机为 32 GB 内存，先采用上述配置。Windows 空闲内存增长后，把 `memory` 上调至 `18GB`，保留 38 GB 交换空间和 8 个处理器，脚本据当时的可用内存将并发从 3 提高到 5。实际可用内存取决于其他程序的负载，编译中不要关停 WSL。若重启后使用独立签名卷，先解锁再重试。
 
 在 Ubuntu 普通用户终端准备主控仓。Git 身份用自己的实际设置，已有设置可省略。
 
@@ -79,6 +81,8 @@ wsl.exe -d Ubuntu-24.04 -u sagit --exec findmnt -M /home/sagit/.sagit-release-ke
 
 上述实例的挂载来源应为 `/dev/mapper/sagit-signing-sagit`，文件系统应为 ext4，目录应归编译用户所有且权限为 `0700`。卷关闭时，底层目录为 root 私有。Windows 只处理卷的随机解锁值，通过 [DPAPI CurrentUser](https://learn.microsoft.com/dotnet/api/system.security.cryptography.dataprotectionscope) 保护。Linux 端将密文封装和卷文件保存在 `/var/lib/sagit-signing/<用户>/`。签名私钥留在 WSL2，挂载期间构建用户与 root 能够读取它们。**重装 Windows 或丢失用户配置后可能无法解锁。** 首次签名完成后另做可独立恢复的离线加密备份，包含签名目录内所有密钥和证书，排除文件系统的 `lost+found` 目录，并核对恢复后的证书指纹。
 
+若关闭后状态为 `mapped`，说明卷尚未锁定。先确认构建已经结束，再核对映射的打开计数和各挂载命名空间。实测 WSL 后台服务曾保留该卷的独立挂载。只处理已经核实的签名卷，勿强制卸载或重新初始化。解除占用后重新执行 `-Action close`，确认 `-Action status` 返回 `closed`。
+
 ## 2. 一键构建基线
 
 **首次创建本地签名身份**才使用 `--init-keys`。若已有本项目的完整密钥目录，先安全恢复，再去掉该参数。所有命令从 `~/pixelos-sagit` 执行。
@@ -105,6 +109,8 @@ wsl.exe -d Ubuntu-24.04 -u sagit --exec findmnt -M /home/sagit/.sagit-release-ke
 `--resume` 使用本地清单和已下载的引用。控制器核对全部工程 HEAD、链接、复制文件、未跟踪文件、原始补丁、GMS 和 GPU，再按 [Phase 5 清单](patches/phase5-bringup/series) 叠加兼容修复。保留 `source-state.json` 和 `phase5-index.json`。已知上游清单 `f6569165` 仍链接 `vendor/pixel/extract-utils/extract-all.sh`，对应提交 `1d33f800` 只有 Python 版本。仅该精确组合允许保留上游的原始悬空链接。
 
 发布记录包含控制仓提交及各兼容补丁哈希。原始标签仅标识初始输入，复现还需对应控制仓提交和随包保存的完整清单。兼容修复变更后，须重新构建并验证基线。对签名前后两份 target-files 都检查 VINTF 执行标记、内核版本和配置、FCM 5 的内核约束。
+
+若提示 `target-files 中的 boot.img 与本次构建不符`，先核查 `META/boot_ramdisk_node_list` 和 `META/boot_filesystem_config.txt`，检查重打包时是否保留四个设备节点及其文件模式。勿手工替换 ZIP 内文件。签名工具与构建工具使用的 gzip 实现可能不同。签名后另核对整个 `Image.gz-dtb` 和解压后的 cpio 字节，并核对最终 OTA 中的 `boot.img` 与独立签名产物的 SHA-256。
 
 构建日志在 `~/pixelos-17/baseline/build-*.log`，可用 `tail -f` 查看。签名与同步错误显示于终端。只使用 `~/pixelos-17/releases/baseline/` 下的产物，保留构建终端打印的完整清单 SHA-256。
 
@@ -161,7 +167,7 @@ EXPORT=/mnt/c/Users/WINDOWS_USER/sagit-export
 mkdir "$EXPORT" && cp -R ~/pixelos-17/releases/baseline "$EXPORT/"
 ```
 
-在 Mac 上替换 Windows SSH 端点，首次连接须核对服务器密钥指纹。核对清单哈希与 WSL 记录完全一致后，手动进入 fastboot。
+在 Mac 上替换 Windows SSH 端点，首次连接须核对服务器密钥指纹。先核实 Mac 有足够空间保存完整目录，空间不足时保留 Windows 端导出副本。单独的 recovery 和 boot 不能代替完整目录执行卡刷。核对清单哈希与 WSL 记录完全一致后，手动进入 fastboot。
 
 ```bash
 cd "$HOME/Desktop/Project/pixelos-sagit"

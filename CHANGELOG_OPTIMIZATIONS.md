@@ -1,6 +1,6 @@
 # PixelOS 17 · 小米 6 优化记录
 
-设备为 sagit，MSM8998、Adreno 540、6 GB RAM。2026-12-15 的 macOS 检查覆盖源代码与宿主模拟。当前没有 Android 构建产物、跑分、续航测量或真机稳定性结论。不同阶段应整套取用同名标签，避免只换内核或只换设备树。
+设备为 sagit，MSM8998、Adreno 540、6 GB RAM。macOS 检查覆盖源代码与宿主模拟。2026-12-16 在 WSL2 编译了 Phase 1 基线，发布校验及真机进度见[交付报告](DELIVERY_REPORT.md)。以下优化尚无跑分、续航测量或真机稳定性结论。不同阶段应整套取用同名标签，并使用同一批 Phase 5 兼容修复。
 
 | 检查点 | 分支 | 新增内容 |
 | --- | --- | --- |
@@ -16,6 +16,16 @@
 - 非 A/B 固定分区沿用 5 GiB system、832 MiB cust 作为 vendor、64 MiB boot 和 recovery。启用压缩 APEX，去掉预装的 Maps、Photos、Gmail，不启用 AICore、人脸解锁和 Quick Tap，保留 Play、SetupWizard 和 Pixel Launcher。构建脚本检查真实展开尺寸，任一超限停止。
 - 内核 4.4.302 补齐 PSI、Binder/BinderFS、cgroup、BPF、F2FS 等接口。平台加载器保留内核版本识别和能力边界。FCM 5、OTA 内核与固件检查继续生效。缺失的 BPF 能力及影响见基线说明。保留 SELinux enforcing。
 - userdata 改为 F2FS、fscrypt v1 软件 AES-256-XTS/CTS。旧 ext4/ICE 数据需要先备份、验证，再由用户在 recovery 明确格式化。不会自动转换、重分区或清空数据。
+
+### WSL2 编译发现的兼容问题
+
+兼容修复由[独立补丁清单](patches/phase5-bringup/series)按工程提交匹配。原始 Phase 1 与 Phase 4 标签保持不变。
+
+- 相机依赖历史 `android.frameworks.displayservice@1.0`。恢复哈希匹配的 HIDL 客户端定义和登记，保留相机 HAL。
+- 息屏显示设置改用 Android 17 现有本地化资源，总开关与系统设置同步。写入失败时保持原状态。
+- 设备自有的 FCM 5 清单将红外和内存统计改为实际的 AIDL v1 实例，移除系统已无定义且设备未声明的 6 组 HIDL 条目。保留 4.4.302 内核检查。
+- 旧式启动镜像与 OTA 需要相同的设备节点和权限。打包时按原始列表补入 `dev/console`、`dev/kmsg`、`dev/null` 和 `dev/urandom`。签名前核对完整启动镜像，签名后核对内核、设备树、解压的 ramdisk 和卡刷包内的启动镜像。
+- 宿主编译使用 Go 内存软限制，按名称排序构建环境变量，避免参数顺序反复变化导致重复分析。两项改动都只影响编译主机。
 
 ## 睡眠、内存与图形
 
