@@ -218,6 +218,23 @@ python3 -B scripts/flash_sagit.py sideload --serial SERIAL --profile baseline --
 4. 在终端确认 Recovery 兼容和机外备份，输入清单哈希前 12 位。脚本重新核对原连接。**等电脑提示后，在 10 分钟内选择 Apply update → Apply from ADB。** 脚本会自动等候正常的 USB 切换，核对设备、产品名、USB 端口和 sideload 状态，使用匹配的 ADB 连接编号传包。无需再按回车。预检超时或设备不匹配时停止，退出 sideload 后重新检查。
 5. 传输期间保持连接。电脑显示 `Total xfer` 只说明发送情况。检查 Recovery 的验签记录和最终安装状态，确认成功后再重启。发生错误时保留日志，不要反复格式化或重试。
 
+### R6 循环重启的取证与临时验证
+
+R6 整包和原 boot 已停用。保留配套 Recovery 供临时回退。重启前在 Recovery ADB 下保存证据，逐个按文件名核对两端哈希，任何缺失或不一致都先停止重启。以下命令在 Mac 主仓执行，要求只有一台已核实的 sagit。
+
+```bash
+umask 077
+D="$(mktemp -d "$HOME/sagit-evidence.XXXXXXXX")"
+adb shell 'sha256sum /sys/fs/pstore/*' > "$D/device.sha256"
+adb pull /sys/fs/pstore "$D/"
+(cd "$D" && sed 's|/sys/fs/||g' device.sha256 | shasum -a 256 -c -)
+python3 tools/read-pmsg.py "$D/pstore/pmsg-ramoops-0"
+```
+
+仅在本地加 `--text` 查看消息。若检测到 RescueParty 升级，先评估清除数据风险。诊断镜像只能临时启动，须有人在场，若再次循环立即用音量下和电源键进入 Fastboot，再临时启动配套 Recovery，重新采集到新目录。不得选择清除数据。诊断镜像的启动结果不能用于 confirm。
+
+正式基线须移除诊断改动。记录两次启动的 boot ID、`sys.boot_completed`、uptime、设置向导到桌面、连续运行时长和内存回收前后的 /proc/vmstat、/proc/pressure/memory。复查 pstore、崩溃缓冲区和 zygote PID 是否变化。
+
 ## 4. 真机验收与调优版
 
 等待完整基线启动到桌面。比对 `adb shell getprop ro.build.version.incremental` 与 `release.json` 的 `metadata.post-build-incremental`，核对实际安装包哈希。手动检查 Wi-Fi 联网、全屏触摸与多点触控、媒体扬声器和听筒。建议一并核实加密、重启解锁、相机、移动网络、通话、指纹和渲染后端。任何一项关键验证失败都先停在基线。
@@ -251,7 +268,7 @@ cd ~/pixelos-sagit
 ```bash
 adb -s SERIAL logcat -b all -d > sagit-logcat.txt
 adb -s SERIAL shell dmesg > sagit-dmesg.txt
-adb -s SERIAL shell cat /sys/fs/pstore/console-ramoops > sagit-ramoops.txt
+adb -s SERIAL shell cat /sys/fs/pstore/console-ramoops-0 > sagit-ramoops.txt
 adb -s SERIAL shell getenforce
 adb -s SERIAL shell getprop ro.crypto.type
 adb -s SERIAL shell cat /proc/mounts

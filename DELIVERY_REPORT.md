@@ -44,6 +44,27 @@ Windows x64 上的 WSL2 于 00:06:31 开始增量构建，01:19:59 完成签名�
 
 02:17:11 和 02:18:03 先后检测到同一台手机以 Android 设备模式连接，连接编号发生变化。系统拒绝 ADB shell，无法从这两次连接读取启动时长和 `sys.boot_completed`。仅凭 USB 断开和开机动画无法区分整机重启与 Android 框架重启。02:19:59 用户切入 Fastboot 后，临时引导了与第六套匹配的 Recovery。
 
+#### R6 的两组故障证据（2026-12-17）
+
+在临时 Recovery 中导出 console、两份 dmesg 和 pmsg，四份 SHA-256 均与设备一致。旧临时目录三份副本也与本次导出一致。原件只保存在本地。只读、禁用日志回放挂载 userdata 后，tombstones 目录为空，ANR 和系统目录的文件名仍加密，已卸载。
+
+- 两份 dmesg 在 65.512720 秒记录同一处 radix-tree.h:259 断言，PID 140 的 kswapd0 在 __delete_from_page_cache 出错。不能按两次崩溃计数。0014 修正影子条目的低位标志，旧代码在两个基底均可复现 tag=3。尚待真机回收压力复测。
+- 另一次启动的 console 保留了七轮重拉起。首个可见事件是 81.473 秒 init 开始启动 bootanim，81.478 秒可见 SurfaceFlinger 的启动请求，81.485 秒 wpa_supplicant 正常退出，81.552 秒主 zygote 收到 SIGKILL，81.801 秒副 zygote 收到 SIGKILL。主 zygote 随后在 96.673、114.241、131.506、146.625、165.443、187.584 秒再次收到 SIGKILL。七轮均先有 SurfaceFlinger 请求。源码中窗口管理器 Binder 死亡会触发重播动画，system_server 终止会触发 zygote 自发 SIGKILL。还缺少首次退出码和异常栈。
+- pmsg 解析到 4,296 条完整记录，首尾相隔约 4.71 秒，末轮 bootanim PID 22410 与 console 一致。没有 crash 缓冲区记录。RescueParty 正在尝试 ALL_DEVICE_CONFIG_RESET，未证明是首次异常，也没有证据表明发生了恢复出厂设置。PSI 截断另行修复，未发现它导致上述任一次故障的证据。
+
+WSL2 复核了主控 a67a1eb 和基线 ae412bd1。上次隔离构建的源码与 R6 内核仅 mm/workingset.c 不同，0014 可反向检查，配置与原件一致。compile.log 结束于 Image.gz-dtb，SHA-256 为 `c96faa72f8ad6cba1037458feea993fa984bcc9bfadee18b3508ac652fe68a3f`。此文件是内核载荷，不能直接刷入。仅诊断时保留 0014，避免同时引入 PSI 变更。
+
+#### 临时诊断准备完毕，未启动
+
+WSL2 的独立目录 `~/sagit-logs/r6check.q0Kvmdei` 保存本轮源码、配置、diag.log 和打包脚本。诊断内核沿用 0014 与原配置，记录 system_server 和 zygote 主线程退出码，并在首次 system_server 主线程退出后停止覆盖 pmsg。该取证行为会丢失后续消息，不进入发布补丁链。临时 ramdisk 在解锁设备上请求 `ro.config.crashrecovery.disable_factory_reset=true`，仅针对 RescueParty 的清除数据路径，实际加载尚待验证。未改变 ADB 认证或 SELinux。
+
+| 仅供临时引导的文件 | SHA-256 |
+| --- | --- |
+| `diag-0014.img`（带退出记录） | `282c212d9ba68e91d0b42391d0b2c4c65a7ff6a24bba06322be6795c5bb39b70` |
+| `guard-0014.img`（无退出记录） | `05322a17a754912d51edda1c6890be90ed6a067ecdee88a793b5d32de8d434ed` |
+
+已核对镜像解包后的内核、ramdisk、启动参数和 Mac 副本哈希。再次只读核对 boot 前 16,265,216 字节，仍为 R6。下次在操作者能立即接管实体按键时临时引导诊断镜像，复现后回 Fastboot 并临时引导已核验的 Recovery 取证。若启动成功也需另行验证移除诊断的签名基线。目前缺少启动完成、桌面、持续运行、再次启动、内存回收、Wi-Fi、触控和声音结果。未确认基线，未编译或签名优化版。
+
 ## 优化版内存扩展
 
 [183a40f](https://github.com/XueHua-s/pixelos-sagit/commit/183a40f961414aea593fd203334bfa78811879ea) 增加[内存扩展](docs/phase2.md#设置里的内存扩展)。仅优化版有此开关，默认关闭，启用且后端就绪时预留 1 GiB 加密空间。开关操作均在重启后生效。优化版会等到系统报告启动完成后才配置 ZRAM，包含关闭扩展的情况。
