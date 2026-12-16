@@ -1,8 +1,8 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-17 · Phase 5 基线排错，R8 临时内核复测通过，待完整系统验收
+2026-12-17 · Phase 5，R8 已签名并通过离线检查，待完整系统验收
 
-R7 两次进入 Android，用户确认使用正常。复测发现 Google 应用与 YouTube 共享同一位图传输故障，R7 未通过验收。R8 已临时引导，完整签名包仍在构建，优化版尚未构建。保留 F2FS 与现有数据，不重装 R6。
+R7 两次进入 Android，用户确认使用正常。复测发现 Google 应用与 YouTube 共享同一位图传输故障，R7 未通过验收。已在 R7 上临时引导修复内核。R8 完整签名包尚未安装。下一步需核实新数据的备份情况，在配套 Recovery 进行保留数据升级。禁止清除数据或重装 R6。基线确认仍未写入，优化版尚未构建。
 
 [刷机脚本 27d00a9](https://github.com/XueHua-s/pixelos-sagit/commit/27d00a9920b723e3716a2f5ad8b8833bf4007fd1) 的 SHA-256 为 `a1aab4a9d52bed1711a0c31e57b106ca3e5533e04094c2a3fc7c1e0b3cfefbc4`。已用第六套真实签名包验证，脚本会在连接手机前拒绝再次安装。已通过 69 项离线测试，保留只读检查和确认后的临时引导。
 
@@ -17,6 +17,31 @@ R7 两次进入 Android，用户确认使用正常。复测发现 Google 应用�
 - [0018](patches/phase5-bringup/0018-memfd-future-write.patch) 对应[内核 86e6ad56](https://github.com/XueHua-s/android_kernel_xiaomi_msm8998/commit/86e6ad56836b15524b0127a81dbde6cd68e040f6)。在基线和优化版上分别对 7 份内核补丁正向应用、逆向撤销，验证 256 组映射行为及写入、打洞限制。完整静态检查含 79 项 Python 测试。
 - 06:28:06 只用 `fastboot boot` 临时加载 16,265,216 字节的镜像，SHA-256 为 `164414faa6ccc0b3d5b02948e3d20b85a27f791e7b59f516be2b0f79b424ec33`。v0 头和内部摘要通过，解压后的 ramdisk 与 R7 一致。内核载荷与新编译 Image.gz-dtb 相同，SHA-256 为 `d3abc40edf6f347c9fc420983b770d7d057c0f20e5f6cb2dfb039c080b13fd38`。启动后确认内核从 #6 变为 #7，系统仍是 R7，SELinux Enforcing，Wi-Fi 已连接并通过联网验证。
 - [真机复测](tools/memfd/README.md)使用同一份合成像素探针，修复后 10/10 通过。新增共享只读映射成功，新共享写映射、直接写入、打洞、只读映射提权均被拒绝。ARM64 验证原有映射仍可写，私有改动不污染共享数据。测试程序已从设备移除。此结果不绑定 R8 完整包验收。
+
+第 41.00 至 1,155.93 秒共 131 个样本，system_server、两套 zygote 和 SurfaceFlinger 的 PID 稳定，kswapd 回收增加 252,015 页，refault 增加 23,437。观察到桌面与 YouTube 恢复事件。Google 应用、YouTube 的进程持续存在，未发现新的位图异常、致命崩溃或 ANR。主观音质、完整系统和重启复测另行记录。
+
+### R8 签名与校验
+
+06:44:40（UTC+8）签名构建退出 0，06:45:15 独立检查退出 0。boot、系统、目标文件三次构建分别用时 04:41、07:20、05:01。最终系统和 Recovery 增量号 `1797460383`，SDK 37。WSL2 发布目录为 `~/pixelos-17/releases/baseline/`，R7 已独立保存在 `baseline-20261217-064440-192200/`。Windows 为 `%USERPROFILE%\sagit-export\baseline-e616f14-fb754e8c2023\`。Mac 为 `~/sagit-phase1-e616f14.iVUhd5Dp/`，已生成 `SHA256SUMS`。三处的六份文件摘要一致。密钥卷已确认关闭，构建机临时添加的两个 zram 设备已撤销。
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `release.json` | 5,972 | `fb754e8c202360dd83deb9821e53ad3f7d2a2dcb7ac9fa2f86b0c0514b8ec678` |
+| `PixelOS_sagit-17.0-baseline.zip` | 2,188,598,043 | `cddccbee0a076079137852af1aff378bdf1c712620b5d4e90fc8d8f9b4af8da3` |
+| `boot.img` | 16,265,216 | `133ca5e138da8c3dd7e73d24ea5154dcfe5beb2b2aeb23d0dc57fe12b85e090e` |
+| `manifest.xml` | 295,965 | `1fe0ddcb0c18e0c0f57bd9e4469e5bf61c72ea5e2d6f7fd771ac3ac1b9d16f37` |
+| `recovery.img` | 30,351,360 | `62a9ebb0006c6a861eba060993b2196f0038f9a615e3a49055f965f4a9742f0e` |
+| `releasekey.x509.pem` | 1,135 | `3fd82c055b4863953bc76cde7fb0ee486696bd0f2567f16abd8ff7138edbb231` |
+
+- 已核对 VINTF、OTA 的整包 CMS、ZIP CRC、版本和固件断言。boot 与临时镜像的内核、解压后的 ramdisk 均逐字节相同。Recovery 使用同一内核，证书与系统一致。boot 字符设备、ANT 的 DEX 和平台签名、Google 原签名与权限覆盖、厂商电源服务、BPF 过滤器、策略、1,061 份 ELF 的 9,313 项依赖均通过检查。
+- 从签名包重建镜像，`e2fsck -fn` 通过。system 占用 986,625 / 1,310,720 块，vendor 占用 114,373 / 212,992 块。vendor fstab 的 userdata 为 F2FS、fscrypt v1，未设置 formattable。R7 到 R8 的[保留数据检查](scripts/check_upgrade.py)已通过。更新脚本允许清理 `/data/system/package_cache`，不含格式化、清空 userdata 或写 Recovery 的指令。系统分区副本无法恢复用户文件或应用私有数据。
+- Mac 已从签名 OTA 单独解码下表的预期值。表中只列 `new` 块和 boot 镜像范围，**尚未进行 R8 真机读回**。
+
+| 镜像 | 物理分区 | 区间数 | 4 KiB 块数 | 预期 SHA-256 |
+| --- | --- | ---: | ---: | --- |
+| boot | boot | 1 | 3,971 | `133ca5e138da8c3dd7e73d24ea5154dcfe5beb2b2aeb23d0dc57fe12b85e090e` |
+| system | system | 32 | 966,574 | `f6d09d15d340e8e84fa53905ee56404f58476d4f5f0f4b89b122d10ca72d0b6c` |
+| vendor | cust | 7 | 111,148 | `3bd8a2f6fcf52ef589e0faf4586182288ab53adca0dbeeb8d46f88d40ab26c4a` |
 
 ## R7 基线候选
 
