@@ -16,6 +16,7 @@ from apply_patches import DIFF, child, expected_diff, git, series
 from flash_sagit import digest, require
 
 DIRECTORY = Path("patches/phase5-bringup")
+TUNED_DIRECTORY = Path("patches/phase5-tuned")
 STATE = "phase5-index.json"
 
 
@@ -24,18 +25,21 @@ class Fix(NamedTuple):
     base: str
     name: str
     data: bytes
+    layer: str = DIRECTORY.name
 
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def load(directory):
+def load(directory, *, layer=DIRECTORY.name):
+    require(not directory.is_symlink(), "拒绝链接的 Phase 5 补丁目录")
     if not directory.exists():
         return ()
-    require(not directory.is_symlink(), "拒绝链接的 Phase 5 补丁目录")
+    index = directory / "series"
+    require(index.is_file() and not index.is_symlink(), f"缺少有效补丁清单 {index}")
     fixes, seen = [], set()
-    for number, line in enumerate((directory / "series").read_text().splitlines(), 1):
+    for number, line in enumerate(index.read_text().splitlines(), 1):
         parts = line.partition("#")[0].split()
         if not parts:
             continue
@@ -51,40 +55,55 @@ def load(directory):
         bases = re.findall(rb"^base-commit: ([0-9a-f]{40})$", data, re.M)
         require(re.match(rb"From [0-9a-f]{40} Mon Sep 17 00:00:00 2001\n", data)
                 and (not bases or bases == [base.encode()]), f"{name} 格式或基底不匹配")
-        fixes.append(Fix(project, base, name, data))
+        fixes.append(Fix(project, base, name, data, layer))
         seen.add(tuple(parts))
     require(fixes and {p for p in directory.rglob("*.patch")} == {directory / f.name for f in fixes},
             "Phase 5 补丁为空或有未列出的文件")
     return tuple(fixes)
 
 
-def committed(control):
-    """Use only the controller commit, without trusting staged or untracked patches."""
+def committed(control, profile="baseline"):
+    """Load the selected layers in order from one exact controller commit."""
+    require(profile in ("baseline", "tuned"), "未知构建类型")
+    layers = (DIRECTORY, TUNED_DIRECTORY) if profile == "tuned" else (DIRECTORY,)
+    paths = tuple(map(str, layers))
     head = git(control, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
     files = ["scripts/" + name for name in ("wsl2.py", "phase5_fixes.py", "apply_patches.py",
                                            "wsl_release.py", "flash_sagit.py", "build_wsl2.sh")]
-    require(not git(control, "status", "--porcelain", "--untracked-files=all", "--", str(DIRECTORY), *files),
+    require(not git(control, "status", "--porcelain", "--untracked-files=all", "--", *paths, *files),
             "控制脚本或 Phase 5 补丁含未提交改动")
     with TemporaryDirectory() as temp:
-        target = Path(temp) / DIRECTORY
-        for item in git(control, "ls-tree", "-rz", head, "--", str(DIRECTORY)).split(b"\0"):
+        for item in git(control, "ls-tree", "-rz", head, "--", *paths).split(b"\0"):
             if not item:
                 continue
             meta, filename = item.split(b"\t", 1)
             path = Path(os.fsdecode(filename))
-            if path.name == "series" or path.suffix == ".patch":
+            if path in layers or path.name == "series" or path.suffix == ".patch":
                 mode, kind, oid = meta.split()
-                require(path.parent == DIRECTORY and kind == b"blob" and mode in (b"100644", b"100755"),
+                require(path.parent in layers and kind == b"blob" and mode in (b"100644", b"100755"),
                         f"非法补丁条目 {path}")
-                target.mkdir(parents=True, exist_ok=True)
-                (target / path.name).write_bytes(git(control, "cat-file", "blob", oid.decode()))
-        fixes = load(target)
-    require(fixes == load(control / DIRECTORY), "当前补丁与控制仓提交不匹配")
+                target = Path(temp) / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(git(control, "cat-file", "blob", oid.decode()))
+        fixes = ()
+        for layer in layers:
+            target, local = Path(temp) / layer, control / layer
+            bundle = load(target, layer=layer.name)
+            require(bundle == load(local, layer=layer.name) and
+                    (not bundle or (target / "series").read_bytes() == (local / "series").read_bytes()),
+                    f"{layer} 当前补丁与控制仓提交不匹配")
+            fixes += bundle
+    # Multiple checkpoint SHAs may legitimately reference the same patch.
+    require(len({(f.project, f.base, f.name) for f in fixes}) == len(fixes)
+            and len({(f.project, f.base, f.data) for f in fixes}) == len(fixes),
+            "Phase 5 同一工程和基底的补丁名称或内容重复")
     return head, fixes
 
 
 def describe(fixes):
-    return [dict(project=f.project, base=f.base, patch=f.name, sha256=sha(f.data)) for f in fixes]
+    # Preserve the historical common-only JSON and its acceptance fingerprint.
+    return [dict(project=f.project, base=f.base, patch=f.name, sha256=sha(f.data),
+                 **({"layer": f.layer} if f.layer != DIRECTORY.name else {})) for f in fixes]
 
 
 def fingerprint(fixes):
@@ -138,7 +157,8 @@ def reconcile(tree, checkpoint_patches, fixes, *, reverse=False, check=False, ve
                 f"{name} 不是独立 Git 工程")
         head = git(project, "rev-parse", "HEAD").decode().strip()
         active = [f for f in groups[project] if f.base == head]
-        require(not groups[project] or active, f"{name} 不支持当前基底 {head}")
+        for layer in {f.layer for f in groups[project]}:
+            require(any(f.layer == layer for f in active), f"{layer} 的 {name} 不支持当前基底 {head}")
         selected.extend(active)
         git(project, "diff", "--quiet", "--")
         staged = git(project, *DIFF)

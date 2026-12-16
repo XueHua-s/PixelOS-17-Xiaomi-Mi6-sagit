@@ -14,6 +14,7 @@ from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import flash_sagit as flash
+import phase5_fixes as fixes
 import wsl2
 import wsl_release as signing
 
@@ -27,6 +28,13 @@ PREFLIGHT = SESSION + ["unknown", "f2fs", "running", "1797390972"]
 FCM = ('<compatibility-matrix type="framework" version="1.0" level="5">'
        '<kernel version="4.4.302"><config><key>CONFIG_ARM64</key>'
        '<value type="tristate">y</value></config></kernel></compatibility-matrix>')
+
+
+def git(path, *args):
+    return subprocess.check_output([
+        "git", "-c", "user.email=test@example.invalid", "-c", "user.name=Test",
+        "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false",
+        "-c", "core.hooksPath=/dev/null", "-C", path, *args], text=True).strip()
 
 
 def pad(data, alignment):
@@ -74,6 +82,109 @@ def recovery_certs(cert=b"sample", duplicate=False):
         if duplicate:
             ota.writestr("other/releasekey.x509.pem", b"sample")
     return archive.getvalue()
+
+
+class TunedLayer(unittest.TestCase):
+    """Exercise the real controller commit and per-project Git indexes offline."""
+
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        self.control, self.tree = root / "control", root / "stage/source"
+        self.app = self.tree / "Settings"
+        for path in (self.control, self.app):
+            path.mkdir(parents=True)
+            git(path, "init", "-q", "-b", "seventeen")
+        self.common = self.control / fixes.DIRECTORY
+        self.tuned = self.control / fixes.TUNED_DIRECTORY
+        self.originals = root / "snapshot/patches"
+        self.scripts = root / "snapshot/scripts"
+        original = self.originals / "phase1-bpf-4.4"
+        original.mkdir(parents=True)
+        self.common.mkdir(parents=True)
+        for version in ("upstream", "checkpoint", "common", "tuned"):
+            (self.app / "feature").write_text(version + "\n")
+            git(self.app, "add", "feature")
+            git(self.app, "commit", "-qm", version)
+        self.head = git(self.app, "rev-parse", "HEAD~3")
+        for directory, name, ref in ((original, "base", "HEAD~2"), (self.common, "common", "HEAD~1")):
+            patch_file = name + ".patch"
+            base = "" if directory == original else self.head + " "
+            (directory / "series").write_text(f"Settings {base}{patch_file}\n")
+            args = ["--base=" + self.head] if directory == original else []
+            (directory / patch_file).write_text(git(self.app, "format-patch", "--stdout", "-1", *args, ref) + "\n")
+        self.patch = git(self.app, "format-patch", "--stdout", "-1") + "\n"
+        git(self.app, "checkout", "-q", "--detach", self.head)
+        git(self.app, "apply", "--index", original / "base.patch")
+        self.commit()
+
+    def commit(self):
+        git(self.control, "add", "patches")
+        git(self.control, "commit", "-qm", "patches")
+
+    def write_tuned(self, name="extra.patch", base=None, content=None):
+        self.tuned.mkdir(exist_ok=True)
+        (self.tuned / "series").write_text(f"Settings {base or self.head} {name}\n")
+        (self.tuned / name).write_text(content or self.patch)
+
+    def test_committed_overlay_and_baseline_fingerprint(self):
+        old, common = fixes.committed(self.control)
+        self.assertEqual(fixes.committed(self.control, "tuned"), (old, common))
+        legacy = [dict(project="Settings", base=self.head, patch="common.patch", sha256=fixes.sha(common[0].data))]
+        expected = fixes.sha(json.dumps(legacy, sort_keys=True).encode())
+        self.write_tuned()
+        for staged in (False, True):
+            if staged:
+                git(self.control, "add", "patches")
+            with self.assertRaisesRegex(ValueError, "未提交"):
+                fixes.committed(self.control, "tuned")
+            self.assertEqual(fixes.committed(self.control), (old, common))
+        self.commit()
+        controller, combined = fixes.committed(self.control, "tuned")
+        self.assertNotEqual(old, controller)
+        self.assertEqual(fixes.committed(self.control), (controller, common))
+        self.assertEqual(fixes.fingerprint(common), expected)
+        self.assertEqual(combined[:-1], common)
+        self.assertNotEqual(fixes.fingerprint(combined), expected)
+        with patch.object(wsl2, "CONTROL", self.control):
+            preview = fixes.reconcile(self.tree, self.originals, combined, check=True)
+            with self.assertRaisesRegex(ValueError, "尚未完整应用"):
+                wsl2.verify_inputs(self.tree, self.scripts, controller, preview, profile="tuned")
+            for _ in range(2):
+                report = fixes.reconcile(self.tree, self.originals, combined)
+                self.assertEqual(report, preview)
+                self.assertEqual(git(self.app, "show", ":feature"), "tuned")
+            self.assertEqual(report["applied"][-1]["layer"], "phase5-tuned")
+            wsl2.verify_inputs(self.tree, self.scripts, controller, report, profile="tuned")
+            with self.assertRaises(ValueError):
+                wsl2.verify_inputs(self.tree, self.scripts, controller, report)
+            (self.tuned / "extra.patch").write_text(self.patch + "\n")
+            with self.assertRaisesRegex(ValueError, "未提交"):
+                wsl2.verify_inputs(self.tree, self.scripts, controller, report, profile="tuned")
+            self.assertEqual(fixes.fingerprint(fixes.committed(self.control)[1]), expected)
+            self.commit()
+            with self.assertRaisesRegex(ValueError, "控制仓提交"):
+                wsl2.verify_inputs(self.tree, self.scripts, controller, report, profile="tuned")
+        fixes.reconcile(self.tree, self.originals, (), reverse=True)
+        self.assertEqual(git(self.app, "show", ":feature"), "checkpoint")
+
+    def test_each_layer_requires_its_own_matching_base_and_distinct_patch(self):
+        self.write_tuned(base="0" * 40)
+        self.commit()
+        with self.assertRaisesRegex(ValueError, "phase5-tuned.*不支持当前基底"):
+            fixes.reconcile(self.tree, self.originals, fixes.committed(self.control, "tuned")[1])
+        self.assertEqual(git(self.app, "show", ":feature"), "checkpoint")
+        self.write_tuned(content=(self.common / "common.patch").read_text())
+        self.commit()
+        with self.assertRaisesRegex(ValueError, "重复"):
+            fixes.committed(self.control, "tuned")
+        (self.tuned / "extra.patch").unlink()
+        self.write_tuned(name="common.patch")
+        self.commit()
+        with self.assertRaisesRegex(ValueError, "重复"):
+            fixes.committed(self.control, "tuned")
+        self.assertEqual(len(fixes.committed(self.control)[1]), 1)
 
 
 class WslTest(unittest.TestCase):
@@ -187,6 +298,47 @@ class WslTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             wsl2.check_confirmation(self.work)
 
+    @patch.object(wsl2, "checkpoint", return_value=COMMIT)
+    def test_tuned_build_rechecks_common_approval_and_combined_series_before_signing(self, _):
+        extra = (fixes.Fix("Settings", COMMIT, "extra.patch", b"tuned", fixes.TUNED_DIRECTORY.name),)
+        self.fixes.side_effect = lambda control, profile="baseline": (CONTROLLER, extra if profile == "tuned" else ())
+        report = {"series_sha256": fixes.fingerprint(extra), "applied": fixes.describe(extra)}
+        approval = self.work / "baseline-confirmed.json"
+
+        def confirm():
+            with patch.object(sys.stdin, "isatty", return_value=True), \
+                    patch("builtins.input", side_effect=["yes"] * 4 + [self.hash[:12]]):
+                wsl2.confirm(self.work)
+
+        def invalidate(args, *unused, **kwargs):
+            if args[0] == "bash":
+                approval.unlink()
+
+        def publish(*args):
+            (args[3] / "release.json").write_text("{}")
+
+        with patch.object(wsl2, "ext4", side_effect=lambda path: path), patch.object(wsl2, "snapshot"), \
+                patch.object(wsl2, "sync") as sync, patch.object(wsl2, "run", side_effect=invalidate) as run, \
+                patch.object(fixes, "audit") as audit, patch.object(fixes, "reconcile", return_value=report) as apply, \
+                patch.object(wsl2, "sign_release", side_effect=publish) as sign:
+            with self.assertRaisesRegex(ValueError, "缺少基线真机验收"):
+                wsl2.build("tuned", self.work, self.keys, 1, False)
+            sync.assert_not_called()
+            confirm()
+            with self.assertRaisesRegex(ValueError, "缺少基线真机验收"):
+                wsl2.build("tuned", self.work, self.keys, 1, False)
+            sign.assert_not_called()
+            # Both mock builds can finish in the same timestamp second.
+            next((self.work / "tuned").glob("build-*.log")).rename(self.work / "rejected.log")
+            confirm()
+            run.side_effect = None
+            wsl2.build("tuned", self.work, self.keys, 1, False)
+            self.assertEqual(audit.call_args.args[3], extra)
+            self.assertEqual([step.args[2] for step in apply.call_args_list], [extra] * 3)
+            self.assertEqual(apply.call_args.kwargs, {"verify": True})
+            self.assertEqual(sign.call_args.args[-2:], (CONTROLLER, report))
+            self.assertEqual(wsl2.check_confirmation(self.work), self.hash)
+
     def test_patch_sync_order_without_external_commands(self):
         tree = self.work / "source"
         (tree / ".repo").mkdir(parents=True)
@@ -267,12 +419,6 @@ class WslTest(unittest.TestCase):
 
     def test_explicit_tags_and_older_pin_survive_shallow_git_fetch(self):
         # Local file transport only. Emulate repo's explicit tag and SHA refspecs.
-        def git(path, *args):
-            return subprocess.check_output([
-                "git", "-c", "user.email=test@example.invalid", "-c", "user.name=Test",
-                "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false",
-                "-c", "core.hooksPath=/dev/null", "-C", path, *args], text=True).strip()
-
         remote = self.work / "upstream"
         remote.mkdir()
         git(remote, "init", "-q", "-b", "seventeen")

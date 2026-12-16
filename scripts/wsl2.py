@@ -199,8 +199,8 @@ def sync(tree, manifest, scripts, jobs, depth=None):
     run([sys.executable, scripts / "check_partitions.py", "--root", tree], tree)
 
 
-def prepare(tree, manifest, scripts, result, jobs, depth, resume):
-    controller, current = fixes.committed(CONTROL)
+def prepare(tree, manifest, scripts, result, jobs, depth, resume, profile="baseline"):
+    controller, current = fixes.committed(CONTROL, profile)
     if resume:
         local = tree / ".repo/local_manifests/sagit.xml"
         require((tree.parent / "synced").is_file() and not (tree.parent / "synced").is_symlink()
@@ -229,8 +229,8 @@ def prepare(tree, manifest, scripts, result, jobs, depth, resume):
     return controller, report
 
 
-def verify_inputs(tree, scripts, controller, report):
-    current, patches = fixes.committed(CONTROL)
+def verify_inputs(tree, scripts, controller, report, profile="baseline"):
+    current, patches = fixes.committed(CONTROL, profile)
     require(current == controller, "构建期间控制仓提交发生变化")
     applied = fixes.reconcile(tree, scripts.parent / "patches", patches, verify=True)
     require(applied == report, "签名前兼容补丁与本次构建不符")
@@ -272,11 +272,12 @@ def check_confirmation(work):
     require(approval.get("sha256") == identity and
             all(approval.get(k) is True for k in ("boot", "wifi", "touch", "audio")),
             "缺少与当前基线匹配的真机确认")
+    return identity
 
 
 def build(profile, work, keys, jobs, initialize, depth=None, resume=False):
     if profile == "tuned":
-        check_confirmation(work)
+        accepted = check_confirmation(work)
         require(not initialize, "调优版必须沿用基线密钥")
         require(digest(keys / "releasekey.x509.pem") ==
                 digest(work / "releases/baseline/releasekey.x509.pem"), "与基线 OTA 签名证书不符")
@@ -304,7 +305,7 @@ def build(profile, work, keys, jobs, initialize, depth=None, resume=False):
         scripts = scratch / "scripts"
         result = scratch / "result"
         result.mkdir()
-        controller, report = prepare(tree, manifest, scripts, result, jobs, depth, resume)
+        controller, report = prepare(tree, manifest, scripts, result, jobs, depth, resume, profile=profile)
         if profile == "baseline":
             (work / "baseline-confirmed.json").unlink(missing_ok=True)
         log = stage / f"build-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
@@ -315,7 +316,9 @@ def build(profile, work, keys, jobs, initialize, depth=None, resume=False):
         product = tree / "out/target/product/sagit"
         run([sys.executable, scripts / "check_partitions.py", "--root", tree,
              "--product-out", product], tree)
-        verify_inputs(tree, scripts, controller, report)
+        if profile == "tuned":
+            require(check_confirmation(work) == accepted, "构建期间基线验收发生变化")
+        verify_inputs(tree, scripts, controller, report, profile=profile)
         sign_release(tree, product, keys, result, scripts, profile, commit, initialize, controller, report)
         destination = work / "releases" / profile
         destination.parent.mkdir(exist_ok=True)
