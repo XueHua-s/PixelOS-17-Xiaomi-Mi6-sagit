@@ -19,6 +19,11 @@ import wsl_release as signing
 
 COMMIT = "a" * 40
 CONTROLLER = "b" * 40
+ADB_RECOVERY = "123    recovery product:lineage_sagit model:MI_6 device:sagit transport_id:7"
+ADB_SIDELOAD = "123    sideload product:lineage_sagit model:MI_6 device:sagit transport_id:8"
+SESSION = [ADB_RECOVERY, "recovery", "sagit", "lineage_sagit"]
+RUNTIME = ["Enforcing", "1", "running", "running", "true"]
+PREFLIGHT = SESSION + ["unknown", "f2fs", "running", "1797390972"]
 FCM = ('<compatibility-matrix type="framework" version="1.0" level="5">'
        '<kernel version="4.4.302"><config><key>CONFIG_ARM64</key>'
        '<value type="tristate">y</value></config></kernel></compatibility-matrix>')
@@ -461,20 +466,33 @@ class WslTest(unittest.TestCase):
                 flash.operate("boot", "123", self.release, "baseline")
         run.assert_called_once_with(["fastboot", "-s", "123", "boot", self.release / "boot.img"], check=True)
 
+    @patch.object(flash.time, "sleep")
+    @patch.object(flash.subprocess, "check_output", return_value=recovery_certs())
     @patch.object(flash.subprocess, "run")
     @patch.object(sys.stdin, "isatty", return_value=True)
-    def test_sideload_requires_recovery_backup_and_same_device(self, _, run):
+    def test_sideload_requires_recovery_backup_and_same_device(self, _, run, cert, sleep):
+        listing = ADB_RECOVERY.replace("recovery", "device").replace(" product:", " usb:1-3 product:")
+        target = ADB_SIDELOAD.replace(" product:", " usb:1-3 product:")
+        checks = [listing, "device", "sagit", "lineage_sagit", "recovery", "f2fs", "running", "1797390972"]
+        initial = checks + RUNTIME * 4 + checks + RUNTIME
         for answers, state in [(["no"], "sideload"), (["yes", "no"], "sideload"),
-                               (["yes", "yes", self.hash[:12], ""], "device")]:
-            with patch.object(flash, "read", side_effect=["recovery", "sagit", "recovery", "f2fs", state]), \
+                               (["yes", "yes", self.hash[:12]], "device")]:
+            replies = initial + [target, state]
+            with patch.object(flash, "read", side_effect=replies), \
                     patch("builtins.input", side_effect=answers), self.assertRaises(ValueError):
                 flash.operate("sideload", "123", self.release, "baseline")
             run.assert_not_called()
-        with patch.object(flash, "read", side_effect=["device", "sagit", "recovery", "f2fs", "sideload"]) as read, \
-                patch("builtins.input", side_effect=["yes", "yes", self.hash[:12], ""]):
+        sleep.reset_mock()
+        cert.reset_mock()
+        replies = initial + [listing, "List of devices attached", "123 offline transport_id:8",
+                             target, "sideload", target]
+        with patch.object(flash, "read", side_effect=replies) as read, \
+                patch("builtins.input", side_effect=["yes", "yes", self.hash[:12]]):
             flash.operate("sideload", "123", self.release, "baseline")
-            self.assertEqual(read.call_args, call("adb", "-s", "123", "get-state"))
-        run.assert_called_once_with(["adb", "-s", "123", "sideload",
+            self.assertEqual(read.call_args_list[-2], call("adb", "-t", "8", "get-state"))
+        self.assertEqual(cert.call_count, 2)
+        self.assertEqual(sleep.call_args_list, [call(2)] * 3 + [call(1)] * 3)
+        run.assert_called_once_with(["adb", "-t", "8", "sideload",
                                      self.release / flash.ota_name("baseline")], check=True)
 
     @patch.object(flash.subprocess, "run")
@@ -505,9 +523,9 @@ class WslTest(unittest.TestCase):
     @patch.object(flash.subprocess, "run")
     @patch.object(sys.stdin, "isatty", return_value=True)
     def test_unknown_bootmode_requires_running_matching_recovery(self, _, run, sleep):
-        device = ["adb", "-s", "123"]
-        replies = ["recovery", "sagit", "unknown", "nodev\tproc\n\text4\n\tf2fs", "running", "1797390972"]
-        replies += ["Enforcing", "1", "running", "running", "true"] * 5
+        device = ["adb", "-t", "7"]
+        checks = SESSION + ["unknown", "nodev\tproc\n\text4\n\tf2fs", "running", "1797390972"]
+        replies = checks + RUNTIME * 4 + checks + RUNTIME
         for answers in (["no"], ["yes", "no"], ["yes", "yes", "wrong"]):
             with patch.object(flash, "read", side_effect=replies), \
                     patch.object(flash.subprocess, "check_output", return_value=recovery_certs()), \
@@ -515,39 +533,103 @@ class WslTest(unittest.TestCase):
                 flash.operate("sideload", "123", self.release, "baseline")
             run.assert_not_called()
         sleep.reset_mock()
-        with patch.object(flash, "read", side_effect=replies + ["sideload"]) as read, \
+        replies += [ADB_SIDELOAD, "sideload", ADB_SIDELOAD]
+        with patch.object(flash, "read", side_effect=replies) as read, \
                 patch.object(flash.subprocess, "check_output", return_value=recovery_certs()) as get_cert, \
-                patch("builtins.input", side_effect=["yes", "yes", self.hash[:12], ""]) as confirm:
+                patch("builtins.input", side_effect=["yes", "yes", self.hash[:12]]) as confirm:
             flash.operate("sideload", "123", self.release, "baseline")
-            self.assertEqual(confirm.call_count, 4)
+            self.assertEqual(confirm.call_count, 3)
             self.assertEqual(sleep.call_args_list, [call(2)] * 3)
-            self.assertEqual(read.call_args_list, [
+            session_checks = [
+                call("adb", "devices", "-l"),
                 call(*device, "get-state"),
                 call(*device, "shell", "getprop", "ro.product.device"),
+                call(*device, "shell", "getprop", "ro.product.name"),
                 call(*device, "shell", "getprop", "ro.bootmode"),
                 call(*device, "shell", "cat", "/proc/filesystems"),
                 call(*device, "shell", "getprop", "init.svc.recovery"),
                 call(*device, "shell", "getprop", "ro.build.version.incremental"),
-            ] + [
+            ]
+            runtime = [
                 call(*device, "shell", "getenforce"),
                 call(*device, "shell", "cat", "/sys/fs/selinux/policy_capabilities/netlink_xperm"),
                 call(*device, "shell", "getprop", "init.svc.servicemanager"),
                 call(*device, "shell", "getprop", "init.svc.vendor.health-recovery"),
                 call(*device, "shell", "getprop", "servicemanager.ready"),
-            ] * 5 + [call(*device, "get-state")])
-            get_cert.assert_called_once_with([*device, "exec-out", "cat", "/system/etc/security/otacerts.zip"],
-                                             timeout=20)
-        run.assert_called_once_with([*device, "sideload", self.release / flash.ota_name("baseline")], check=True)
+            ]
+            self.assertEqual(read.call_args_list, session_checks + runtime * 4 + session_checks + runtime + [
+                call("adb", "devices", "-l"),
+                call("adb", "-t", "8", "get-state"),
+                call("adb", "devices", "-l"),
+            ])
+            self.assertEqual(get_cert.call_args_list, [
+                call([*device, "exec-out", "cat", "/system/etc/security/otacerts.zip"], timeout=20)
+            ] * 2)
+        run.assert_called_once_with(["adb", "-t", "8", "sideload",
+                                     self.release / flash.ota_name("baseline")], check=True)
+
+    @patch.object(flash.time, "sleep")
+    @patch.object(flash.subprocess, "check_output", return_value=recovery_certs())
+    @patch.object(flash.subprocess, "run")
+    @patch.object(sys.stdin, "isatty", return_value=True)
+    def test_changed_recovery_or_ambiguous_adb_transport_blocks_install(self, _, run, _cert, _sleep):
+        initial = PREFLIGHT + RUNTIME * 4
+        repeated = PREFLIGHT + RUNTIME
+        other = ADB_SIDELOAD.replace("lineage_sagit", "sagit")
+        for invalid in (
+            [ADB_RECOVERY.replace("7", "9")],  # Reconnected during operator confirmations.
+            SESSION[:3] + ["sagit"],
+            PREFLIGHT[:-1] + ["other-build"],
+            repeated + [other],
+            repeated + [ADB_RECOVERY.replace("7", "9")],
+            repeated + [ADB_SIDELOAD.replace(" device:sagit", "")],
+            repeated + [ADB_SIDELOAD.replace("lineage_sagit", "")],
+            repeated + [ADB_SIDELOAD.replace("MI_6", "other")],
+            repeated + [ADB_SIDELOAD.replace("device:sagit", "device:other")],
+            repeated + [ADB_SIDELOAD + " product:sagit"],
+            repeated + [ADB_SIDELOAD + " transport_id:9"],
+            repeated + [ADB_SIDELOAD.replace(" transport_id:8", "")],
+            repeated + [ADB_SIDELOAD.replace(":8", ":0")],
+            repeated + [ADB_SIDELOAD + "\n" + ADB_RECOVERY],
+            repeated + [ADB_SIDELOAD + "\n999 device transport_id:8"],
+            repeated + [ADB_SIDELOAD + " usb:other"],
+            repeated + [ADB_SIDELOAD, "sideload", ADB_SIDELOAD.replace(":8", ":9")],
+            repeated + [ADB_SIDELOAD, "sideload", other],
+        ):
+            with self.subTest(last=invalid[-1]), patch.object(flash, "read", side_effect=initial + invalid), \
+                    patch("builtins.input", side_effect=["yes", "yes", self.hash[:12]]), \
+                    self.assertRaisesRegex(ValueError, "退出 sideload 并重新预检"):
+                flash.operate("sideload", "123", self.release, "baseline")
+            run.assert_not_called()
+
+    @patch.object(flash.time, "sleep")
+    @patch.object(flash.subprocess, "check_output", return_value=recovery_certs())
+    @patch.object(flash.subprocess, "run")
+    @patch.object(sys.stdin, "isatty", return_value=True)
+    def test_sideload_timeout_includes_sleep_and_last_transport_check(self, _, run, _cert, _sleep):
+        initial = PREFLIGHT + RUNTIME * 4 + PREFLIGHT + RUNTIME
+        for clock, polls, elapsed in (
+            ("monotonic", [ADB_RECOVERY], 600),
+            ("time", ["List of devices attached"], 2160),
+            ("time", [ADB_SIDELOAD, "sideload", ADB_SIDELOAD], 601),
+            ("monotonic", [ADB_SIDELOAD, "sideload", ADB_SIDELOAD], 600),
+        ):
+            with self.subTest(clock=clock, elapsed=elapsed), \
+                    patch.object(flash, "read", side_effect=initial + polls), \
+                    patch.object(flash.time, clock, side_effect=[0, 0, elapsed]), \
+                    patch("builtins.input", side_effect=["yes", "yes", self.hash[:12]]), \
+                    self.assertRaisesRegex(ValueError, "预检已过期"):
+                flash.operate("sideload", "123", self.release, "baseline")
+            run.assert_not_called()
 
     @patch.object(flash.time, "sleep")
     @patch.object(flash.subprocess, "run")
     @patch.object(sys.stdin, "isatty", return_value=True)
     def test_unknown_bootmode_rejects_unstable_services_and_policy(self, _, run, sleep):
-        initial = ["recovery", "sagit", "unknown", "f2fs", "running", "1797390972"]
-        sample = ["Enforcing", "1", "running", "running", "true"]
         for attempt in (0, 2, 3, 4):
             for index, invalid in enumerate(("Permissive", "0", "restarting", "restarting", "false")):
-                replies = initial + sample * attempt + sample[:index] + [invalid]
+                replies = PREFLIGHT + RUNTIME * attempt + (PREFLIGHT if attempt == 4 else [])
+                replies += RUNTIME[:index] + [invalid]
                 sleep.reset_mock()
                 with self.subTest(attempt=attempt, index=index), \
                         patch.object(flash, "read", side_effect=replies), \
@@ -563,10 +645,10 @@ class WslTest(unittest.TestCase):
     @patch.object(sys.stdin, "isatty", return_value=True)
     @patch("builtins.input")
     def test_unverified_recovery_rejected_before_confirmation(self, confirm, _, run):
-        valid = ["recovery", "sagit", "unknown", "f2fs", "running", "1797390972"]
-        for index, invalid in ((0, "device"), (0, "sideload"), (1, "other"), (2, "normal"), (2, ""),
-                               (3, "ext4\nnodev\tf2fs"), (3, "not-f2fs"), (4, "stopped"), (4, ""),
-                               (5, "1797390973"), (5, "")):
+        valid = PREFLIGHT
+        for index, invalid in ((1, "device"), (1, "sideload"), (2, "other"), (3, "sagit"), (3, ""),
+                               (4, "normal"), (4, ""), (5, "ext4\nnodev\tf2fs"), (5, "not-f2fs"),
+                               (6, "stopped"), (6, ""), (7, "1797390973"), (7, "")):
             replies = valid.copy()
             replies[index] = invalid
             with self.subTest(index=index, invalid=invalid), patch.object(flash, "read", side_effect=replies), \
@@ -578,12 +660,27 @@ class WslTest(unittest.TestCase):
                     patch.object(flash.subprocess, "check_output", return_value=archive), \
                     self.assertRaisesRegex(ValueError, "证书"):
                 flash.operate("sideload", "123", self.release, "baseline")
-        with patch.object(flash, "read", side_effect=["recovery", "sagit", "recovery", "ext4"]), \
+        explicit = SESSION + ["recovery", "f2fs", "running", "1797390972"]
+        normal = [ADB_RECOVERY.replace("recovery", "device"), "device", "sagit", "lineage_sagit", "unknown"]
+        with patch.object(flash, "read", side_effect=normal), self.assertRaisesRegex(ValueError, "未进入"):
+            flash.operate("sideload", "123", self.release, "baseline")
+        with patch.object(flash, "read", side_effect=explicit[:-1] + ["other-build"]), \
+                self.assertRaisesRegex(ValueError, "增量版本"):
+            flash.operate("sideload", "123", self.release, "baseline")
+        with patch.object(flash, "read", side_effect=explicit), \
+                patch.object(flash.subprocess, "check_output", return_value=recovery_certs(b"wrong!")), \
+                self.assertRaisesRegex(ValueError, "证书"):
+            flash.operate("sideload", "123", self.release, "baseline")
+        with patch.object(flash, "read", side_effect=explicit + ["Permissive"]), \
+                patch.object(flash.subprocess, "check_output", return_value=recovery_certs()), \
+                self.assertRaisesRegex(ValueError, "Enforcing"):
+            flash.operate("sideload", "123", self.release, "baseline")
+        with patch.object(flash, "read", side_effect=SESSION + ["recovery", "ext4"]), \
                 self.assertRaisesRegex(ValueError, "F2FS"):
             flash.operate("sideload", "123", self.release, "baseline")
         with patch.object(flash, "read", side_effect=valid), \
                 patch.object(flash.subprocess, "check_output", side_effect=subprocess.TimeoutExpired("read", 20)), \
-                self.assertRaises(subprocess.TimeoutExpired):
+                self.assertRaisesRegex(ValueError, "重新预检"):
             flash.operate("sideload", "123", self.release, "baseline")
         record = json.loads(self.record.read_text())
         del record["metadata"]

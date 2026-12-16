@@ -10,10 +10,13 @@ import re
 import subprocess
 import sys
 import time
+from typing import NamedTuple
 from zipfile import BadZipFile, ZipFile
 import zlib
 
 TAGS = {"baseline": "checkpoint-phase1-bringup", "tuned": "checkpoint-phase4-gamemode"}
+PRODUCT = "lineage_sagit"
+SIDELOAD_SECONDS = 600
 # SHA-256 of the original release.json bytes. Leave these builds available
 # for inspection and temporary boot diagnostics, never for installation.
 BLOCKED_SIDELOAD = {
@@ -68,6 +71,81 @@ def read(*args):
     return subprocess.check_output(args, stderr=subprocess.STDOUT, text=True, timeout=20).strip()
 
 
+class Transport(NamedTuple):
+    state: str
+    number: str
+    usb: str
+
+    @property
+    def adb(self):
+        return ["adb", "-t", self.number]
+
+
+def transport(serial):
+    # minadbd changes the state to sideload but still advertises ro.product.*
+    # through the ADB banner. Some host backends omit the USB bus address.
+    rows = [line.split() for line in read("adb", "devices", "-l").splitlines()]
+    selected = [row for row in rows if row and row[0] == serial]
+    if not selected:
+        require(["List", "of", "devices", "attached"] in rows, "ADB 设备列表缺失")
+        return None
+    require(len(selected) == 1 and len(selected[0]) >= 2, "ADB 序列号重复或状态缺失")
+    _, state, *items = selected[0]
+    fields = {}
+    for item in items:
+        key, sep, value = item.partition(":")
+        if key in {"product", "device", "model", "transport_id", "usb"}:
+            require(sep and value and key not in fields, f"ADB {key} 缺失或重复")
+            fields[key] = value
+    for key, expected in (("product", PRODUCT), ("device", "sagit"), ("model", "MI_6")):
+        if state != "offline" or key in fields:
+            require(fields.get(key) == expected, f"ADB {key} 应为 {expected}")
+    if state == "offline":
+        return None
+    number = fields.get("transport_id", "")
+    require(re.fullmatch(r"[1-9][0-9]{0,19}", number) and int(number) < 2 ** 64
+            and sum(row.count("transport_id:" + number) for row in rows) == 1,
+            "ADB transport_id 缺失、无效或冲突")
+    return Transport(state, number, fields.get("usb", ""))
+
+
+def recovery_session(serial, previous=None):
+    current = transport(serial)
+    require(current and current.state in {"device", "recovery"}
+            and (previous is None or previous == current), "未连接原预检的 recovery")
+    device = current.adb
+    require(read(*device, "get-state") == current.state
+            and read(*device, "shell", "getprop", "ro.product.device") == "sagit"
+            and read(*device, "shell", "getprop", "ro.product.name") == PRODUCT,
+            "recovery 状态或产品不匹配")
+    return current
+
+
+def wait_sideload(serial, recovery):
+    print(f"请在手机选择 Apply update from ADB，{SIDELOAD_SECONDS} 秒内通过检查后将自动传输", flush=True)
+    # Include host sleep even on platforms whose monotonic clock pauses.
+    start, wall = time.monotonic(), time.time()
+
+    def fresh():
+        return (0 <= time.monotonic() - start < SIDELOAD_SECONDS
+                and 0 <= time.time() - wall < SIDELOAD_SECONDS)
+
+    while fresh():
+        current = transport(serial)
+        if current is None or current == recovery:
+            # adbd disconnects briefly before minadbd takes over.
+            time.sleep(1)
+            continue
+        require(current.state == "sideload" and current.usb == recovery.usb,
+                "预检后更换了 recovery、USB 端口或连接状态")
+        require(read(*current.adb, "get-state") == "sideload" and transport(serial) == current,
+                "sideload 传输连接已变化")
+        if fresh():
+            return current.adb
+        break
+    raise ValueError("recovery 预检已过期")
+
+
 def check_recovery_runtime(device):
     require(read(*device, "shell", "getenforce") == "Enforcing", "recovery SELinux 未处于 Enforcing")
     require(read(*device, "shell", "cat", "/sys/fs/selinux/policy_capabilities/netlink_xperm") == "1",
@@ -79,22 +157,15 @@ def check_recovery_runtime(device):
                 f"recovery 运行状态异常，预期 {prop}={expected}")
 
 
-def check_recovery(device, folder, info):
-    state = read(*device, "get-state")
-    require(state in {"device", "recovery"}
-            and read(*device, "shell", "getprop", "ro.product.device") == "sagit",
-            "请先连接可执行 adb shell 的 sagit recovery，暂勿进入 sideload")
+def check_recovery(session, folder, info, *, recheck=False):
+    device = session.adb
     mode = read(*device, "shell", "getprop", "ro.bootmode")
-    require(mode == "recovery" or (mode == "unknown" and state == "recovery"),
+    require(mode == "recovery" or (mode == "unknown" and session.state == "recovery"),
             "设备未进入可验证的 recovery")
     filesystems = read(*device, "shell", "cat", "/proc/filesystems")
     require(any(line.strip() == "f2fs" for line in filesystems.splitlines()),
             "当前 recovery 内核未提供 F2FS")
-    if mode == "recovery":
-        return mode
-
-    # A temporary boot may omit the recovery boot mode. Only accept the
-    # project's running recovery with this build's incremental and OTA key.
+    # Both explicit and temporary recovery boots must belong to this release.
     require(read(*device, "shell", "getprop", "init.svc.recovery") == "running",
             "recovery 服务未运行")
     metadata = info.get("metadata")
@@ -116,8 +187,8 @@ def check_recovery(device, folder, info):
                     "recovery OTA 证书与本次发布不匹配")
     except (BadZipFile, RuntimeError, zlib.error) as exc:
         raise ValueError("无法校验 recovery OTA 证书包") from exc
-    # A working menu can mask a restart loop. Sample over at least six seconds.
-    for sample in range(4):
+    # Sample over six seconds, then recheck once after operator confirmation.
+    for sample in range(1 if recheck else 4):
         if sample:
             time.sleep(2)
         check_recovery_runtime(device)
@@ -134,27 +205,32 @@ def operate(action, serial, folder, profile):
         if action == "check":
             print(f"已确认 {serial} 是 sagit，仅查询设备型号")
             return
-    elif action == "sideload":
-        device = ["adb", "-s", serial]
-    else:
+    elif action != "sideload":
         raise ValueError("未知操作")
     require(folder and profile, "必须指定 --release 和 --profile")
     identity, info = verified_release(folder, profile)
     if action == "sideload":
         require(identity not in BLOCKED_SIDELOAD, f"已知故障基线，禁止安装 {identity}")
-        mode = check_recovery(device, folder, info)
+        try:
+            recovery = recovery_session(serial)
+            mode = check_recovery(recovery, folder, info)
+        except (ValueError, subprocess.SubprocessError) as exc:
+            raise ValueError(f"{exc}。请退出 sideload 并重新预检") from exc
     require(sys.stdin.isatty(), "请在交互式终端确认")
     print(f"{serial} sagit {profile} {action}，产物清单 SHA-256 {identity}")
     if action == "sideload":
+        print("输入清单哈希后将再次预检。请等手机操作提示再进入 sideload，核验通过将自动传输。")
         require(input("已核实此 recovery 支持本机非 A/B 布局、F2FS 和此签名包？输入 yes ") == "yes"
                 and input("已完成并核验机外备份、固件和回退方案？输入 yes ") == "yes",
                 "未确认 recovery 兼容性和备份")
     require(input("请核对 WSL 构建输出，输入清单哈希前 12 位继续 ") == identity[:12], "未确认产物")
     if action == "sideload":
-        if mode == "unknown":
-            check_recovery_runtime(device)
-        input("在 recovery 选择 Apply update from ADB，等候连接后按回车 ")
-        require(read(*device, "get-state") == "sideload", "同一设备未进入 sideload")
+        try:
+            recovery_session(serial, recovery)
+            require(check_recovery(recovery, folder, info, recheck=True) == mode, "recovery 模式已变化")
+            device = wait_sideload(serial, recovery)
+        except (ValueError, subprocess.SubprocessError) as exc:
+            raise ValueError(f"{exc}。请退出 sideload 并重新预检") from exc
         subprocess.run([*device, "sideload", folder / ota_name(profile)], check=True)
         print("请核对 recovery 最终安装结果，本工具不会重启设备")
     else:
