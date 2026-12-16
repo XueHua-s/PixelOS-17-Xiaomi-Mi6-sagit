@@ -8,11 +8,15 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import stat
-from tempfile import NamedTemporaryFile
+import subprocess
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 import time
 
+from check_partitions import LIMITS
 from flash_sagit import require
+from verify_sideload import BLOCK, new_ranges
 
 COMMIT = "7bc30dbbb0f010a9d2c8b77285ad7f99089a716f"
 MANIFEST = Path(__file__).with_suffix(".json")
@@ -170,3 +174,63 @@ def verify_outputs(product):
         path = vendor / rel
         _directory(path.parent)
         _read(path, rel, meta)
+
+
+def verify_properties(lines):
+    for key in ("egl", "vulkan"):
+        prefix = f"ro.hardware.{key}="
+        require([s for s in lines if s.startswith(prefix)] == [prefix + "adreno"],
+                f"图形驱动属性错误 {key}")
+
+
+def verify_image(hostbin, image):
+    """Check the actual ext4 payload without a privileged mount or an on-device write."""
+    def debugfs(command):
+        return subprocess.run([hostbin / "debugfs_static", "-R", command, image],
+                              env=dict(os.environ, LC_ALL="C"), capture_output=True, check=True)
+
+    for abi in ABIS:
+        old = f"/{abi}/hw/vulkan.msm8998.so"
+        result = debugfs("stat " + old)
+        # debugfs may return zero even on lookup or I/O failure.
+        require(not result.stdout and (old + ": File not found by ext2_lookup").encode()
+                in result.stderr, f"无法排除旧 Vulkan 驱动 {old}")
+    verify_properties(debugfs("cat /build.prop").stdout.decode().splitlines())
+    for rel, meta in _manifest().items():
+        _check(debugfs("cat /" + rel).stdout, rel, meta)
+
+
+def _restore(stream, ranges, image, size):
+    # A new sparse file reads as zero in the transfer list's zero/erase regions.
+    with image.open("xb") as dest:
+        dest.truncate(size)
+        for start, stop in ranges:
+            dest.seek(start * BLOCK)
+            remaining = (stop - start) * BLOCK
+            while remaining:
+                chunk = stream.read(min(1 << 20, remaining))
+                require(chunk, "vendor.new.dat 数据截断")
+                dest.write(chunk)
+                remaining -= len(chunk)
+        require(not stream.read(1), "vendor.new.dat 含多余数据")
+
+
+def verify_ota(ota, hostbin, scratch):
+    """Independently reconstruct the full, signed vendor block transfer."""
+    transfer = "vendor.transfer.list"
+    payload = "vendor.new.dat.br"
+    for name in (transfer, payload):
+        require(ota.namelist().count(name) == 1, f"缺少或重复的 {name}")
+    size = LIMITS["vendor"]
+    ranges = new_ranges(ota.read(transfer).decode("ascii"), size // BLOCK)
+    with TemporaryDirectory(dir=scratch) as tmp:
+        compressed = Path(tmp) / payload
+        image = Path(tmp) / "vendor.img"
+        with ota.open(payload) as src, compressed.open("xb") as out:
+            shutil.copyfileobj(src, out, 1 << 20)
+        with subprocess.Popen([hostbin / "brotli", "-d", "-c", compressed],
+                              stdout=subprocess.PIPE) as proc:
+            with proc.stdout:
+                _restore(proc.stdout, ranges, image, size)
+            require(proc.wait() == 0, "vendor Brotli 解码失败")
+        verify_image(hostbin, image)

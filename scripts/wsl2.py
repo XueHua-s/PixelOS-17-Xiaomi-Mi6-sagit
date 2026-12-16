@@ -342,11 +342,7 @@ def verify_inputs(tree, scripts, controller, report, profile="baseline"):
         sagit_graphics.stage(tree, offline=True)
         product = tree / "out/target/product/sagit"
         sagit_graphics.verify_outputs(product)
-        props = (product / "vendor/build.prop").read_text().splitlines()
-        for key in ("egl", "vulkan"):
-            prefix = f"ro.hardware.{key}="
-            require([s for s in props if s.startswith(prefix)] == [prefix + "adreno"],
-                    f"图形驱动属性错误 {key}")
+        sagit_graphics.verify_properties((product / "vendor/build.prop").read_text().splitlines())
 
 
 def baseline_identity(work):

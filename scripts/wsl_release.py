@@ -266,9 +266,13 @@ def sign_release(tree, product, keys, result, scripts, profile, commit, initiali
     for name in ("boot.img", "recovery.img"):
         (images / name).rename(result / name)
     tool("ota_from_target_files", "-k", keys / "releasekey", signed, archive)
+    verify_signature(archive, certificate)
     with ZipFile(archive) as ota:
         metadata = check_ota(ota, result)
-    verify_signature(archive, certificate)
+        if profile == "tuned":
+            import sagit_graphics
+            sagit_graphics.verify_ota(ota, host / "bin", scratch)
+            print("签名 OTA 的双架构图形库和驱动属性已核对", flush=True)
     record = {"profile": profile, "tag": TAGS[profile], "commit": commit, "metadata": metadata,
               "controller_commit": controller, "phase5": report,
               "files": {name: digest(result / name) for name in release_files(profile)}}

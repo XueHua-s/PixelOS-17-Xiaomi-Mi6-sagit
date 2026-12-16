@@ -10,6 +10,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
+from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import sagit_graphics as gpu
@@ -236,3 +237,41 @@ class Graphics(unittest.TestCase):
         (vendor / self.rel).write_bytes(b"wrong")
         with self.assertRaises(ValueError):
             gpu.verify_outputs(self.tree)
+
+    def test_vendor_reconstruction_keeps_transfer_order(self):
+        a, b = b"A" * gpu.BLOCK, b"B" * gpu.BLOCK
+        ranges = [(2, 3), (0, 1)]
+        dest = self.tree / "test.img"
+        gpu._restore(io.BytesIO(b + a), ranges, dest, 4 * gpu.BLOCK)
+        self.assertEqual(dest.read_bytes(), a + bytes(gpu.BLOCK) + b + bytes(gpu.BLOCK))
+        for i, bad in enumerate((a, a + b[:-1], a + b + b"x")):
+            with self.assertRaises(ValueError):
+                gpu._restore(io.BytesIO(bad), ranges, self.tree / str(i), 4 * gpu.BLOCK)
+
+    def test_invalid_ota_stops_before_decompression(self):
+        with ZipFile(io.BytesIO(), "w") as ota, patch.object(gpu.subprocess, "Popen") as proc:
+            ota.writestr("vendor.transfer.list", b"4\n1\n0\n0\nnew 2,0,1\n")
+            with self.assertRaisesRegex(ValueError, "缺少"):
+                gpu.verify_ota(ota, self.tree, self.tree)
+            ota.writestr("vendor.new.dat.br", b"")
+            with self.assertRaisesRegex(ValueError, "分区"):
+                gpu.verify_ota(ota, self.tree, self.tree)
+            proc.assert_not_called()
+
+    def test_image_legacy_and_debugfs_errors(self):
+        def read(argv, **kwargs):
+            op, name = argv[2].split()
+            if op == "stat":
+                return Mock(stdout=b"", stderr=name.encode() + b": File not found by ext2_lookup\n")
+            if name == "/build.prop":
+                return Mock(stdout=b"ro.hardware.egl=adreno\nro.hardware.vulkan=adreno\n")
+            return Mock(stdout=self.data[name[1:]])
+        with patch.object(gpu.subprocess, "run", side_effect=read):
+            gpu.verify_image(self.tree, self.tree / "vendor.img")
+            self.data[self.rel] = self.data[self.rel][::-1]
+            with self.assertRaisesRegex(ValueError, "内容或 ABI"):
+                gpu.verify_image(self.tree, self.tree / "vendor.img")
+        for out, err in ((b"Inode: 99", b""), (b"", b"I/O error")):
+            with patch.object(gpu.subprocess, "run", return_value=Mock(stdout=out, stderr=err)):
+                with self.assertRaisesRegex(ValueError, "旧 Vulkan"):
+                    gpu.verify_image(self.tree, self.tree / "vendor.img")

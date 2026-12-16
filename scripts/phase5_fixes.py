@@ -71,7 +71,8 @@ def committed(control, profile="baseline"):
     files = ["scripts/" + name for name in ("wsl2.py", "phase5_fixes.py", "apply_patches.py",
                                            "wsl_release.py", "flash_sagit.py", "build_wsl2.sh")]
     if profile == "tuned":
-        files.extend(["scripts/sagit_graphics.py", "scripts/sagit_graphics.json"])
+        files.extend(["scripts/sagit_graphics.py", "scripts/sagit_graphics.json",
+                      "scripts/verify_sideload.py", "scripts/check_partitions.py"])
     require(not git(control, "status", "--porcelain", "--untracked-files=all", "--", *paths, *files),
             "控制脚本或 Phase 5 补丁含未提交改动")
     with TemporaryDirectory() as temp:
