@@ -19,3 +19,5 @@ hardware/interfaces 557052f4f3c8bbf3175e4dc74d428a13f298ccc1 0012-unroll-health-
 vendor/qcom/opensource/power a6984e1ec7774cbd1956346b1f74d8b578138729 0013-power-use-sagit-panel-rate.patch
 kernel/xiaomi/msm8998 ae412bd1d48eadbe73395243cf7dd84989da61a3 0014-fix-workingset-shadow-tags.patch
 kernel/xiaomi/msm8998 dc94467e3d73e8c1a2167da6846936dc5d1a6815 0014-fix-workingset-shadow-tags.patch
+kernel/xiaomi/msm8998 ae412bd1d48eadbe73395243cf7dd84989da61a3 0015-fix-psi-window.patch
+kernel/xiaomi/msm8998 dc94467e3d73e8c1a2167da6846936dc5d1a6815 0015-fix-psi-window.patch

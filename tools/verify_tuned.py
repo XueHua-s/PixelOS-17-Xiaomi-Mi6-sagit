@@ -2,8 +2,10 @@
 """Check the tuned sources, including every applicable bring-up test."""
 from pathlib import Path
 import json
+import os
 import re
 import subprocess
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
@@ -176,8 +178,40 @@ def kernel_power():
     print("Freezer hooks, LMKD counters, zram compressor and wakeup filter checked.")
 
 
+def workingset_shadow():
+    directory = ROOT / "patches/phase5-bringup"
+    patch = directory / "0014-fix-workingset-shadow-tags.patch"
+    revisions = []
+    for line in (directory / "series").read_text().splitlines():
+        fields = line.partition("#")[0].split()
+        if fields[-1:] != [patch.name]:
+            continue
+        require(len(fields) == 3 and fields[0] == "kernel/xiaomi/msm8998" and
+                re.fullmatch("[0-9a-f]{40}", fields[1]), f"invalid workingset entry: {line}")
+        revisions.append(fields[1])
+    require(len(revisions) == len(set(revisions)) == 2, "expected two distinct workingset bases")
+    psi = "0015-fix-psi-window.patch"
+    entries = [line.partition("#")[0].split() for line in (directory / "series").read_text().splitlines()]
+    require([row for row in entries if row[-1:] == [psi]] ==
+            [["kernel/xiaomi/msm8998", rev, psi] for rev in revisions], "PSI bases mismatch")
+    kernel = KERNEL.resolve(strict=True)
+    env = os.environ.copy()
+    if sys.platform == "darwin":
+        volume = Path("/Volumes/sagit-kernel")
+        require(kernel.parent == volume and volume.is_mount(), "expected sagit-kernel volume")
+        # The harness creates its own disposable tree outside the kernel checkout.
+        env["TMPDIR"] = str(volume)
+    for revision in revisions:
+        print(f"Testing workingset shadow tags at {revision}", flush=True)
+        run(sys.executable, "-B", ROOT / "tools/test-workingset-shadow.py",
+            kernel, patch, "--base", revision, env=env)
+        run(sys.executable, "-B", ROOT / "tools/test-psi-window.py",
+            kernel, "--ref", revision, env=env)
+
+
 def main():
     base.run_checks(CHECKPOINT, platform, "patches/phase4-kernel/check-kernel.sh")
+    workingset_shadow()
     power()
     post_boot()
     memory()
