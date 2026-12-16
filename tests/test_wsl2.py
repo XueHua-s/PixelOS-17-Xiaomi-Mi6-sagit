@@ -649,7 +649,8 @@ class WslTest(unittest.TestCase):
                          "1b01b1a91c79d3ae07de5bf204ea5250e40be1ac7e26558da3ad7d7b809b4a48",
                          "718ff4a5dd6e31270b672d45395784eaf29f88d8ba2db776ee1068b4866dad40",
                          "958214051208c84acde93f3647b69420d9909febb8dbdfc23fa2173a00d4f47e",
-                         "6009bfbc1be3c04de79010a43884661b25f21abdf4198e88ba70b2a60461a626"):
+                         "6009bfbc1be3c04de79010a43884661b25f21abdf4198e88ba70b2a60461a626",
+                         "e877805f17f1c24bc6c594492831e9a14709ded5cbaca72a15ba47d733fca5f3"):
             with patch.object(flash, "verified_release", return_value=(identity, {})), \
                     self.assertRaisesRegex(ValueError, "禁止安装 " + identity):
                 flash.operate("sideload", "123", self.release, "baseline")
@@ -671,12 +672,15 @@ class WslTest(unittest.TestCase):
     @patch.object(sys.stdin, "isatty", return_value=True)
     def test_retired_release_remains_available_for_confirmed_temporary_boot(self, _, _read, run):
         with patch.object(flash, "BLOCKED_SIDELOAD", {self.hash}):
-            with patch("builtins.input", return_value="no"), self.assertRaisesRegex(ValueError, "未确认产物"):
-                flash.operate("boot", "123", self.release, "baseline")
-            run.assert_not_called()
-            with patch("builtins.input", return_value=self.hash[:12]):
-                flash.operate("boot", "123", self.release, "baseline")
-        run.assert_called_once_with(["fastboot", "-s", "123", "boot", self.release / "boot.img"], check=True)
+            for action in ("boot", "recovery"):
+                run.reset_mock()
+                with patch("builtins.input", return_value="no"), self.assertRaisesRegex(ValueError, "未确认产物"):
+                    flash.operate(action, "123", self.release, "baseline")
+                run.assert_not_called()
+                with patch("builtins.input", return_value=self.hash[:12]):
+                    flash.operate(action, "123", self.release, "baseline")
+                run.assert_called_once_with(["fastboot", "-s", "123", "boot", self.release / f"{action}.img"],
+                                            check=True)
 
     @patch.object(flash.time, "sleep")
     @patch.object(flash.subprocess, "run")
