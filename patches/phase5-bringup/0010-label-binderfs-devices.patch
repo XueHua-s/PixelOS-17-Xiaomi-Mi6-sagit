@@ -1,0 +1,96 @@
+From 821b28d312485dacca26838499045b2a63ac22ea Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Wed, 16 Dec 2026 18:04:06 +0800
+Subject: [PATCH] selinux: use policy genfs labels for individual binderfs
+ nodes
+
+The 4.4 mount hook misses the filesystem name "binder". That leaves
+every node with the superblock SID even when the loaded policy has
+distinct entries for binder, hwbinder, vndbinder and binder_logs.
+
+Backport the binder SE_SBGENFS flag using the corrected filesystem
+name. Use the superblock on the dentry directly during instantiation.
+Both mount-time deferred inode initialization and later additions
+continue to use the regular SELinux genfs lookup.
+
+On binderfs only, require a path component boundary for a match.
+A raw prefix would otherwise label binder-control as /binder. Keep
+the policy's longest matching class/path rule, subtree labels and
+root fallback. Do not change the prefix semantics of other filesystems,
+access rules, SELinux enforcement or device modes.
+
+AArch64 object checks cover hooks, services, binderfs and dcache on
+the sagit bring-up and tuned configurations. Device validation pending.
+
+Backport-of: 7a4b51947475a7f67e2bd06c4a4c768e2e64a975 (per-file genfs)
+Backport-of: a20456aef80fa6dda500b46c4bd04e39135097c6 (binder fs name)
+Original-author: Hridya Valsaraju <hridya@google.com>
+Original-ack: Jeff Vander Stoep <jeffv@google.com>
+Original-ack: Mark Salyzyn <salyzyn@android.com>
+Original-ack: Stephen Smalley <sds@tycho.nsa.gov>
+Original-sign-off: Paul Moore <paul@paul-moore.com>
+---
+ security/selinux/hooks.c       |  3 ++-
+ security/selinux/ss/services.c | 20 ++++++++++++++++----
+ 2 files changed, 18 insertions(+), 5 deletions(-)
+
+diff --git a/security/selinux/hooks.c b/security/selinux/hooks.c
+index 3cbc7de45816a24fb2ec9407df15d38fb92b1f0d..cab5e141a73e17bf5f019c64b735feb8f41a17c7 100644
+--- a/security/selinux/hooks.c
++++ b/security/selinux/hooks.c
+@@ -823,6 +823,7 @@ static int selinux_set_mnt_opts(struct super_block *sb,
+ 	    !strcmp(sb->s_type->name, "tracefs") ||
+ 	    !strcmp(sb->s_type->name, "sysfs") ||
+ 	    !strcmp(sb->s_type->name, "pstore") ||
++	    !strcmp(sb->s_type->name, "binder") ||
+ 	    !strcmp(sb->s_type->name, "bpf"))
+ 		sbsec->flags |= SE_SBGENFS;
+ 
+@@ -1337,7 +1338,7 @@ static int selinux_genfs_get_sid(struct dentry *dentry,
+ 				 u32 *sid)
+ {
+ 	int rc;
+-	struct super_block *sb = dentry->d_inode->i_sb;
++	struct super_block *sb = dentry->d_sb;
+ 	char *buffer, *path;
+ 
+ 	buffer = (char *)__get_free_page(GFP_KERNEL);
+diff --git a/security/selinux/ss/services.c b/security/selinux/ss/services.c
+index f32d800afae608071854a8999f0e130f9d13e19e..290e189266a0f22739e26abd8a4a8a8c44690a35 100644
+--- a/security/selinux/ss/services.c
++++ b/security/selinux/ss/services.c
+@@ -2484,7 +2484,8 @@ static inline int __security_genfs_sid(const char *fstype,
+ 				       u16 orig_sclass,
+ 				       u32 *sid)
+ {
+-	int len;
++	const bool binderfs = !strcmp(fstype, "binder");
++	size_t len;
+ 	u16 sclass;
+ 	struct genfs *genfs;
+ 	struct ocontext *c;
+@@ -2507,10 +2508,21 @@ static inline int __security_genfs_sid(const char *fstype,
+ 		goto out;
+ 
+ 	for (c = genfs->head; c; c = c->next) {
++		if (c->v.sclass && sclass != c->v.sclass)
++			continue;
+ 		len = strlen(c->u.name);
+-		if ((!c->v.sclass || sclass == c->v.sclass) &&
+-		    (strncmp(c->u.name, path, len) == 0))
+-			break;
++		if (strncmp(c->u.name, path, len))
++			continue;
++
++		/*
++		 * Binder device names share prefixes with unrelated nodes.
++		 * Match a complete component so /binder cannot label
++		 * /binder-control. Keep directory rules and the root fallback.
++		 */
++		if (binderfs && len && c->u.name[len - 1] != '/' &&
++		    path[len] && path[len] != '/')
++			continue;
++		break;
+ 	}
+ 
+ 	rc = -ENOENT;
