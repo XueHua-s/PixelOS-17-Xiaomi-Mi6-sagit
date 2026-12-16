@@ -1,8 +1,26 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-17 · Phase 1 第五套基线停在开机动画，第六套基线正在构建
+2026-12-17 · Phase 1 第六套基线已签名，正在准备真机安装
 
-第五套的安装和读回成功，启动失败。现已禁止安装前五套基线。进入桌面、Wi-Fi、触控与声音均待验证。优化版尚未构建。
+第五套安装后停在开机动画。第六套修复了电源服务的链接错误。前五套均已停用。进入桌面、Wi-Fi、触控与声音仍待用户确认，优化版尚未构建。
+
+## 第六套签名基线
+
+Windows x64 上的 WSL2 于 00:06:31 开始增量构建，01:19:59 完成签名，01:20:31 完成成品检查。时间均为 UTC+8。以 `checkpoint-phase1-bringup` 为基础，由主控 [677771b](https://github.com/XueHua-s/pixelos-sagit/commit/677771b203662f90cfd35ed4156787aebd98bfcf) 应用 13 份兼容补丁。补丁集 SHA-256 为 `741a9848de5d39b005d45f0182cd03861f14b27c6433879268f578cd27a5b71a`。系统、OTA 与 Recovery 的增量号均为 `1797440888`。系统为 Android 17、SDK 37、`userdebug`、`release-keys`。
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `PixelOS_sagit-17.0-baseline.zip` | 2,213,253,653 | `798376608e2146efef6b9ab35de7e2500c4768c2072dfc8c6a3c6ba3fc33260c` |
+| `boot.img` | 16,265,216 | `0e81d8dcbaf4fd3698afb340fce4c2b7ad379c0cbc7161307603b2d2d6467275` |
+| `recovery.img` | 30,351,360 | `9c85179db78e280f6604530cdd1d6d2a89317814ea105740bc5fc689dd8bbf1a` |
+| `release.json` | 4,680 | `e877805f17f1c24bc6c594492831e9a14709ded5cbaca72a15ba47d733fca5f3` |
+| `releasekey.x509.pem` | 1,135 | `3fd82c055b4863953bc76cde7fb0ee486696bd0f2567f16abd8ff7138edbb231` |
+| `manifest.xml` | 295,965 | `1fe0ddcb0c18e0c0f57bd9e4469e5bf61c72ea5e2d6f7fd771ac3ac1b9d16f37` |
+
+- **签名和交付**　已核对 WSL2 的 `~/pixelos-17/releases/baseline/`、Windows 的 `%USERPROFILE%\sagit-export\baseline\` 和 Mac 上的刷机文件。整包 CMS、ZIP CRC、VINTF 与设备、固件断言检查通过。签名密钥卷已关闭。
+- **镜像**　按签名包的转移表重建 system 和 vendor，均通过 `e2fsck -fn`。按 4 KiB 块计，system 已用 969,652 / 1,310,720，vendor 已用 114,373 / 212,992。第五套与第六套的 boot 完全相同。第六套 Recovery 和 boot 包含的内核及设备树 SHA-256 均为 `89a4aa28bee30d9abe42b2854b8611e840d2bb9f3862631a9112f9de14f6520f`。包内供电事件过滤器、预编译策略和电源服务分别与本次构建产物逐字节一致。
+- **电源服务**　新版 `android.hardware.power-service-qti` 的 SHA-256 为 `8106ee807f539cfbc294561a62453dfc46f42bde58b1844fb702943ecb5d99c9`。已核对 13 项直接依赖和 129 个强导入符号。相同的真机临时环境中，旧程序报告缺少显示库，新程序的 `linker64 --list` 返回 0。对 1,061 个 vendor 和 ODM 文件的复查中，9,313 项直接依赖全部找到。仍需在正常系统检查服务注册和运行状态。
+- **安装准备**　已再次核对原机 boot、recovery、system 和 cust 四份机外备份的 SHA-256。这些备份不含个人数据。刷机包沿用原有分区布局，更新脚本不含清除 userdata 或单独刷写固件的指令。01:49:43 通过 Fastboot 临时引导第六套 Recovery，传输和启动均返回 OKAY，约 9 秒后 USB 出现 ADB 接口。
 
 ## 优化版内存扩展
 
