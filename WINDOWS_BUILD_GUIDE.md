@@ -233,6 +233,17 @@ python3 -B scripts/flash_sagit.py sideload --serial SERIAL --profile baseline --
 
 **开始安装前先验证数据与回退准备。** 备份并核实能够恢复照片、应用和聊天记录。启动镜像、恢复镜像及系统分区的副本都不含这些内容。先核实固件、设备布局、回退路径、配套 Recovery 和签名。可用[内存测试](tools/fscrypt/README.md)检查配额及加密读写。确需迁移时，须在获得单独的清除授权后才能手动选择 Factory reset → Format data/factory reset → Format data。此操作会清空内部存储和缓存。不要选择 Format system partition。检查提示和新的 F2FS 超级块后，再继续安装。签名或版本检查失败时停止并保存日志。
 
+### 同一设备上的保留数据升级
+
+已使用本项目签名基线且 userdata 为 F2FS、文件加密为 v1 的手机，不执行上面的迁移步骤。先确认已备份需要保留的个人数据，且保留已验证的原系统、boot 和 Recovery。以下离线检查在进入 Recovery 前执行。两份清单的 SHA-256 应取自对应的 WSL2 构建记录，`CURRENT` 和 `NEXT` 是两个独立的发布目录。基线升级到新基线时改用 `--profile baseline`。
+
+```bash
+python3 -B scripts/check_upgrade.py --current "$CURRENT" --target "$NEXT" \
+  --current-id "$CURRENT_SHA256" --target-id "$NEXT_SHA256" --profile tuned
+```
+
+工具逐项核对文件、证书、版本、完整包转移表、内置 boot 与更新程序。逐字匹配已经审查的更新脚本，仅允许日期、时间戳和产品标识在限定格式内变化。固定写入目标为 system、cust 和 boot。允许删除可重建的 `/data/system/package_cache`。新版本脚本、更新程序或签名变化均需重新审核。此检查不执行 ADB 操作，也不能替代 WSL2 和 Recovery 的整包验签。另须比对实际 fstab、当前系统增量号、两处 F2FS 标识和启动控制块。发现要求清除数据或无法解密时，留在 Recovery 保存日志，禁止选择恢复出厂或格式化。
+
 ### 配套 Recovery 与传包
 
 1. 两种主机都先通过只读命令核实 `sagit`。临时启动只调用 `fastboot boot`。在同次发布的 PixelOS Recovery 内启用 ADB，停在菜单。不要选择 Reboot to recovery，临时引导的环境会在重启时消失。
