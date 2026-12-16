@@ -123,11 +123,19 @@ wsl.exe -d Ubuntu-24.04 -u sagit --exec findmnt -M /home/sagit/.sagit-release-ke
 
 ## 3. USB 验机和安装
 
-**停用首次签名包**。清单 SHA-256 以 `a2382e4da0ea` 开头的版本会在启动时崩溃。见[真机排错记录](DELIVERY_REPORT.md#真机启动排错)。只使用经过实机临时启动、完整签名校验且包含 0008 和 0009 修复的同次发布产物。临时启动只用于诊断的 TWRP 3.7.0_9-0 实测不支持 F2FS。
+**以下三套旧包均已停用。** 以 `release.json` 的 SHA-256 前 12 位识别。
+
+| 清单哈希前缀 | 停用原因 |
+| --- | --- |
+| `a2382e4da0ea` | bionic 初始化失败，内核崩溃 |
+| `1b01b1a91c79` | Binder 节点标签错误，服务反复重启 |
+| `718ff4a5dd6e` | 缺少 F2FS 项目配额回调，用户与组的配额也会停用 |
+
+详见[真机排错记录](DELIVERY_REPORT.md#真机启动排错)。应同时包含 0008 至 0011 兼容修复，核对同一套签名产物及完整哈希。临时启动的 TWRP 3.7.0_9-0 实测没有 F2FS 支持，只用于读取崩溃记录。
 
 **先核实备份、设备与恢复能力。** 仅适用已解锁的小米 6 `sagit`，先准备可恢复的旧系统、经过验证的机外个人数据备份、充足电量和可靠 USB 连接。固件要求 MIUI 9.5.16 或更新，并须通过包内的 `TZ.BF.4.0.6-00178` 检查。遇到不匹配或签名错误时停止，不移除断言或关闭验签。
 
-本机保留物理非 A/B 分区，system 为 5120 MiB，vendor 使用 832 MiB 的 cust，boot 和 recovery 各 64 MiB。没有 super、动态分区转换或 GPT 改写步骤。若设备已被改分区，先停止并核实实际布局。原版 ext4/ICE 的 userdata 迁移到本版 F2FS 和 fscrypt v1 需要在兼容 recovery 中**单独确认并手动格式化数据**，这会清空内部存储。使用真实分区尺寸、4 KiB、project quota，保持 casefold、压缩和 packed SSA 关闭。已有兼容数据布局且签名一致时不要例行格式化。脚本不会格式化、解锁、改分区、直接写入镜像或自动重启。
+本机保留物理非 A/B 分区，system 为 5120 MiB，vendor 使用 832 MiB 的 cust，boot 和 recovery 各 64 MiB。没有 super、动态分区转换或 GPT 改写步骤。若设备已被改分区，先停止并核实实际布局。本次实测的 ext4、fscrypt v2 数据分区迁移到本版 F2FS 和 fscrypt v1 需要在兼容 recovery 中**单独确认并手动格式化数据**，这会清空内部存储。使用真实分区尺寸、4 KiB、project quota，保持 casefold、压缩和 packed SSA 关闭。已有兼容数据布局且签名一致时不要例行格式化。脚本不会格式化、解锁、改分区、直接写入镜像或自动重启。
 
 USB 主机安装 [Android Platform Tools](https://developer.android.com/tools/releases/platform-tools) 和 Python 3.9 或更新版本，确认能直接运行 `adb` 和 `fastboot`。选择下面一套主机流程。执行脚本时只用可信主控仓的 `scripts/flash_sagit.py`。
 
@@ -149,7 +157,7 @@ py -3 .\flash_sagit.py boot --serial SERIAL --profile baseline --release .\basel
 py -3 .\flash_sagit.py recovery --serial SERIAL --profile baseline --release .\baseline
 ```
 
-手机进入兼容且支持 ADB shell 的 recovery 后，先停留在主菜单。使用此时 `adb devices` 列出的序列号。
+手机进入兼容且支持 ADB shell 的 recovery 后，先在 Advanced 中选择 Enable ADB，回到主菜单。每次重新临时启动后都要复核连接。使用此时 `adb devices` 列出的序列号。
 
 ```powershell
 adb devices
@@ -189,7 +197,9 @@ adb devices
 python3 -B scripts/flash_sagit.py sideload --serial SERIAL --profile baseline --release "$DEST/baseline"
 ```
 
-两种主机都先通过只读命令核实 `sagit`。临时启动只调用 `fastboot boot`。安装时，先在交互终端确认 recovery 兼容和机外备份，再输入清单哈希前 12 位。**收到提示后**才在 recovery 选择 Apply update from ADB，脚本复核同一序列号处于 sideload 状态后执行 `adb sideload`。主菜单必须能提供 ADB shell，内核必须在 `/proc/filesystems` 列出 F2FS。部分小米 6 临时引导时 `ro.bootmode` 为 `unknown`。此时脚本还会检查 ADB 的 `recovery` 状态、正在运行的 recovery 服务、同次发布的增量版本和 `/system/etc/security/otacerts.zip` 内的发布证书。任一失败都停止安装。核对 recovery 最终安装结果，成功后手动重启。
+**开始安装前先验证数据与回退准备。** 备份并核实能够恢复照片、应用和聊天记录。启动镜像、恢复镜像及系统分区的副本都不含这些内容。先核实固件、设备布局、回退路径、配套 Recovery 和签名。可用[内存测试](tools/fscrypt/README.md)检查配额及加密读写。确需迁移时，须在获得单独的清除授权后才能手动选择 Factory reset → Format data/factory reset → Format data。此操作会清空内部存储和缓存。不要选择 Format system partition。检查提示和新的 F2FS 超级块后，再继续安装。签名或版本检查失败时停止并保存日志。
+
+两种主机都先通过只读命令核实 `sagit`。临时启动只调用 `fastboot boot`。安装时，先在交互终端确认 recovery 兼容和机外备份，再输入清单哈希前 12 位。**收到提示后**才在 recovery 选择 Apply update from ADB，脚本复核同一序列号处于 sideload 状态后执行 `adb sideload`。主菜单必须能提供 ADB shell，内核必须在 `/proc/filesystems` 列出 F2FS。部分小米 6 临时引导时 `ro.bootmode` 为 `unknown`。此时脚本还会检查 ADB 的 `recovery` 状态、正在运行的 recovery 服务、同次发布的增量版本和 `/system/etc/security/otacerts.zip` 内的发布证书。脚本还会连续四次检查强制访问控制、netlink 扩展权限、服务管理器与电池健康服务，间隔两秒，完成交互确认后再检查一次。任一失败都停止安装。核对 recovery 最终安装结果，成功后手动重启。
 
 ## 4. 真机验收与调优版
 
