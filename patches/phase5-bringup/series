@@ -22,3 +22,4 @@ kernel/xiaomi/msm8998 dc94467e3d73e8c1a2167da6846936dc5d1a6815 0014-fix-workings
 kernel/xiaomi/msm8998 ae412bd1d48eadbe73395243cf7dd84989da61a3 0015-fix-psi-window.patch
 kernel/xiaomi/msm8998 dc94467e3d73e8c1a2167da6846936dc5d1a6815 0015-fix-psi-window.patch
 external/ant-wireless/ant_client 846dbb2d61e119b9fd8faa0dfafe5a4f33bbd785 0016-ant-private-receiver.patch
+vendor/pixel/gms 7feb3322ac4a0849f32d8b95e565e73cf6774a20 0017-sagit-gms-core-apk.patch
