@@ -1,10 +1,22 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-16 · Phase 1 第五套基线已显示 PixelOS 开机动画，待桌面与硬件验收
+2026-12-17 · Phase 1 第五套基线停在开机动画，第六套基线正在构建
 
-第五套基线已装入小米 6，Recovery 返回状态 0。boot、system 和 vendor 的数据校验通过。正常重启后，用户确认屏幕已从 MI 标志进入 PixelOS 开机动画。前四套基线均已停用。进入桌面、Wi-Fi、触控与声音仍待用户确认。Phase 2 至 4 已完成源码开发和静态检查，优化版构建尚未启动。
+第五套的安装和读回成功，启动失败。现已禁止安装前五套基线。进入桌面、Wi-Fi、触控与声音均待验证。优化版尚未构建。
 
-## 第五套签名基线
+## 开机动画与电源服务
+
+第五套在 23:42 正常重启，约 15 分钟后仍显示动画。随后经 Fastboot 临时引导同版 Recovery，核对产品、增量号及发布证书，保存了内核与 Android 两段崩溃记录。原始记录仅保留在本机。
+
+- Android 留存的 4,565 条记录中有 30 条相同的致命链接错误。`android.hardware.power-service-qti` 缺少 `vendor.qti.hardware.display.config-V12-ndk.so`。内核日志中 `vendor.power` 有 38 次以状态 1 退出的记录。系统主线程停在 `PowerManagerService.nativeInit`，看门狗记录了 67 秒阻塞并终止系统进程。
+- [检查程序](tools/check_vendor_deps.py)从实际打包清单筛选出 538 个 32 位、523 个 64 位的 vendor 和 ODM 程序及库，9,314 条直接依赖与 `readelf -dW` 逐项一致。唯一缺失的是上述 64 位库。扫描不覆盖 4 个未展开的 APEX、动态加载和符号版本。
+- [0013](patches/phase5-bringup/0013-power-use-sagit-panel-rate.patch) 针对 msm8998 的 HIDL 显示栈，用小米 6 两款面板共有的 60 Hz 初始化刷新率列表，移除该分支对未随包安装的 AIDL 显示客户端的依赖。保留 IPower、性能提示会话、游戏接口和其他平台的动态查询。主控 [677771b](https://github.com/XueHua-s/pixelos-sagit/commit/677771b203662f90cfd35ed4156787aebd98bfcf) 已核验补丁可应用于基线与优化版。
+- 在第五套 Recovery 的 tmpfs 中，用 18 个库和旧版电源程序运行 `linker64 --list`，重现同名库缺失。检查未启动第二个 HAL 进程，未写入系统分区。该检查只涉及所给库集的链接，仍需在正常系统核对 IPower 注册、系统服务稳定性和硬件功能。
+- 音频已加载 primary 接口，存在其他音频配置告警。网络日志出现 CONNMARK 警告，实机内核启用了对应目标和匹配模块。仍需确认双栈规则、Wi-Fi 关联、地址获取、DNS 和实际播放效果。
+
+[刷机脚本 f00e1fb](https://github.com/XueHua-s/pixelos-sagit/commit/f00e1fb39f985ca21905431df0fc613d6b981e86) 的 SHA-256 为 `1e636d45cbb7096ba84629bded2d519520779711537fc912006ed47daca36528`。它拒绝前五套卡刷包，保留只读检查和确认后的临时引导。
+
+## 已停用的第五套签名基线
 
 Windows x64 上的 WSL2 于 2026-12-16 22:15:29（UTC+8）完成增量构建。使用 `checkpoint-phase1-bringup`、主控 [4e2487e](https://github.com/XueHua-s/pixelos-sagit/commit/4e2487e4ec62e744af1410cdaa395858a7168e59) 和 12 份兼容补丁。WSL2 的 `~/pixelos-17/releases/baseline/` 与 Windows 的 `%USERPROFILE%\sagit-export\baseline\` 已分别核验。第四套转入归档。使用 [b379a7c](https://github.com/XueHua-s/pixelos-sagit/commit/b379a7c7154e4300e286be8cca640e3f2c30b81a) 更新后的 `flash_sagit.py`，脚本 SHA-256 为 `9c0271887a18f03bf09e674965bcb5e1f9e8437f1db6a53752bd31df1f0f7f5b`。
 

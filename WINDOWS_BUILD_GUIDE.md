@@ -123,7 +123,7 @@ wsl.exe -d Ubuntu-24.04 -u sagit --exec findmnt -M /home/sagit/.sagit-release-ke
 
 ## 3. USB 验机和安装
 
-**以下四套旧包均已停用。** 以 `release.json` 的 SHA-256 前 12 位识别。
+**以下五套旧包均已停用。** 以 `release.json` 的 SHA-256 前 12 位识别。
 
 | 清单哈希前缀 | 停用原因 |
 | --- | --- |
@@ -131,8 +131,15 @@ wsl.exe -d Ubuntu-24.04 -u sagit --exec findmnt -M /home/sagit/.sagit-release-ke
 | `1b01b1a91c79` | Binder 节点标签错误，服务反复重启 |
 | `718ff4a5dd6e` | 缺少 F2FS 项目配额回调，用户与组的配额也会停用 |
 | `958214051208` | 安装后停在 MI 标志，强制加载的供电事件过滤器含 4.4 不支持的循环 |
+| `6009bfbc1be3` | 电源服务缺少显示客户端库，启动看门狗反复终止系统进程 |
 
-详见[真机排错记录](DELIVERY_REPORT.md#真机启动排错)和[过滤器复核](DELIVERY_REPORT.md#首次启动与供电事件过滤器)。应同时包含 0008 至 0012 兼容修复，核对同一套签名产物及完整哈希。使用包含 `b379a7c` 的新版刷机脚本，确认脚本哈希与交付报告一致。临时启动的 TWRP 3.7.0_9-0 实测没有 F2FS 支持，只用于读取崩溃记录。
+详见[真机排错记录](DELIVERY_REPORT.md#真机启动排错)和[过滤器复核](DELIVERY_REPORT.md#首次启动与供电事件过滤器)。应同时包含 0008 至 0013 兼容修复，核对同一套签名产物及完整哈希。使用包含 `f00e1fb` 的新版刷机脚本，确认脚本哈希与交付报告一致。临时启动的 TWRP 3.7.0_9-0 实测没有 F2FS 支持，只用于读取崩溃记录。
+
+构建后，在 WSL2 主控仓运行以下检查。对照[电源服务故障记录](DELIVERY_REPORT.md#开机动画与电源服务)，发现缺失、位宽错误或可见性待核实时先停止安装。直接依赖通过后仍需真机启动验证。
+
+```bash
+python3 -B tools/check_vendor_deps.py ~/pixelos-17/baseline/source/out/target/product/sagit --strict
+```
 
 如果手机已经用第四套 Recovery 格式化为对应的 F2FS，更新同一签名、同一布局的修复版时，先核实文件系统和备份，**跳过恢复出厂设置**。若 `adb devices` 显示 `unauthorized`，在 PixelOS Recovery 里选 Advanced → Enable ADB，等状态变为 `recovery` 再执行预检。若首次启动停在 MI 标志，优先保留 `/sys/fs/pstore/` 中的记录，避免重复重启。供电事件的[回归测试](tools/health-filter/README.md)分别验证加载和实际过滤行为，正常开机后还应核对 `bpf.progs_loaded`、`sys.boot_completed` 与电池状态更新。
 
