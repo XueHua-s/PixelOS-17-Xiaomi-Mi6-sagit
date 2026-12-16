@@ -1,0 +1,118 @@
+From 568db6d9462e608df57a7661fbcf1db74a0c6436 Mon Sep 17 00:00:00 2001
+From: Sagit Build <sagit-build@localhost>
+Date: Thu, 17 Dec 2026 00:05:43 +0800
+Subject: [PATCH] power: avoid the optional DisplayConfig AIDL dependency on
+ sagit
+
+The msm8998 display stack uses HIDL. Linking an optional AIDL refresh rate query to an uninstalled V12 client prevents the dynamic loader from starting IPower. The system server watchdog then fires in PowerManagerService.nativeInit.
+
+Use the 60 Hz rate of both sagit panels for this query. Keep IPower, hint sessions and vendor mode extensions intact. Preserve the dynamic query on other display namespaces and compile the fuzzer with the same choice.
+---
+ Android.bp           | 22 ++++++++++------------
+ PowerHintSession.cpp |  8 ++++++++
+ 2 files changed, 18 insertions(+), 12 deletions(-)
+
+diff --git a/Android.bp b/Android.bp
+index 00bde6a6c62af7e18c1376b31355387a4bfaa7fe..1ab4266da3f933837c7f5b327c0aaf56dd2a55ef 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -4,11 +4,12 @@ cc_library_headers {
+     export_include_dirs: ["."],
+ }
+ 
+-// The non-QSSI msm8998 display tree only exports the legacy HIDL interface.
+-// PowerHintSession also builds against the optional DisplayConfig AIDL client.
+-msm8998_display_aidl = [
+-    "//vendor/qcom/opensource/commonsys-intf/display:vendor.qti.hardware.display.config-V12-ndk",
+-]
++// Both sagit panels are fixed at 60 Hz. The msm8998 composer exports
++// DisplayConfig over HIDL only. Keep the optional AIDL client off this path.
++sagit_panel_cflags = select(soong_config_variable("qtidisplay", "headers_namespace"), {
++    "hardware/qcom-caf/msm8998/display": ["-DQTI_POWER_FIXED_REFRESH_HZ=60"],
++    default: [],
++})
+ 
+ cc_binary {
+     name: "android.hardware.power-service-qti",
+@@ -21,7 +22,7 @@ cc_binary {
+ 
+     vintf_fragments: ["power.xml"],
+ 
+-    cflags: [
++    cflags: sagit_panel_cflags + [
+         "-Wall",
+         "-Wextra",
+         "-Werror",
+@@ -84,7 +85,7 @@ cc_binary {
+         any @ flag_val: ["//" + flag_val + ":libdisplayconfig.qti"],
+         default: [],
+     }) + select(soong_config_variable("qtidisplay", "headers_namespace"), {
+-        "hardware/qcom-caf/msm8998/display": msm8998_display_aidl,
++        "hardware/qcom-caf/msm8998/display": [],
+         any @ flag_val: ["//" + flag_val + ":vendor.qti.hardware.display.config-V12-ndk"],
+         default: [],
+     }),
+@@ -105,7 +106,7 @@ cc_fuzz {
+     ],
+     vendor: true,
+ 
+-    cflags: [
++    cflags: sagit_panel_cflags + [
+         "-Wno-unused-parameter",
+         "-Wno-unused-variable",
+     ] + select(soong_config_variable("qtipower", "interaction_boost"), {
+@@ -141,10 +142,7 @@ cc_fuzz {
+         "libbinder_ndk",
+         "libbinder",
+         "libclang_rt.ubsan_standalone",
+-    ] + select(soong_config_variable("qtidisplay", "headers_namespace"), {
+-        "hardware/qcom-caf/msm8998/display": msm8998_display_aidl,
+-        default: [],
+-    }),
++    ],
+ 
+     static_libs: [
+         "libbinder_random_parcel",
+diff --git a/PowerHintSession.cpp b/PowerHintSession.cpp
+index 0b04feeacf26784a4d3d9ce6e8cc082ea2912798..b9a541aba0aa65067fffe69ea8ac0cf01e1c9819 100644
+--- a/PowerHintSession.cpp
++++ b/PowerHintSession.cpp
+@@ -6,7 +6,9 @@
+ #define LOG_TAG "QTI PowerHAL"
+ 
+ #include "PowerHintSession.h"
++#ifndef QTI_POWER_FIXED_REFRESH_HZ
+ #include <aidl/vendor/qti/hardware/display/config/IDisplayConfig.h>
++#endif
+ #include <android-base/logging.h>
+ #include <android/binder_manager.h>
+ #include <dlfcn.h>
+@@ -17,8 +19,10 @@
+ #include "performance.h"
+ #include "utils.h"
+ 
++#ifndef QTI_POWER_FIXED_REFRESH_HZ
+ using aidl::vendor::qti::hardware::display::config::DisplayType;
+ using aidl::vendor::qti::hardware::display::config::IDisplayConfig;
++#endif
+ 
+ #define VENDOR_FEEDBACK_WORKLOAD_TYPE 0x00001601
+ #define VENDOR_FEEDBACK_TOPAPP_NAME 0x00001611
+@@ -208,6 +212,9 @@ bool initTopAppInfo(std::string& topAppName) {
+ }
+ 
+ void initSupportedFps(std::vector<int32_t>& supportedFps) {
++#ifdef QTI_POWER_FIXED_REFRESH_HZ
++    supportedFps = {QTI_POWER_FIXED_REFRESH_HZ};
++#else
+     ndk::SpAIBinder binder(AServiceManager_checkService(
+             "vendor.qti.hardware.display.config.IDisplayConfig/default"));
+     if (binder.get() == nullptr) {
+@@ -228,6 +235,7 @@ void initSupportedFps(std::vector<int32_t>& supportedFps) {
+     std::sort(supportedFps.begin(), supportedFps.end());
+     LOG(INFO) << "Supported display refresh rates: "
+               << printValues(supportedFps, static_cast<int>(supportedFps.size()));
++#endif
+ }
+ 
+ PowerHintSessionImpl::PowerHintSessionImpl(int32_t tgid, int32_t uid,
