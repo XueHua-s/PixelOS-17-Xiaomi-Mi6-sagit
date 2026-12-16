@@ -47,7 +47,8 @@
 - 保留 v1 freezer，加入 v2 冻结、状态和迁移支持。Cached Apps Freezer 默认启用，防抖 5 秒。静止未充电的深度休眠预算为 195–255 秒，保留运动、定位、通话等例外。极限档见资源注释。
 - 精确过滤五类网络唤醒源。保留 GMS 推送与数据白名单，恢复普通后台定位限速。可用 `tools/gms_idle.py` 在获授权的设备测试移除和恢复 Doze 豁免。极限设置可能延迟推送。实际命中数和消息到达率须实测。
 - 3 GiB 逻辑 ZRAM，默认 LZ4，可选 ZSTD。交换激活后设置 swappiness=100、page-cluster=0、vfs_cache_pressure=50。用户态 lmkd 使用 PSI，禁用旧 LMK。ART 默认 speed-profile。因内核回收和 memcg 差异，暂不引入 MGLRU。
-- 原有图形库的 40 个文件在 WSL2 做哈希校验。GPU 采用原厂 v1 650 MHz、v2/v2.1 710 MHz 上限，Adreno Idler 处理持续低负载。KGSL 检查电源档位、索引和节流分支。没有额外超频档。
+- 基线 40 项图形文件在 WSL2 按原清单校验。优化版的 [0109 和 0110](tools/gpu/README.md) 选用 Pixel 2 的 Adreno V490，将 Vulkan 从 1.1.87 升至 1.1.128，并补齐 32 位 Vulkan。保留显示合成、OpenCL、C2D 和固件。真机独立进程已跑通两种架构的 GLES 和 Vulkan，尚无整机帧率或功耗数据。
+- GPU 采用原厂 v1 650 MHz、v2/v2.1 710 MHz 上限，Adreno Idler 处理持续低负载。KGSL 检查电源档位、索引和节流分支。没有额外超频档。
 - 保留硬件、厂商温控和 BCL。附加用户态限制日常 75/80°C，游戏 80/85°C，降温滞回 5°C。只在原有大核上限内收紧，移除关机充电静态锁核。硬件断电阈值待厂商资料核实。
 - schedutil + PELT、cpuset、schedtune。4.4 的 HMP 调度核心与现代 Uclamp 差异较大，沿用组策略。小核输入加速 60 ms。UFS 单队列 BFQ，关闭 iostats 与 add_random。网络默认 BBR 与 fq_codel，支持发送节奏控制。60 Hz 早期 GL 应用/SF 相位为 2/3 ms。logd 限制应用 MAIN 详细和调试消息。两项独立编译试验默认关闭，见[选项和回退](patches/phase3-kernel/README.md)。
 
