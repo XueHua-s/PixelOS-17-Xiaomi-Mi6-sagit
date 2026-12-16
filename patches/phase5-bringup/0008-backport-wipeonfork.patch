@@ -1,0 +1,230 @@
+From 377e84921cb0e68d53272f32967225257c41d3ba Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Wed, 16 Dec 2026 17:03:11 +0800
+Subject: [PATCH] mm: backport MADV_WIPEONFORK and MADV_KEEPONFORK to 4.4
+
+Android 17 bionic requires MADV_WIPEONFORK for arc4random state.
+Preserve the private anonymous mapping and the flag in descendants.
+Leave the child without inherited PTEs, swap entries or anon_vma,
+so first access uses the normal zero-fill anonymous fault path.
+MADV_KEEPONFORK restores normal inheritance on later forks.
+
+Adapt the Linux implementation and its deferred anon_vma fix to the
+4.4 mmap_sem, VMA split/merge and fork paths. Reject special mappings
+with their own fault semantics. Use the free 0x00800000 VMA bit since
+this tree still needs VM_ARCH_2 for x86 MPX. Expose wf in smaps.
+
+Based-on: d2cd9ede6e193dd7d88b6d27399e96229a551b19 (mm,fork: introduce MADV_WIPEONFORK)
+Based-on: 93949bb21b52aae924fd26f9775c8655dd9e885e (mm: don't prepare anon_vma if vma has VM_WIPEONFORK)
+Reference: c02c30093254189a6ef55fed415a4ffb55a74cdf (mm/madvise.c: add description for MADV_WIPEONFORK and MADV_KEEPONFORK)
+Original-author: Rik van Riel <riel@redhat.com>
+Original-author: Li Xinhai <lixinhai.lxh@gmail.com>
+Original-author: Yang Shi <yang.s@alibaba-inc.com>
+Original-review: Mike Kravetz <mike.kravetz@oracle.com>
+Original-ack: Kirill A. Shutemov <kirill.shutemov@linux.intel.com>
+Original-sign-off: Andrew Morton <akpm@linux-foundation.org>
+Original-sign-off: Linus Torvalds <torvalds@linux-foundation.org>
+---
+ Documentation/filesystems/proc.txt     |  1 +
+ arch/alpha/include/uapi/asm/mman.h     |  3 +++
+ arch/mips/include/uapi/asm/mman.h      |  3 +++
+ arch/parisc/include/uapi/asm/mman.h    |  3 +++
+ arch/xtensa/include/uapi/asm/mman.h    |  3 +++
+ fs/proc/task_mmu.c                     |  1 +
+ include/linux/mm.h                     |  1 +
+ include/uapi/asm-generic/mman-common.h |  3 +++
+ kernel/fork.c                          | 12 ++++++++++--
+ mm/debug.c                             |  1 +
+ mm/madvise.c                           | 16 ++++++++++++++++
+ 11 files changed, 45 insertions(+), 2 deletions(-)
+
+diff --git a/Documentation/filesystems/proc.txt b/Documentation/filesystems/proc.txt
+index d4f8be8f..5ce3b620 100644
+--- a/Documentation/filesystems/proc.txt
++++ b/Documentation/filesystems/proc.txt
+@@ -461,6 +461,7 @@ manner. The codes are the following:
+     ac  - area is accountable
+     nr  - swap space is not reserved for the area
+     ht  - area uses huge tlb pages
++    wf  - child sees zero-filled memory in this area after fork
+     ar  - architecture specific flag
+     dd  - do not include area into core dump
+     sd  - soft-dirty flag
+diff --git a/arch/alpha/include/uapi/asm/mman.h b/arch/alpha/include/uapi/asm/mman.h
+index f2f94967..cddb5a82 100644
+--- a/arch/alpha/include/uapi/asm/mman.h
++++ b/arch/alpha/include/uapi/asm/mman.h
+@@ -63,6 +63,9 @@
+ 					   overrides the coredump filter bits */
+ #define MADV_DODUMP	17		/* Clear the MADV_NODUMP flag */
+ 
++#define MADV_WIPEONFORK 18		/* Zero memory on fork, child only */
++#define MADV_KEEPONFORK 19		/* Undo MADV_WIPEONFORK */
++
+ /* compatibility flags */
+ #define MAP_FILE	0
+ 
+diff --git a/arch/mips/include/uapi/asm/mman.h b/arch/mips/include/uapi/asm/mman.h
+index 97c03f46..efbc1501 100644
+--- a/arch/mips/include/uapi/asm/mman.h
++++ b/arch/mips/include/uapi/asm/mman.h
+@@ -90,6 +90,9 @@
+ 					   overrides the coredump filter bits */
+ #define MADV_DODUMP	17		/* Clear the MADV_NODUMP flag */
+ 
++#define MADV_WIPEONFORK 18		/* Zero memory on fork, child only */
++#define MADV_KEEPONFORK 19		/* Undo MADV_WIPEONFORK */
++
+ /* compatibility flags */
+ #define MAP_FILE	0
+ 
+diff --git a/arch/parisc/include/uapi/asm/mman.h b/arch/parisc/include/uapi/asm/mman.h
+index dd4d1876..52dd01f1 100644
+--- a/arch/parisc/include/uapi/asm/mman.h
++++ b/arch/parisc/include/uapi/asm/mman.h
+@@ -59,6 +59,9 @@
+ 					   overrides the coredump filter bits */
+ #define MADV_DODUMP	70		/* Clear the MADV_NODUMP flag */
+ 
++#define MADV_WIPEONFORK 71		/* Zero memory on fork, child only */
++#define MADV_KEEPONFORK 72		/* Undo MADV_WIPEONFORK */
++
+ /* compatibility flags */
+ #define MAP_FILE	0
+ #define MAP_VARIABLE	0
+diff --git a/arch/xtensa/include/uapi/asm/mman.h b/arch/xtensa/include/uapi/asm/mman.h
+index 360944e1..b3727f37 100644
+--- a/arch/xtensa/include/uapi/asm/mman.h
++++ b/arch/xtensa/include/uapi/asm/mman.h
+@@ -102,6 +102,9 @@
+ 					   overrides the coredump filter bits */
+ #define MADV_DODUMP	17		/* Clear the MADV_NODUMP flag */
+ 
++#define MADV_WIPEONFORK 18		/* Zero memory on fork, child only */
++#define MADV_KEEPONFORK 19		/* Undo MADV_WIPEONFORK */
++
+ /* compatibility flags */
+ #define MAP_FILE	0
+ 
+diff --git a/fs/proc/task_mmu.c b/fs/proc/task_mmu.c
+index c3faa39c..83f69ad0 100644
+--- a/fs/proc/task_mmu.c
++++ b/fs/proc/task_mmu.c
+@@ -651,6 +651,7 @@ static void show_smap_vma_flags(struct seq_file *m, struct vm_area_struct *vma)
+ 		[ilog2(VM_ACCOUNT)]	= "ac",
+ 		[ilog2(VM_NORESERVE)]	= "nr",
+ 		[ilog2(VM_HUGETLB)]	= "ht",
++		[ilog2(VM_WIPEONFORK)]	= "wf",
+ 		[ilog2(VM_ARCH_1)]	= "ar",
+ 		[ilog2(VM_DONTDUMP)]	= "dd",
+ #ifdef CONFIG_MEM_SOFT_DIRTY
+diff --git a/include/linux/mm.h b/include/linux/mm.h
+index 5cf7c746..70dd037b 100644
+--- a/include/linux/mm.h
++++ b/include/linux/mm.h
+@@ -159,6 +159,7 @@ extern unsigned int kobjsize(const void *objp);
+ #define VM_ACCOUNT	0x00100000	/* Is a VM accounted object */
+ #define VM_NORESERVE	0x00200000	/* should the VM suppress accounting */
+ #define VM_HUGETLB	0x00400000	/* Huge TLB Page VM */
++#define VM_WIPEONFORK	0x00800000	/* Fault in zeroes in the child after fork */
+ #define VM_ARCH_1	0x01000000	/* Architecture-specific flag */
+ #define VM_ARCH_2	0x02000000
+ #define VM_DONTDUMP	0x04000000	/* Do not include in the core dump */
+diff --git a/include/uapi/asm-generic/mman-common.h b/include/uapi/asm-generic/mman-common.h
+index a74dd84b..cba3feaa 100644
+--- a/include/uapi/asm-generic/mman-common.h
++++ b/include/uapi/asm-generic/mman-common.h
+@@ -57,6 +57,9 @@
+ 					   overrides the coredump filter bits */
+ #define MADV_DODUMP	17		/* Clear the MADV_DONTDUMP flag */
+ 
++#define MADV_WIPEONFORK 18		/* Zero memory on fork, child only */
++#define MADV_KEEPONFORK 19		/* Undo MADV_WIPEONFORK */
++
+ /* compatibility flags */
+ #define MAP_FILE	0
+ 
+diff --git a/kernel/fork.c b/kernel/fork.c
+index 3727e581..05ca6db8 100644
+--- a/kernel/fork.c
++++ b/kernel/fork.c
+@@ -472,8 +472,15 @@ static int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
+ 		if (retval)
+ 			goto fail_nomem_policy;
+ 		tmp->vm_mm = mm;
+-		if (anon_vma_fork(tmp, mpnt))
++		if (tmp->vm_flags & VM_WIPEONFORK) {
++			/*
++			 * Do not link the child to the parent's anon_vma.
++			 * Its first private fault will prepare a new one.
++			 */
++			tmp->anon_vma = NULL;
++		} else if (anon_vma_fork(tmp, mpnt)) {
+ 			goto fail_nomem_anon_vma_fork;
++		}
+ 		tmp->vm_flags &=
+ 			~(VM_LOCKED|VM_LOCKONFAULT|VM_UFFD_MISSING|VM_UFFD_WP);
+ 		tmp->vm_next = tmp->vm_prev = NULL;
+@@ -518,7 +525,8 @@ static int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
+ 		rb_parent = &tmp->vm_rb;
+ 
+ 		mm->map_count++;
+-		retval = copy_page_range(mm, oldmm, mpnt);
++		if (!(tmp->vm_flags & VM_WIPEONFORK))
++			retval = copy_page_range(mm, oldmm, mpnt);
+ 
+ 		if (tmp->vm_ops && tmp->vm_ops->open)
+ 			tmp->vm_ops->open(tmp);
+diff --git a/mm/debug.c b/mm/debug.c
+index 4024e814..aead0cb8 100644
+--- a/mm/debug.c
++++ b/mm/debug.c
+@@ -148,6 +148,7 @@ static const struct trace_print_flags vmaflags_names[] = {
+ 	{VM_ACCOUNT,			"account"	},
+ 	{VM_NORESERVE,			"noreserve"	},
+ 	{VM_HUGETLB,			"hugetlb"	},
++	{VM_WIPEONFORK,			"wipeonfork"	},
+ #if defined(CONFIG_X86)
+ 	{VM_PAT,			"pat"		},
+ #elif defined(CONFIG_PPC)
+diff --git a/mm/madvise.c b/mm/madvise.c
+index d1d09bdf..d1f1577f 100644
+--- a/mm/madvise.c
++++ b/mm/madvise.c
+@@ -72,6 +72,18 @@ static long madvise_behavior(struct vm_area_struct *vma,
+ 		}
+ 		new_flags &= ~VM_DONTCOPY;
+ 		break;
++	case MADV_WIPEONFORK:
++		/* Only private anonymous faults can supply fresh zeroes. */
++		if (vma->vm_file || !vma_is_anonymous(vma) ||
++		    (new_flags & (VM_SHARED | VM_IO | VM_PFNMAP | VM_MIXEDMAP))) {
++			error = -EINVAL;
++			goto out;
++		}
++		new_flags |= VM_WIPEONFORK;
++		break;
++	case MADV_KEEPONFORK:
++		new_flags &= ~VM_WIPEONFORK;
++		break;
+ 	case MADV_DONTDUMP:
+ 		new_flags |= VM_DONTDUMP;
+ 		break;
+@@ -390,6 +402,8 @@ madvise_behavior_valid(int behavior)
+ 	switch (behavior) {
+ 	case MADV_DOFORK:
+ 	case MADV_DONTFORK:
++	case MADV_WIPEONFORK:
++	case MADV_KEEPONFORK:
+ 	case MADV_NORMAL:
+ 	case MADV_SEQUENTIAL:
+ 	case MADV_RANDOM:
+@@ -440,6 +454,8 @@ madvise_behavior_valid(int behavior)
+  *  MADV_DONTFORK - omit this area from child's address space when forking:
+  *		typically, to avoid COWing pages pinned by get_user_pages().
+  *  MADV_DOFORK - cancel MADV_DONTFORK: no longer omit this area when forking.
++ *  MADV_WIPEONFORK - keep the range mapped but zero-filled in each child.
++ *  MADV_KEEPONFORK - cancel MADV_WIPEONFORK for subsequent forks.
+  *  MADV_MERGEABLE - the application recommends that KSM try to merge pages in
+  *		this area with pages of identical content from other such areas.
+  *  MADV_UNMERGEABLE- cancel MADV_MERGEABLE: no longer merge pages with others.
