@@ -1,0 +1,42 @@
+From f336c2db67ffb77e7a7cb197b1ee8365773bdf8f Mon Sep 17 00:00:00 2001
+From: Sagit Build <sagit-build@localhost>
+Date: Wed, 16 Dec 2026 10:26:05 +0800
+Subject: [PATCH] blueprint: order environment variables in the primary builder
+ command
+
+Go map iteration reordered the sagit GOGC and GOMEMLIMIT arguments on
+successive invocations. This caused Siso to invalidate the whole graph
+for unchanged inputs. Emit those assignments in sorted key order.
+---
+ bootstrap/bootstrap.go | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/bootstrap/bootstrap.go b/bootstrap/bootstrap.go
+index fda878a..a4af8df 100644
+--- a/bootstrap/bootstrap.go
++++ b/bootstrap/bootstrap.go
+@@ -17,8 +17,10 @@ package bootstrap
+ import (
+ 	"encoding/json"
+ 	"fmt"
++	"maps"
+ 	"path/filepath"
+ 	"runtime"
++	"slices"
+ 	"strings"
+ 
+ 	"github.com/google/blueprint"
+@@ -868,10 +870,11 @@ func (s *singleton) GenerateBuildActions(ctx blueprint.SingletonContext) {
+ 		}
+ 
+ 		envAssignments := ""
+-		for k, v := range i.Env {
++		// A different map iteration order invalidates the entire Soong graph.
++		for _, k := range slices.Sorted(maps.Keys(i.Env)) {
+ 			// NB: This is rife with quoting issues but we don't care because we trust
+ 			// soong_ui to not abuse this facility too much
+-			envAssignments += k + "=" + v + " "
++			envAssignments += k + "=" + i.Env[k] + " "
+ 		}
+ 
+ 		// Build the main build.ninja

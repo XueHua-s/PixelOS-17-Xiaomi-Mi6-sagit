@@ -1,0 +1,59 @@
+From 369ff6850dc9510385d312327fb563769fb966ee Mon Sep 17 00:00:00 2001
+From: Sagit Build <sagit-build@localhost>
+Date: Wed, 16 Dec 2026 10:25:40 +0800
+Subject: [PATCH] sagit: retain first-stage ramdisk device nodes in target
+ files
+
+The stand-alone boot image passes RAMDISK_NODE_LIST to mkbootfs.
+For the legacy sagit layout, include that input in target files and
+record its fs_config modes as well. Otherwise rebuilding BOOT drops
+four character devices or assigns the fallback directory mode.
+Use the same inputs for the unsigned and release-signed boot images.
+---
+ core/Makefile                |  9 +++++++++
+ tools/releasetools/common.py | 11 ++++++++---
+ 2 files changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/core/Makefile b/core/Makefile
+index 3682461..f8f0173 100644
+--- a/core/Makefile
++++ b/core/Makefile
+@@ -7180,6 +7180,15 @@ ifdef BUILDING_SYSTEM_DLKM_IMAGE
+ endif
+ 	@# BOOT/RAMDISK contains the first stage and recovery ramdisk.
+ 	$(hide) $(call fs_config,$(zip_root)/BOOT/RAMDISK,) > $(zip_root)/META/boot_filesystem_config.txt
++ifeq ($(TARGET_PRODUCT),lineage_sagit)
++ifndef BUILDING_INIT_BOOT_IMAGE
++	@# sagit has a first-stage boot ramdisk and no init_boot. mkbootfs
++	@# synthesizes these nodes, so find on BOOT/RAMDISK misses their modes.
++	$(hide) cp $(RAMDISK_NODE_LIST) $(zip_root)/META/boot_ramdisk_node_list
++	$(hide) awk '$$1 == "nod" { print $$2 }' $(RAMDISK_NODE_LIST) | \
++	    $(HOST_OUT_EXECUTABLES)/fs_config -C -D $(TARGET_OUT) -R "" >> $(zip_root)/META/boot_filesystem_config.txt
++endif
++endif
+ ifdef BUILDING_INIT_BOOT_IMAGE
+ 	$(hide) $(call package_files-copy-root, $(TARGET_RAMDISK_OUT),$(zip_root)/INIT_BOOT/RAMDISK)
+ 	$(hide) $(call fs_config,$(zip_root)/INIT_BOOT/RAMDISK,) > $(zip_root)/META/init_boot_filesystem_config.txt
+diff --git a/tools/releasetools/common.py b/tools/releasetools/common.py
+index 0cf14b8..20498a5 100644
+--- a/tools/releasetools/common.py
++++ b/tools/releasetools/common.py
+@@ -1994,10 +1994,15 @@ def GetBootableImage(name, prebuilt_name, unpack_dir, tree_subdir,
+   has_ramdisk = HasRamdisk(partition_name, info_dict)
+ 
+   fs_config = "META/" + tree_subdir.lower() + "_filesystem_config.txt"
++  node_file = None
++  if dev_nodes:
++    node_file = os.path.join(unpack_dir, 'META/ramdisk_node_list')
++  elif tree_subdir == 'BOOT':
++    # Only legacy products explicitly packaging this list opt in. Recovery
++    # and products with a separate init_boot keep their own ramdisk layout.
++    node_file = os.path.join(unpack_dir, 'META/boot_ramdisk_node_list')
+   data = _BuildBootableImage(prebuilt_name, os.path.join(unpack_dir, tree_subdir),
+-                             os.path.join(unpack_dir, fs_config),
+-                             os.path.join(unpack_dir, 'META/ramdisk_node_list')
+-                             if dev_nodes else None,
++                             os.path.join(unpack_dir, fs_config), node_file,
+                              info_dict, has_ramdisk, two_step_image)
+   if data:
+     return File(name, data)

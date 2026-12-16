@@ -5,3 +5,5 @@ device/xiaomi/msm8998-common 229d701bd8649303a884c39bb73a50000da427c7 0004-resto
 device/xiaomi/msm8998-common bb6c98e2f1348c45efe3234f1d0caf1fd469d80e 0004-restore-xiaomidoze-settings.patch
 device/xiaomi/msm8998-common 229d701bd8649303a884c39bb73a50000da427c7 0005-match-sagit-fcm5-to-android17.patch
 device/xiaomi/msm8998-common bb6c98e2f1348c45efe3234f1d0caf1fd469d80e 0005-match-sagit-fcm5-to-android17.patch
+build/make f201c9c3ec3184695f012df5ef79d79b04fe2d36 0006-package-sagit-boot-ramdisk-nodes.patch
+build/blueprint 7f2058de8155b05ea3c3f8317d33bfe732cacf8b 0007-stabilize-soong-environment-order.patch
