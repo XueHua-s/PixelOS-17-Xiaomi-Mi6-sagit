@@ -1,0 +1,205 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sagit Build <sagit-build@localhost>
+Date: Thu, 17 Dec 2026 07:00:42 +0800
+Subject: [PATCH] sagit: select pinned Pixel 2 A540 drivers and package both
+ Vulkan ABIs
+
+Use only the separately verified EGL, GLES, compiler, GSL and Vulkan libraries. Keep the stock SDM, C2D, OpenCL, GPU firmware and all ELF checks.
+
+TheMuppets/proprietary_vendor_google 7bc30dbbb0f010a9d2c8b77285ad7f99089a716f, walleye. SHA-256 of scripts/sagit_graphics.json is b617c5b4a48147b22662758cc160b4702c55861409bdfad6cdb01db339d7d379.
+---
+ Android.bp               | 53 +++++++++++++++++++++++++++-------------
+ msm8998-common-vendor.mk |  2 +-
+ 2 files changed, 37 insertions(+), 18 deletions(-)
+
+diff --git a/Android.bp b/Android.bp
+index 1b7565ebdcb33c970955971fae120f33466a3271..8ebeb22df10a51a6edc1b69359bfc14a003da47f 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -21,7 +21,7 @@ cc_prebuilt_library_shared {
+     target: {
+         android_arm: {
+             srcs: [
+-                "proprietary/vendor/lib/egl/eglSubDriverAndroid.so",
++                "sagit-gpu/lib/egl/eglSubDriverAndroid.so",
+             ],
+             shared_libs: [
+                 "libEGL_adreno",
+@@ -38,7 +38,7 @@ cc_prebuilt_library_shared {
+         },
+         android_arm64: {
+             srcs: [
+-                "proprietary/vendor/lib64/egl/eglSubDriverAndroid.so",
++                "sagit-gpu/lib64/egl/eglSubDriverAndroid.so",
+             ],
+             shared_libs: [
+                 "libEGL_adreno",
+@@ -69,7 +69,7 @@ cc_prebuilt_library_shared {
+     target: {
+         android_arm: {
+             srcs: [
+-                "proprietary/vendor/lib/egl/libEGL_adreno.so",
++                "sagit-gpu/lib/egl/libEGL_adreno.so",
+             ],
+             shared_libs: [
+                 "libadreno_utils",
+@@ -85,7 +85,7 @@ cc_prebuilt_library_shared {
+         },
+         android_arm64: {
+             srcs: [
+-                "proprietary/vendor/lib64/egl/libEGL_adreno.so",
++                "sagit-gpu/lib64/egl/libEGL_adreno.so",
+             ],
+             shared_libs: [
+                 "libadreno_utils",
+@@ -115,7 +115,7 @@ cc_prebuilt_library_shared {
+     target: {
+         android_arm: {
+             srcs: [
+-                "proprietary/vendor/lib/egl/libGLESv1_CM_adreno.so",
++                "sagit-gpu/lib/egl/libGLESv1_CM_adreno.so",
+             ],
+             shared_libs: [
+                 "libgsl",
+@@ -130,7 +130,7 @@ cc_prebuilt_library_shared {
+         },
+         android_arm64: {
+             srcs: [
+-                "proprietary/vendor/lib64/egl/libGLESv1_CM_adreno.so",
++                "sagit-gpu/lib64/egl/libGLESv1_CM_adreno.so",
+             ],
+             shared_libs: [
+                 "libgsl",
+@@ -159,7 +159,7 @@ cc_prebuilt_library_shared {
+     target: {
+         android_arm: {
+             srcs: [
+-                "proprietary/vendor/lib/egl/libGLESv2_adreno.so",
++                "sagit-gpu/lib/egl/libGLESv2_adreno.so",
+             ],
+             shared_libs: [
+                 "libadreno_utils",
+@@ -176,7 +176,7 @@ cc_prebuilt_library_shared {
+         },
+         android_arm64: {
+             srcs: [
+-                "proprietary/vendor/lib64/egl/libGLESv2_adreno.so",
++                "sagit-gpu/lib64/egl/libGLESv2_adreno.so",
+             ],
+             shared_libs: [
+                 "libadreno_utils",
+@@ -454,7 +454,7 @@ cc_prebuilt_library_shared {
+     target: {
+         android_arm: {
+             srcs: [
+-                "proprietary/vendor/lib/libadreno_utils.so",
++                "sagit-gpu/lib/libadreno_utils.so",
+             ],
+             shared_libs: [
+                 "libgsl",
+@@ -466,7 +466,7 @@ cc_prebuilt_library_shared {
+         },
+         android_arm64: {
+             srcs: [
+-                "proprietary/vendor/lib64/libadreno_utils.so",
++                "sagit-gpu/lib64/libadreno_utils.so",
+             ],
+             shared_libs: [
+                 "libgsl",
+@@ -700,7 +700,7 @@ cc_prebuilt_library_shared {
+     target: {
+         android_arm: {
+             srcs: [
+-                "proprietary/vendor/lib/libgsl.so",
++                "sagit-gpu/lib/libgsl.so",
+             ],
+             shared_libs: [
+                 "libcutils",
+@@ -715,7 +715,7 @@ cc_prebuilt_library_shared {
+         },
+         android_arm64: {
+             srcs: [
+-                "proprietary/vendor/lib64/libgsl.so",
++                "sagit-gpu/lib64/libgsl.so",
+             ],
+             shared_libs: [
+                 "libcutils",
+@@ -778,7 +778,7 @@ cc_prebuilt_library_shared {
+     target: {
+         android_arm: {
+             srcs: [
+-                "proprietary/vendor/lib/libllvm-glnext.so",
++                "sagit-gpu/lib/libllvm-glnext.so",
+             ],
+             shared_libs: [
+                 "libgsl",
+@@ -790,7 +790,7 @@ cc_prebuilt_library_shared {
+         },
+         android_arm64: {
+             srcs: [
+-                "proprietary/vendor/lib64/libllvm-glnext.so",
++                "sagit-gpu/lib64/libllvm-glnext.so",
+             ],
+             shared_libs: [
+                 "libgsl",
+@@ -6360,15 +6360,34 @@ cc_prebuilt_library_shared {
+ }
+ 
+ cc_prebuilt_library_shared {
+-    name: "vulkan.msm8998",
++    name: "vulkan.adreno",
+     owner: "xiaomi",
+     strip: {
+         none: true,
+     },
+     target: {
++        android_arm: {
++            srcs: [
++                "sagit-gpu/lib/hw/vulkan.adreno.so",
++            ],
++            shared_libs: [
++                "libadreno_utils",
++                "libgsl",
++                "libz",
++                "liblog",
++                "libllvm-glnext",
++                "libcutils",
++                "libhardware",
++                "libnativewindow",
++                "libc++",
++                "libc",
++                "libm",
++                "libdl",
++            ],
++        },
+         android_arm64: {
+             srcs: [
+-                "proprietary/vendor/lib64/hw/vulkan.msm8998.so",
++                "sagit-gpu/lib64/hw/vulkan.adreno.so",
+             ],
+             shared_libs: [
+                 "libadreno_utils",
+@@ -6386,7 +6405,7 @@ cc_prebuilt_library_shared {
+             ],
+         },
+     },
+-    compile_multilib: "64",
++    compile_multilib: "both",
+     relative_install_path: "hw",
+     prefer: true,
+     soc_specific: true,
+diff --git a/msm8998-common-vendor.mk b/msm8998-common-vendor.mk
+index a764bc4d5ff3dcdf00060786b1b9a29d7460ad2d..98f437b5d0b7ee1de593fcedbb60d97fdaccce06 100644
+--- a/msm8998-common-vendor.mk
++++ b/msm8998-common-vendor.mk
+@@ -305,7 +305,7 @@ PRODUCT_PACKAGES += \
+     vendor.qti.hardware.bluetooth_sar@1.1-impl \
+     vendor.qti.hardware.btconfigstore@2.0-impl \
+     vendor.qti.hardware.soter@1.0-impl \
+-    vulkan.msm8998 \
++    vulkan.adreno \
+     lib-imsSDP \
+     lib-imscmservice \
+     lib-imsdpl \
+
+base-commit: 9f0ddab69bfebd3bad1f444c2310871ea0f89b88

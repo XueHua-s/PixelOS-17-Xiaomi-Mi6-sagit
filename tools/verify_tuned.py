@@ -231,6 +231,11 @@ def memory_expansion(kernel, env):
             (root / path).write_bytes(subprocess.check_output(
                 ["git", "-C", COMMON, "show", common_head + ":" + path]))
         run("git", "apply", "--whitespace=error-all", directory / name, cwd=root)
+        vulkan = directory / "0110-sagit-vulkan-adreno.patch"
+        run("git", "apply", "--whitespace=error-all", vulkan, cwd=root)
+        props = (root / "vendor.prop").read_text().splitlines()
+        require([s for s in props if s.startswith("ro.hardware.vulkan=")] ==
+                ["ro.hardware.vulkan=adreno"], "wrong Vulkan loader property")
         lines = (root / rc).read_text().splitlines()
         order, trigger = [], ""
         for line in lines:
@@ -246,6 +251,7 @@ def memory_expansion(kernel, env):
         completed = "on property:sys.boot_completed=1"
         require(order == [(completed, "swapon_all /vendor/etc/fstab.qcom"),
                           (completed, "start vendor.qcom-post-boot")], "wrong ZRAM init order")
+        run("git", "apply", "--reverse", vulkan, cwd=root)
         run("git", "apply", "--reverse", "--check", directory / name, cwd=root)
     run(sys.executable, "-B", checks / "check.py")
     run(sys.executable, "-B", checks / "check_memory_settings.py")

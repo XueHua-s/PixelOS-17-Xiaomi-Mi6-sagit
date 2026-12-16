@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sagit Build <sagit-build@localhost>
+Date: Thu, 17 Dec 2026 07:00:57 +0800
+Subject: [PATCH] sagit: load the Adreno Vulkan HAL by its original SONAME
+
+Keep the MSM8998 board identity, EGL selection, graphics API declarations and GPU clock table intact.
+---
+ vendor.prop | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/vendor.prop b/vendor.prop
+index 9b7b53630ec86498f74c452fe4b79fcbd9b225a9..76f528fb427d5c7bffcd65f59c5412cb1d3baf47 100644
+--- a/vendor.prop
++++ b/vendor.prop
+@@ -112,7 +112,7 @@ debug.renderengine.backend=skiaglthreaded
+ debug.sf.enable_hwc_vds=1
+ debug.sf.hw=1
+ ro.hardware.egl=adreno
+-ro.hardware.vulkan=msm8998
++ro.hardware.vulkan=adreno
+ ro.opengles.version=196610
+ vendor.display.disable_partial_split=1
+ vendor.display.disable_rotator_downscale=1
+
+base-commit: bb6c98e2f1348c45efe3234f1d0caf1fd469d80e

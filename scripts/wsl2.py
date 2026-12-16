@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 from zipfile import BadZipFile
 
 import phase5_fixes as fixes
+import sagit_graphics
 from flash_sagit import TAGS, check_release, digest, require
 from wsl_release import sign_release
 
@@ -285,6 +286,19 @@ def sync(tree, manifest, scripts, jobs, depth=None, seed_id=None):
     run([sys.executable, scripts / "check_partitions.py", "--root", tree], tree)
 
 
+def uses_walleye(profile, patches):
+    graphics = [f for f in patches if f.name.startswith(("0109-", "0110-"))]
+    if not graphics:
+        return False
+    require(profile == "tuned" and [f.name for f in graphics] ==
+            ["0109-walleye-adreno-490.patch", "0110-sagit-vulkan-adreno.patch"]
+            and all(f.layer == fixes.TUNED_DIRECTORY.name for f in graphics),
+            "walleye 图形补丁缺失或跨分支")
+    require(digest(sagit_graphics.MANIFEST).encode() in graphics[0].data,
+            "图形库清单与补丁记录不符")
+    return True
+
+
 def prepare(tree, manifest, scripts, result, jobs, depth, resume, profile="baseline", seed_id=None):
     controller, current = fixes.committed(CONTROL, profile)
     if resume:
@@ -309,7 +323,11 @@ def prepare(tree, manifest, scripts, result, jobs, depth, resume, profile="basel
     run(["repo", "manifest", "-o", declared], tree)
     run(["repo", "manifest", "-r", "-o", locked], tree)
     originals = scripts.parent / "patches"
-    fixes.audit(tree, declared, locked, current, originals, jobs, resume)
+    graphics = set()
+    if uses_walleye(profile, current):
+        graphics = sagit_graphics.stage(tree, offline=resume)
+        print(f"已校验 {len(graphics)} 份独立 walleye 图形库输入", flush=True)
+    fixes.audit(tree, declared, locked, current, originals, jobs, resume, graphics=graphics)
     report = fixes.reconcile(tree, originals, current)
     run([sys.executable, scripts / "check_partitions.py", "--root", tree], tree)
     return controller, report
@@ -320,6 +338,15 @@ def verify_inputs(tree, scripts, controller, report, profile="baseline"):
     require(current == controller, "构建期间控制仓提交发生变化")
     applied = fixes.reconcile(tree, scripts.parent / "patches", patches, verify=True)
     require(applied == report, "签名前兼容补丁与本次构建不符")
+    if uses_walleye(profile, patches):
+        sagit_graphics.stage(tree, offline=True)
+        product = tree / "out/target/product/sagit"
+        sagit_graphics.verify_outputs(product)
+        props = (product / "vendor/build.prop").read_text().splitlines()
+        for key in ("egl", "vulkan"):
+            prefix = f"ro.hardware.{key}="
+            require([s for s in props if s.startswith(prefix)] == [prefix + "adreno"],
+                    f"图形驱动属性错误 {key}")
 
 
 def baseline_identity(work):

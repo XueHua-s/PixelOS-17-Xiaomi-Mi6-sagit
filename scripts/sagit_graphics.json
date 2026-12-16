@@ -1,0 +1,85 @@
+{
+  "commit": "7bc30dbbb0f010a9d2c8b77285ad7f99089a716f",
+  "files": {
+    "lib/egl/eglSubDriverAndroid.so": {
+      "sha256": "d7d047baf545d8a4ac47496e299b43f5bfdb416169721b444740bf9d3a76486e",
+      "size": 26896,
+      "blob": "f079541bf219d3131e3084eea30f7214909cfe10"
+    },
+    "lib/egl/libEGL_adreno.so": {
+      "sha256": "051ee71d312eccdcf22a27ecd1e6563c5660e689be9b2617efbdfbfb079570e6",
+      "size": 21456,
+      "blob": "1a925d63e07a32a07807fc15b227e80821fd4bf9"
+    },
+    "lib/egl/libGLESv1_CM_adreno.so": {
+      "sha256": "be35dba57110bfef314ca3addd51ab571171577e567f2bb04e6ceedb387b9865",
+      "size": 186376,
+      "blob": "d34160b1da3e14426df36f2392ff86c2df9a2432"
+    },
+    "lib/egl/libGLESv2_adreno.so": {
+      "sha256": "8f8e1505e1e3a74482c50209bc73125eed0c90f22829d07fca198d48cc98d53a",
+      "size": 2332216,
+      "blob": "be6d3a812061b7e095b98d32e75eb33a6ed1eb31"
+    },
+    "lib/hw/vulkan.adreno.so": {
+      "sha256": "728df7975f7c55ac343bdf1910ba88200cabd5bdd53cf4595cd36d1ca3852a47",
+      "size": 1059132,
+      "blob": "e63def265b64196ab287bf334c6a40a110ce2e35"
+    },
+    "lib/libadreno_utils.so": {
+      "sha256": "fe343b570042b230a19a7ea82dd25c81271bbc798157768addbaa9c6932b579b",
+      "size": 57172,
+      "blob": "fbd3d38eaff50c6096d8c1087e969b21be104784"
+    },
+    "lib/libgsl.so": {
+      "sha256": "d411349bfc8771ad4b7d1edb56a036515690c762ebe982221e0e67eca25448a3",
+      "size": 1950536,
+      "blob": "d41b900b15121d5a22c0ed563567f4ac51478bec"
+    },
+    "lib/libllvm-glnext.so": {
+      "sha256": "d30cebcfdeae31fa9f9f7c8d5524c5db5b1e588ba1dd2d67ae93d687c4eb4a8f",
+      "size": 9395820,
+      "blob": "a0b70c4792487ebcc93f5aa2d5e460cfe87b51fb"
+    },
+    "lib64/egl/eglSubDriverAndroid.so": {
+      "sha256": "652f586d1ca1cbacb5ee67996db2a3e38f8b5f4831d95ce7d05b917b558a6eb9",
+      "size": 44192,
+      "blob": "cfd7580aa0b116a035d134327e475c8bb47816c2"
+    },
+    "lib64/egl/libEGL_adreno.so": {
+      "sha256": "4ec8f56dd70737a4fe3922c9fc1d27cad0757c4cd62f3a1ba16110d795548f6c",
+      "size": 39864,
+      "blob": "c02c379b212182c53e0577f9b3ecc7e88732c473"
+    },
+    "lib64/egl/libGLESv1_CM_adreno.so": {
+      "sha256": "40e77e422a81c8cc9a8c8401bc1f2573f852c24f3862c254ecd7f575cc64f308",
+      "size": 233824,
+      "blob": "57e0e90e630ed16f60ac52265e21652b680bdc76"
+    },
+    "lib64/egl/libGLESv2_adreno.so": {
+      "sha256": "e59c4b5afabee25c940916d30b2f9a5251dc6b61ffadeba4b4bc19fd07576065",
+      "size": 3512376,
+      "blob": "6ae088bf381190eb84a7d0a8d78877de572da722"
+    },
+    "lib64/hw/vulkan.adreno.so": {
+      "sha256": "d0bd1a5a63739f1497f21b42eb8c29710d16253f0648ad0993b2c936d323abde",
+      "size": 1379664,
+      "blob": "cc17499e9a92509c92d7a1656e822b38c758e7d4"
+    },
+    "lib64/libadreno_utils.so": {
+      "sha256": "38b86523d4e22a9eb56c37fc25e05f6f8cc400e0a5e214eaca66a93926ea3570",
+      "size": 81376,
+      "blob": "421e8f4fce5bd027e99e6a6fb598268b276b71a7"
+    },
+    "lib64/libgsl.so": {
+      "sha256": "d541f714969847be61afc5ed7c1c8af7b5baa0f41e1813c05f93568c0f12f70e",
+      "size": 2125912,
+      "blob": "3eef21bfb8590fe7d522958cb9b3a8c1e0b7d3cc"
+    },
+    "lib64/libllvm-glnext.so": {
+      "sha256": "1e47d06cf0739a5b6a12e73e8c09acc9b83115b24f20b6db66511559ffc337e4",
+      "size": 13605760,
+      "blob": "6a5940c5e183a1757e4687d5610788431b0001bb"
+    }
+  }
+}

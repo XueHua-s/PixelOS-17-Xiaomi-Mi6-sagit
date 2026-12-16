@@ -70,6 +70,8 @@ def committed(control, profile="baseline"):
     head = git(control, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
     files = ["scripts/" + name for name in ("wsl2.py", "phase5_fixes.py", "apply_patches.py",
                                            "wsl_release.py", "flash_sagit.py", "build_wsl2.sh")]
+    if profile == "tuned":
+        files.extend(["scripts/sagit_graphics.py", "scripts/sagit_graphics.json"])
     require(not git(control, "status", "--porcelain", "--untracked-files=all", "--", *paths, *files),
             "控制脚本或 Phase 5 补丁含未提交改动")
     with TemporaryDirectory() as temp:
@@ -265,7 +267,7 @@ def check_build_status(path):
     require(done <= total < 2**63 and percent == 100 * done // total, "build_status.txt 进度不符")
 
 
-def audit(tree, declared, locked, fixes, originals, jobs, resume):
+def audit(tree, declared, locked, fixes, originals, jobs, resume, *, graphics=()):
     """Check every checkout against both the declared ref and repo manifest -r."""
     from concurrent.futures import ThreadPoolExecutor
     import xml.etree.ElementTree as ET
@@ -290,6 +292,12 @@ def audit(tree, declared, locked, fixes, originals, jobs, resume):
         tracking = git(manifest, "rev-parse", "--verify", "refs/remotes/origin/seventeen^{commit}")
         require(tracking.decode().strip() == record["manifest"], "上游清单并非已同步的 seventeen")
     generated = generated_files(tree, projects, record)
+    # Only the pinned, digest-checked vendor library inputs are created outside Git.
+    for name in graphics:
+        require(re.fullmatch(r"vendor/xiaomi/msm8998-common/sagit-gpu/lib(?:64)?/"
+                             r"(?:(?:hw|egl)/)?[a-zA-Z0-9_.-]+\.so", name),
+                f"非法图形库输入 {name}")
+        generated.add(name)
     allowed = set(series(tree, originals))
     for fix in fixes:
         require(fix.project in projects, f"补丁目标不在清单 {fix.project}")
