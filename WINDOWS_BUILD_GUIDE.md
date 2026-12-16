@@ -239,6 +239,15 @@ python3 -B scripts/flash_sagit.py sideload --serial SERIAL --profile baseline --
 4. 在终端确认 Recovery 兼容和机外备份，输入清单哈希前 12 位。脚本重新核对原连接。**等电脑提示后，在 10 分钟内选择 Apply update → Apply from ADB。** 脚本会自动等候正常的 USB 切换，核对设备、产品名、USB 端口和 sideload 状态，使用匹配的 ADB 连接编号传包。无需再按回车。预检超时或设备不匹配时停止，退出 sideload 后重新检查。
 5. 传输期间保持连接。电脑显示 `Total xfer` 只说明发送情况。检查 Recovery 的验签记录和最终安装状态，确认成功后再重启。发生错误时保留日志，不要反复格式化或重试。
 
+安装成功后仍停留在同一次临时 Recovery，确认 ADB shell 已恢复。USB 主机需有 `brotli` 命令。在主控仓运行下列只读检查，`--sha256` 参数使用 WSL2 记录的完整 `release.json` 哈希。调优版同时改用调优版路径、清单和 `--profile tuned`。
+
+```bash
+python3 -B scripts/verify_sideload.py --serial SERIAL --profile baseline \
+  --release "$DEST/baseline" --sha256 "$RELEASE_SHA256"
+```
+
+脚本检查最后一次 sideload 的验签、安装日志和未挂载状态。校验范围为 boot 镜像长度和转移表中按顺序写入的全部 `new` 数据块。system 对应 system，vendor 对应 cust。手机端只读取这些块并返回摘要。主机从 OTA 流式解压计算期望值，不保存整分区镜像。输出依次为镜像名、物理分区、连续区间数、4 KiB 块数和 SHA-256。结果不覆盖 `erase`、`zero`、userdata 或 Recovery 本体。失败时保留当前环境和日志，先核对原因。
+
 ### R6 循环重启的取证与临时验证
 
 R6 整包和原 boot 已停用。保留配套 Recovery 供临时回退。重启前在 Recovery ADB 下保存证据，逐个按文件名核对两端哈希，任何缺失或不一致都先停止重启。以下命令在 Mac 主仓执行，要求只有一台已核实的 sagit。
