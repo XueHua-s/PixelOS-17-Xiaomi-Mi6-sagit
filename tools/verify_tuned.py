@@ -224,6 +224,9 @@ def workingset_shadow():
     entries = [line.partition("#")[0].split() for line in (directory / "series").read_text().splitlines()]
     require([row for row in entries if row[-1:] == [psi]] ==
             [["kernel/xiaomi/msm8998", rev, psi] for rev in revisions], "PSI bases mismatch")
+    seal = "0018-memfd-future-write.patch"
+    require([row for row in entries if row[-1:] == [seal]] ==
+            [["kernel/xiaomi/msm8998", rev, seal] for rev in revisions], "memfd bases mismatch")
     kernel = KERNEL.resolve(strict=True)
     env = os.environ.copy()
     if sys.platform == "darwin":
@@ -236,6 +239,8 @@ def workingset_shadow():
         run(sys.executable, "-B", ROOT / "tools/test-workingset-shadow.py",
             kernel, patch, "--base", revision, env=env)
         run(sys.executable, "-B", ROOT / "tools/test-psi-window.py",
+            kernel, "--ref", revision, env=env)
+        run(sys.executable, "-B", ROOT / "tools/memfd/test-seals.py",
             kernel, "--ref", revision, env=env)
 
 
