@@ -1,8 +1,10 @@
 """Offline controller, signing plan and device guards. Never execute Android tools."""
 
+import gzip
 import io
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -22,7 +24,31 @@ FCM = ('<compatibility-matrix type="framework" version="1.0" level="5">'
        '<value type="tristate">y</value></config></kernel></compatibility-matrix>')
 
 
-def write_target(tf, **overrides):
+def pad(data, alignment):
+    return data + bytes(-len(data) % alignment)
+
+
+def ramdisk(with_console=True):
+    def entry(name, mode, data=b""):
+        fields = (1, mode, 0, 0, 1, 0, len(data), 0, 0, 5, 1, len(name) + 1, 0)
+        header = b"070701" + b"".join(b"%08x" % field for field in fields)
+        return pad(header + name + b"\0", 4) + pad(data, 4)
+
+    files = entry(b"init", 0o100755, b"test init" * 512)
+    if with_console:
+        files += entry(b"dev/console", 0o020600)
+    return pad(files + entry(b"TRAILER!!!", 0), 256)
+
+
+def boot_image(kernel=b"K" * 4095 + b"DTB", compressed=None):
+    if compressed is None:
+        compressed = gzip.compress(ramdisk(), compresslevel=1, mtime=0)
+    header = struct.pack("<8s10I", b"ANDROID!", len(kernel), 0x8000, len(compressed),
+                         0x1000000, 0, 0, 0x100, 4096, 0, 0)
+    return pad(header, 4096) + pad(kernel, 4096) + pad(compressed, 4096)
+
+
+def write_target(tf, boot=b"", **overrides):
     entries = {"OTA/android-info.txt": f"require version-trustzone={signing.TZ}\nrequire version-firmware=9.5.16\n",
                "META/misc_info.txt": "allow_non_ab=true\nvintf_enforce=true\n",
                "META/kernel_configs.txt": "# generated\nCONFIG_ARM64=y\n",
@@ -31,7 +57,7 @@ def write_target(tf, **overrides):
         if value is not None:
             tf.writestr(name, value)
     for image in signing.IMAGES:
-        tf.writestr("IMAGES/" + image, b"")
+        tf.writestr("IMAGES/" + image, boot if image == "boot.img" else b"")
 
 
 class WslTest(unittest.TestCase):
@@ -306,15 +332,48 @@ class WslTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     signing.check_target(tf)
 
+    def test_boot_v0_rejects_wrong_layout_and_truncation(self):
+        image = boot_image()
+        self.assertEqual(signing.boot_payloads(image), (b"K" * 4095 + b"DTB", ramdisk()))
+        for offset, value in ((0, 0), (8, 0), (8, 0xffffffff), (16, 0), (16, 0xffffffff),
+                              (24, 1), (36, 2048), (40, 1), (40, 4)):
+            changed = bytearray(image)
+            struct.pack_into("<I", changed, offset, value)
+            with self.subTest(offset=offset, value=value), self.assertRaises(ValueError):
+                signing.boot_payloads(changed)
+        for invalid in (image[:42], image[:-1], image[:-4096], image + bytes(4096),
+                        image[:4095] + b"!" + image[4096:],
+                        image[:-1] + b"!", image[:8195] + b"!" + image[8196:]):
+            with self.subTest(size=len(invalid)), self.assertRaises(ValueError):
+                signing.boot_payloads(invalid)
+        with ZipFile(io.BytesIO(), "w") as tf, patch.dict(signing.LIMITS, boot=len(image) - 1):
+            write_target(tf, image)
+            with self.assertRaisesRegex(ValueError, "超出分区"):
+                signing.check_target(tf)
+
+    def test_boot_v0_rejects_corrupt_gzip_and_incomplete_cpio(self):
+        raw = ramdisk()
+        compressed = gzip.compress(raw)
+        for invalid in (raw, compressed[:-1], compressed + compressed,
+                        compressed[:-8] + b"bad!" + compressed[-4:],
+                        gzip.compress(b"bad" + raw[3:]), gzip.compress(raw[:512]),
+                        gzip.compress(raw[:raw.index(b"TRAILER!!!")])):
+            with self.subTest(size=len(invalid)), self.assertRaisesRegex(ValueError, "ramdisk"):
+                signing.boot_payloads(boot_image(compressed=invalid))
+        with patch.dict(signing.LIMITS, boot=16384), self.assertRaisesRegex(ValueError, "超限"):
+            signing.boot_payloads(boot_image(compressed=gzip.compress(raw + bytes(16384))))
+
     def test_ota_matches_boot_and_requires_firmware(self):
-        for boot in (b"sample", b"wrong"):
+        original = boot_image()
+        (self.release / "boot.img").write_bytes(original)
+        for boot in (original, boot_image(compressed=gzip.compress(ramdisk())), b"wrong"):
             with ZipFile(io.BytesIO(), "w") as ota:
                 ota.writestr("META-INF/com/android/metadata",
                              "ota-type=BLOCK\npre-device=sagit\npost-build=x\npost-build-incremental=123")
                 ota.writestr("META-INF/com/google/android/updater-script",
                              "xiaomi.verify_trustzone " + signing.TZ)
                 ota.writestr("boot.img", boot)
-                if boot == b"sample":
+                if boot == original:
                     signing.check_ota(ota, self.release)
                 else:
                     with self.assertRaises(ValueError):
@@ -327,36 +386,48 @@ class WslTest(unittest.TestCase):
         product = self.work / "product"
         source = product / "obj/PACKAGING/target_files_intermediates/lineage_sagit-target_files.zip"
         source.parent.mkdir(parents=True)
-        (product / "boot.img").touch()
+        original = boot_image()
+        repacked = boot_image(compressed=gzip.compress(ramdisk(), compresslevel=9, mtime=0))
+        self.assertNotEqual(original, repacked)
         self.keys.chmod(0o700)
         with ZipFile(source, "w") as tf:
-            write_target(tf)
+            write_target(tf, original)
         public = io.BytesIO()
         with ZipFile(public, "w") as certs:
             certs.writestr("releasekey.x509.pem", b"sample")
         report = {"series_sha256": wsl2.fixes.fingerprint(()), "applied": []}
-        for valid in (False, True):
-            result = self.work / str(valid) / "release"
+        for case, boot, error in (
+            ("unsigned", repacked, "target-files 中的 boot.img"),
+            ("metadata", repacked, "Linux"),
+            ("dtb", boot_image(kernel=b"K" * 4095 + b"DTC"), "Image.gz-dtb"),
+            ("node", boot_image(compressed=gzip.compress(ramdisk(False))), "ramdisk cpio"),
+            ("truncated", repacked[:-1], "截断"),
+            ("recompressed", repacked, None),
+        ):
+            result = self.work / case / "release"
             result.mkdir(parents=True)
             (result / "manifest.xml").touch()
+            (product / "boot.img").write_bytes(repacked if case == "unsigned" else original)
             with ZipFile(result.parent / "signed-target_files.zip", "w") as tf:
-                write_target(tf, **{"META/kernel_version.txt": "4.4.302-perf+" if valid else ""})
+                write_target(tf, boot, **{"META/kernel_version.txt": "" if case == "metadata" else "4.4.302-perf+"})
                 tf.writestr("SYSTEM/build.prop", "ro.build.tags=release-keys")
                 tf.writestr("SYSTEM/etc/security/otacerts.zip", public.getvalue())
             with ZipFile(result / flash.ota_name("baseline"), "w") as ota:
                 ota.writestr("META-INF/com/android/metadata",
                              "ota-type=BLOCK\npre-device=sagit\npost-build=x\npost-build-incremental=123")
                 ota.writestr("META-INF/com/google/android/updater-script", "xiaomi.verify_trustzone " + signing.TZ)
-                ota.writestr("boot.img", b"")
+                ota.writestr("boot.img", boot)
             args = (self.work, product, self.keys, result, self.work, "baseline",
                     COMMIT, False, CONTROLLER, report)
-            if not valid:
-                with self.assertRaisesRegex(ValueError, "Linux"):
+            if error:
+                with self.subTest(case=case), self.assertRaisesRegex(ValueError, error):
                     signing.sign_release(*args)
                 self.assertFalse((result / "release.json").exists())
+                self.assertFalse((result / "boot.img").exists())
                 self.assertFalse(any("ota_from_target_files" in str(c.args[0][0]) for c in run.call_args_list))
                 continue
             signing.sign_release(*args)
+            self.assertEqual((result / "boot.img").read_bytes(), repacked)
             record = json.loads((result / "release.json").read_text())
             self.assertEqual(record["commit"], COMMIT)
             self.assertEqual(record["controller_commit"], CONTROLLER)

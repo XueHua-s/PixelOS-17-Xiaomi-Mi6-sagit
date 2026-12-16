@@ -14,7 +14,9 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
+import zlib
 
+from check_partitions import LIMITS
 from flash_sagit import TAGS, digest, ota_name, release_files, require
 
 IMAGES = ("boot.img", "recovery.img", "vendor.img", "system.img")
@@ -38,6 +40,7 @@ def check_target(tf):
             and not any(f"IMAGES/{name}.img" in names for name in (
                 "super", "super_empty", "product", "system_ext", "vendor_boot", "init_boot")),
             "target-files 镜像缺失或含非预期分区")
+    require(tf.getinfo("IMAGES/boot.img").file_size <= LIMITS["boot"], "boot.img 超出分区")
     # check_target_files_vintf can report success without checking the
     # framework or the kernel if its flag or either input file is absent.
     require(info.get("vintf_enforce") == "true" and
@@ -132,6 +135,45 @@ def ensure_key(keys, prefix, bits, initialize, payload=False):
         os.link(cert, targets[1])
 
 
+def check_cpio(data):
+    """Walk mkbootfs newc records without extracting device nodes or files."""
+    pos = 0
+    while True:
+        header = data[pos:pos + 110]
+        require(re.fullmatch(rb"070701[0-9a-fA-F]{104}", header), "ramdisk cpio 头错误或截断")
+        size, namesize = int(header[54:62], 16), int(header[94:102], 16)
+        end = pos + 110 + namesize
+        following = ((end + 3) & ~3) + ((size + 3) & ~3)
+        require(namesize > 1 and following <= len(data) and data[end - 1] == 0,
+                "ramdisk cpio 条目错误或截断")
+        if data[pos + 110:end] == b"TRAILER!!!\0":
+            require(pos and size == 0 and not any(data[following:]), "ramdisk cpio 结尾错误")
+            return
+        pos = following
+
+
+def boot_payloads(image):
+    """Read sagit's v0 Image.gz-dtb and single gzip-compressed ramdisk."""
+    require(4096 <= len(image) <= LIMITS["boot"], "boot.img 大小错误")
+    magic, kernel, _, ramdisk, _, second, _, _, page, version, _ = struct.unpack_from("<8s10I", image)
+    require(magic == b"ANDROID!" and version == 0 and page == 4096 and not second
+            and kernel and ramdisk, "预期 sagit boot.img v0、4096 字节页且无 second")
+    kernel_end = page + kernel
+    start = (kernel_end + page - 1) & -page
+    end = start + ramdisk
+    require(((end + page - 1) & -page) == len(image) and not any(image[1632:page])
+            and not any(image[kernel_end:start]) and not any(image[end:]), "boot.img 截断或有多余数据")
+    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        cpio = decoder.decompress(image[start:end], LIMITS["boot"] + 1)
+    except zlib.error as exc:
+        raise ValueError("ramdisk gzip 损坏") from exc
+    require(decoder.eof and not decoder.unused_data and len(cpio) <= LIMITS["boot"],
+            "ramdisk gzip 截断、超限或有多余数据")
+    check_cpio(cpio)
+    return image[page:kernel_end], cpio
+
+
 def check_ota(ota, result):
     metadata = properties(ota.read("META-INF/com/android/metadata"))
     require(metadata.get("pre-device") == "sagit" and metadata.get("ota-type") == "BLOCK"
@@ -181,8 +223,11 @@ def sign_release(tree, product, keys, result, scripts, profile, commit, initiali
     archive = result / ota_name(profile)
     with ZipFile(source) as tf:
         info = check_target(tf)
-        require(hashlib.sha256(tf.read("IMAGES/boot.img")).hexdigest() == digest(product / "boot.img"),
+        original = tf.read("IMAGES/boot.img")
+        require(hashlib.sha256(original).hexdigest() == digest(product / "boot.img"),
                 "target-files 中的 boot.img 与本次构建不符")
+        kernel, cpio = boot_payloads(original)
+        del original
         args, certs, payloads = key_plan(tf, info, tree, keys)
     if initialize:
         keys.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -214,6 +259,10 @@ def sign_release(tree, product, keys, result, scripts, profile, commit, initiali
                 shutil.copyfileobj(src, dest, 1024 ** 2)
     subprocess.run([sys.executable, scripts / "check_partitions.py", "--root", tree,
                     "--product-out", images], check=True)
+    # Host gzip and toybox can emit different streams for the same cpio.
+    signed_kernel, signed_cpio = boot_payloads((images / "boot.img").read_bytes())
+    require(signed_kernel == kernel, "签名后的 Image.gz-dtb 与本次构建不符")
+    require(signed_cpio == cpio, "签名后的 ramdisk cpio 与本次构建不符")
     for name in ("boot.img", "recovery.img"):
         (images / name).rename(result / name)
     tool("ota_from_target_files", "-k", keys / "releasekey", signed, archive)
