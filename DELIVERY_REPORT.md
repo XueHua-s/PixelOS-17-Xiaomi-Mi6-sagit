@@ -1,8 +1,8 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-16 · Phase 1 新基线已签名，正在验证 Recovery
+2026-12-16 · Phase 1 第四套基线已通过 Recovery 真机预检
 
-**当前进度**。新基线的 Recovery 已经通过 Fastboot 临时引导。USB 已重新连接，等待在新会话启用 ADB，以便复查服务和配额。前三套基线均已停用。尚未安装系统或格式化数据分区。桌面、Wi-Fi、触控与声音仍需真机验收。Phase 2 至 4 仅完成源码开发和静态检查，优化版构建尚未启动。
+第四套基线的临时 Recovery 已通过 ADB、Binder、MADV_WIPEONFORK、F2FS 加密读写与配额复测。前三套基线均已停用。尚未安装系统或格式化数据分区。桌面、Wi-Fi、触控与声音仍需真机验收。Phase 2 至 4 仅完成源码开发和静态检查，优化版构建尚未启动。
 
 ## 当前基线发布记录
 
@@ -20,7 +20,19 @@ Windows x64 的 WSL2 于 2026-12-16 19:01:09（UTC+8）完成第四套基线构�
 - **内容与签名**。签名后 VINTF 检查、整包 CMS 签名、ZIP CRC、型号和 TrustZone 断言、OTA 内嵌 boot 和系统与 Recovery 证书均通过复核。正式版本为 Android 17、SDK 37、`userdebug`、`release-keys`。签名产物中 OTA、系统和 Recovery 的增量号均为 `1797418043`。打包前的中间版本号不用于验机。签名密钥卷已关闭。
 - **分区**。按转移表和 Brotli 数据重建 system、vendor，检查覆盖范围、重叠和越界。两份 ext4 镜像均通过 `e2fsck -fn`。system 占用 969,652 / 1,310,720 个 4 KiB 块，vendor 占用 114,358 / 212,992 个块。vendor 的预编译策略与本次构建一致。
 - **内核**。已确认新编译的 `fs/f2fs/super.o` 含项目 ID 回调。boot、Recovery 和 `Image.gz-dtb` 中的内核及附加设备树完全相同，SHA-256 为 `89a4aa28bee30d9abe42b2854b8611e840d2bb9f3862631a9112f9de14f6520f`。SELinux 策略内容未变。
-- **真机范围**。从 Mac 运行 `fastboot boot recovery.img`，传输和启动命令均返回 OKAY，约 9 秒后 USB 出现 ADB 接口。临时引导不会证明完整系统能启动。先核实本轮真机服务、[内存测试](tools/fscrypt/README.md)、回退方案与数据保护，再考虑是否安装。
+
+## 第四套基线的真机复测
+
+从 Mac 运行 `fastboot boot recovery.img`，传输和启动命令均返回 OKAY，约 9 秒后 USB 出现 ADB 接口。在 Recovery 启用 ADB 后，Mac 和 Windows 均通过了脚本的只读预检。临时启动时 `ro.bootmode` 显示 `unknown`，ADB 报告 `recovery`。机型、版本号、证书和运行状态均符合本次发布。实测原机 boot 与 recovery 的全分区哈希仍与备份一致，userdata 仍为 ext4。
+
+| 检查项目 | 实测结果 |
+| --- | --- |
+| Binder 与健康服务 | binder、hwbinder、vndbinder 各取对应的设备标签，binder-control 保留 binderfs 标签。服务管理器就绪，健康服务持续每分钟上报电池状态。两项服务的进程号从启动日志到运行超过 8 分钟时均未改变。 |
+| SELinux 与内存 | 全局 Enforcing，`netlink_xperm=1`。未重现此前 Binder 节点的访问拒绝。[MADV_WIPEONFORK 测试](tools/wipeonfork-smoke.c)覆盖子进程、孙进程、父进程、页边界及恢复写时复制，返回 0。 |
+| 文件加密 | 在 tmpfs 上创建全新 512 MiB F2FS 镜像，用公开测试密钥写入 8 KiB 数据。撤销密钥并重挂载后，按明文文件名查找失败。重加密钥后逐字节读回成功。 |
+| 配额 | 用户、组和项目 0 三类计数均从 4,096 字节、2 个 inode 增至 12,288 字节、3 个 inode。重挂载后保持，删除测试文件后恢复初始值。两次挂载均未见原配额报错。 |
+
+[测试脚本](tools/fscrypt/README.md)只在内存中创建文件系统，结束后已卸载并清理 loop 设备。没有挂载实际 data、system 或 vendor 分区。真实存储加密、锁屏解锁和重启仍待验证。Recovery 的审计日志中仍可见服务管理器的 `wake_alarm` 访问拒绝及恢复进程的背光、pstore 等访问记录。未修改授权策略，后续需在实际系统中检查唤醒和显示行为。
 
 ## 真机启动排错
 
@@ -127,7 +139,7 @@ Windows x64 的 WSL2 于 2026-12-16 17:47:55（UTC+8）完成修复版构建和�
 | 可选编译参数 | 两份补丁独立、组合与撤销检查，默认未启用 | 对应 LLVM 工具链探测及目标链接 |
 | 游戏与免打扰 | 原生 GameManager、三档、加载期限、Wi-Fi、渲染、通知例外及退出模拟 | 设置入口、档位持久化、驱动响应、来电及异常退出 |
 | 游戏内存与维护 | AMS 白名单、LMKD 额外高水位判断、匿名页限制、JobScheduler 延期 | 微信/QQ、多用户、真实更新组件、dexopt 续跑、后台恢复 |
-| WSL2 与刷机 | 环境门槛、检查点隔离、签名和刷机负例测试 | 已验证基线签名和 SHA-256，待完成安装与系统验收 |
+| WSL2 与刷机 | 环境门槛、检查点隔离、签名和刷机负例测试 | 已验证基线签名、SHA-256 和临时 Recovery，待完成安装与系统验收 |
 
 ## 本机验证
 
