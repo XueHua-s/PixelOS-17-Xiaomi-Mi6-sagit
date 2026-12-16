@@ -90,7 +90,37 @@ def post_boot():
     print("VM defaults preserved without active zram0. Both zram0 names tested.")
 
 
+def check_gms_core(repo):
+    # This is the disposable staged checkout used for platform patch tests.
+    # Keep the checkpoint itself unchanged for the subsequent reverse test.
+    directory = ROOT / "patches/phase5-bringup"
+    rows = [line.partition("#")[0].split() for line in (directory / "series").read_text().splitlines()]
+    name = "0017-sagit-gms-core-apk.patch"
+    require([r for r in rows if r[-1:] == [name]] ==
+            [[GMS, base.git(repo, "rev-parse", "HEAD"), name]], "unexpected GMS base")
+    original = base.gms_packages(repo, "false")
+    minimal = base.gms_packages(repo, "true")
+    patch = directory / name
+    run("git", "apply", "--index", "--whitespace=error-all", patch, cwd=repo)
+    try:
+        bp = repo / "common/Android.bp"
+        base.parse_files([bp, repo / "common/common-vendor.mk"])
+        require(base.gms_packages(repo, "false") == original, "changed non-sagit product")
+        apex = "com.google.android.gmssystem.prodvic"
+        require(apex in minimal and "PrebuiltGmsCore" not in minimal and
+                base.gms_packages(repo, "true") == (minimal - {apex}) | {"PrebuiltGmsCore"},
+                "sagit must replace only the GMS APEX")
+        block = bp.read_text().split('name: "PrebuiltGmsCore",', 1)[-1].split("\n}", 1)[0]
+        require(all(field in block for field in ('apk: ":sagit_gms_core_apk"',
+                "preprocessed: true", "presigned: true", "product_specific: true",
+                "privileged: true")), "missing original Play services APK or changed signing mode")
+    finally:
+        run("git", "apply", "--index", "--reverse", patch, cwd=repo)
+    print("GMS APK selection, signing mode and rollback passed.")
+
+
 def platform(tree):
+    check_gms_core(tree / GMS)
     check_perf.logging(tree)
     check_game.check(tree)
     check_game_java.check(tree)
