@@ -8,7 +8,7 @@ import sys
 # Only the before and after programs built by the sagit clang-r596125 toolchain.
 KNOWN = {
     "f158aa746254d9521ad8662cbebf6361464f5607569898307e5e0a07d9c34fa5": ("original", 50),
-    "448bec1528f367cddc3fe14c394bb0daae07a2489feca667516ff9726a51aa70": ("unrolled", 3606),
+    "15eef5afccafc20fdafebd86bd8c6450a2309516c8246debec4bfa8bc19f2aa9": ("unrolled", 2152),
 }
 
 
@@ -58,6 +58,10 @@ def main():
     code = list(struct.iter_unpack("<BBhi", program))
     # Clang emits only forward branch displacements in this fixed unrolled program.
     if name == "unrolled":
+        require(len(program) < 20 * 1024 - 1024, "insufficient socket accounting headroom")
+        offsets = [imm for op, _, _, imm in code if op == 0x20]
+        require(offsets == [i + pos for i in range(32, 256) for pos in (0, 4, 7)],
+                "unexpected marker scan range")
         for pc, (op, _, offset, imm) in enumerate(code):
             if op == 0x85:
                 require(imm == 26, "unexpected helper")

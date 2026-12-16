@@ -1,44 +1,48 @@
-From 481473ce3fe77bc1909a06f77c8db26cd4aa8c47 Mon Sep 17 00:00:00 2001
+From 645526d56356d2a56934dd6d0133b688cd105a76 Mon Sep 17 00:00:00 2001
 From: Sagit Build <sagit-build@localhost>
-Date: Wed, 16 Dec 2026 21:44:13 +0800
+Date: Wed, 16 Dec 2026 21:49:40 +0800
 Subject: [PATCH] health: unroll the mandatory power supply filter for sagit
  4.4
 
 Clang r596125 leaves a loop in the 50-slot socket filter. The 4.4 verifier rejects back edges and a failure of this critical vendor object blocks BPF startup.
 
-Scan the same 224 positions and test the value once at the first match. A single zero-initialized buffer keeps the padding intact across equal-length prefix reads. The result takes 3606 instruction slots with forward jumps only, below the 4096-slot limit. Preserve the healthd marker, ownership and user-space fallback.
+Scan the same 224 positions and test the value once at the first match. Guard the three overlapping network-order word reads with a length check so a short packet still reaches user space. Clang emits 2152 instruction slots and no back edges. The 17216 bytes of instructions leave room for kernel accounting under the 20 KiB default socket limit. Preserve the healthd marker, ownership and user-space fallback.
 ---
- .../libhealthloop/filterPowerSupplyEvents.c   | 45 +++++++------------
- 1 file changed, 17 insertions(+), 28 deletions(-)
+ .../libhealthloop/filterPowerSupplyEvents.c   | 51 +++++++------------
+ 1 file changed, 19 insertions(+), 32 deletions(-)
 
 diff --git a/health/utils/libhealthloop/filterPowerSupplyEvents.c b/health/utils/libhealthloop/filterPowerSupplyEvents.c
-index 6f295c70983ad9c03d6bad051ada5f9861790a61..a5e93b83f8a4e68b2eb6d9366fedf54a67654956 100644
+index 6f295c70983ad9c03d6bad051ada5f9861790a61..ce37550e05d86c1a21c93565b2d9e92d5fba117f 100644
 --- a/health/utils/libhealthloop/filterPowerSupplyEvents.c
 +++ b/health/utils/libhealthloop/filterPowerSupplyEvents.c
-@@ -41,38 +41,27 @@ DEFINE_BPF_PROG("skfilter/power_supply", AID_ROOT, AID_SYSTEM, skfilter_power_su
+@@ -26,8 +26,6 @@ static long (*bpf_skb_load_bytes)(const struct __sk_buff* skb, int off, void* to
+ #define LENGTH_POWER_SUPPLY0 13             // length of "power_supply\0"
+ 
+ // Hexadecimal constants representing the strings, assumes little endian format
+-#define HEX_0SUBSYST 0x5453595342555300uLL  // "\0SUBSYST"
+-#define HEX_EM_EQUAL 0x00000000003d4d45uLL  // "EM=" + null padding
+ 
+ #define HEX_POWER_SU 0x75735f7265776f70uLL  // "power_su"
+ #define HEX_PPLY0    0x00000000796c7070uLL  // "pply\0" + null padding
+@@ -41,38 +39,27 @@ DEFINE_BPF_PROG("skfilter/power_supply", AID_ROOT, AID_SYSTEM, skfilter_power_su
      // See also the kobject_uevent_env() implementation:
      // https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/lib/kobject_uevent.c?#n473
      //
 -    // The upper bound of this loop has been chosen not to exceed the maximum
 -    // number of instructions in a BPF program (BPF loops are unrolled).
-+    // Match the first complete marker, then check its value just once.
-+    // The sagit 4.4 verifier requires an acyclic program. Keep the original
-+    // scan window and share a single, aligned scratch area across all offsets.
++    // The 4.4 verifier rejects loops. Unroll the same 224 positions and
++    // stay within the socket's 20 KiB filter budget. Word loads use network
++    // byte order and drop short packets, so check for a full marker first.
      #define LENGTH_PREFIX 16 // length of "ACTION=\0DEVPATH="
 -    for (uint64_t i = sizeof(struct nlmsghdr) + LENGTH_PREFIX; i < 256; ++i) {
 -
 -        // 16 bytes is big enough to cover both
 -        uint64_t buf[2] = {};
 -
-+    uint64_t buf[2] = {};
-+    uint64_t i;
-+#pragma clang loop unroll(full)
-+    for (i = sizeof(struct nlmsghdr) + LENGTH_PREFIX; i < 256; ++i) {
-         if (bpf_skb_load_bytes(skb, i, &buf, LENGTH_0SUBSYSTEM_EQUAL))
+-        if (bpf_skb_load_bytes(skb, i, &buf, LENGTH_0SUBSYSTEM_EQUAL))
 -            break;  // too far -> SUBSYSTEM= not found
 -
-+            return skb->len;
-         uint64_t v = (buf[0] ^ HEX_0SUBSYST) | (buf[1] ^ HEX_EM_EQUAL);
+-        uint64_t v = (buf[0] ^ HEX_0SUBSYST) | (buf[1] ^ HEX_EM_EQUAL);
 -        asm ("" : "+r" (v));  // prevent compiler optimizing ^ | ^ into != || !=
 -        if (v) continue;  // no match -> try again at next position
 -
@@ -54,8 +58,14 @@ index 6f295c70983ad9c03d6bad051ada5f9861790a61..a5e93b83f8a4e68b2eb6d9366fedf54a
 -        if (v) return 0;  // did not match -> drop packet
 -
 -        return skb->len;  // did match -> accept packet
-+        asm ("" : "+r" (v));
-+        if (!v) break;
++    uint64_t i;
++#pragma clang loop unroll(full)
++    for (i = sizeof(struct nlmsghdr) + LENGTH_PREFIX; i < 256; ++i) {
++        if (skb->len < i + LENGTH_0SUBSYSTEM_EQUAL) return skb->len;
++        if (load_word(skb, i) == 0x00535542 &&     // \0SUB
++            load_word(skb, i + 4) == 0x53595354 && // SYST
++            load_word(skb, i + 7) == 0x54454d3d)   // TEM= (overlap the T)
++            break;
      }
 -
 -    // The SUBSYSTEM= text has not been found in the bytes that have been
@@ -63,6 +73,7 @@ index 6f295c70983ad9c03d6bad051ada5f9861790a61..a5e93b83f8a4e68b2eb6d9366fedf54a
 -    return skb->len;
 +    // Let the original user-space check handle packets with no marker.
 +    if (i == 256) return skb->len;
++    uint64_t buf[2] = {};
 +    if (bpf_skb_load_bytes(skb, i + LENGTH_0SUBSYSTEM_EQUAL, &buf, LENGTH_POWER_SUPPLY0))
 +        return 0;
 +    uint64_t v = (buf[0] ^ HEX_POWER_SU) | (buf[1] ^ HEX_PPLY0);
