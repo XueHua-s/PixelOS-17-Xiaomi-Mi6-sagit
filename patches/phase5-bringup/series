@@ -9,3 +9,5 @@ build/make f201c9c3ec3184695f012df5ef79d79b04fe2d36 0006-package-sagit-boot-ramd
 build/blueprint 7f2058de8155b05ea3c3f8317d33bfe732cacf8b 0007-stabilize-soong-environment-order.patch
 kernel/xiaomi/msm8998 ae412bd1d48eadbe73395243cf7dd84989da61a3 0008-backport-wipeonfork.patch
 kernel/xiaomi/msm8998 dc94467e3d73e8c1a2167da6846936dc5d1a6815 0008-backport-wipeonfork.patch
+kernel/xiaomi/msm8998 ae412bd1d48eadbe73395243cf7dd84989da61a3 0009-enforce-netlink-xperm.patch
+kernel/xiaomi/msm8998 dc94467e3d73e8c1a2167da6846936dc5d1a6815 0009-enforce-netlink-xperm.patch

@@ -1,0 +1,867 @@
+From 54bdc1b72915e0573bfac050b17fc366ae3da5f2 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Wed, 16 Dec 2026 17:24:17 +0800
+Subject: [PATCH] selinux: parse and enforce v30 netlink extended permissions
+ on 4.4
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Android 17's monolithic v30 policy contains subtype 0x03 (NLMSG).
+The Android M heuristic mistakes this for a single-byte ioctl driver.
+It consumes 41 bytes instead of 42, corrupting the next AVTAB key and
+leaking a global compatibility flag into later policy loads. Use the
+standard v30 decoder and writer. Reject unknown specifier bits and
+xperm subtypes explicitly. The pre-standard M dialect is unsupported.
+
+Use policy capability bit 9 for route, tcpdiag, xfrm and audit sockets.
+Check nlmsg and the full 16-bit nlmsg_type through the AVC. Keep ioctl
+and netlink decisions separate even for matching SID, class and driver.
+Distinguish audit rules from grants and handle active conditional rules.
+Preserve the legacy Android route/getneigh flags during policy export
+and keep the original netlink permission tables for policies without
+netlink_xperm. Do not advertise unsupported capability bits 4 through 8.
+
+On both sagit configurations, eight affected SELinux translation units
+build as AArch64 objects. A host replay of avtab_read_item/write_item
+round-trips all 88974 main AVTAB entries from the recovery policy,
+including 103 NLMSG and 1426 ioctl records. Device validation pending.
+
+Backport-of: d1d991efaf34606d500dcbd28bedc0666eeec8e2 (netlink xperm)
+Backport-of: 5e7f0efd23238039bcd4fc72ff28d94f364ec26b (base permissions)
+Based-on: 18fa21f10d008a0fc22565109c7d38f304295912 (specifier validation)
+Based-on: 4aa176193475d37441cc52b84088542f3a59899a (conditional key mask)
+Based-on: 379d9af3f3da2da1bbfa67baf1820c72a080d1f1 (cache counts)
+Based-on: 6dd1e4c045afa6a4ba5d46f044c83bd357c593c2 (cache allocation failure)
+Original-author: Thiébaud Weksteen <tweek@google.com>
+Original-author: Christian Göttsche <cgzones@googlemail.com>
+Original-author: Zhen Lei <thunder.leizhen@huawei.com>
+Original-sign-off: Bram Bonné <brambonne@google.com>
+Original-ack: Stephen Smalley <stephen.smalley.work@gmail.com>
+Original-sign-off: Paul Moore <paul@paul-moore.com>
+---
+ security/selinux/avc.c              |  63 ++++++++------
+ security/selinux/hooks.c            |  36 +++++++-
+ security/selinux/include/avc.h      |   5 +-
+ security/selinux/include/classmap.h |   8 +-
+ security/selinux/include/security.h |  15 +++-
+ security/selinux/nlmsgtab.c         |  18 +++-
+ security/selinux/selinuxfs.c        |  11 ++-
+ security/selinux/ss/avtab.c         |  82 ++++++-------------
+ security/selinux/ss/avtab.h         |   3 +-
+ security/selinux/ss/policydb.c      |   4 +
+ security/selinux/ss/services.c      | 122 +++++++++++++++-------------
+ 11 files changed, 206 insertions(+), 161 deletions(-)
+
+diff --git a/security/selinux/avc.c b/security/selinux/avc.c
+index a16c72c2a96755c8c7d9b9066134663ccc1def16..16cf69a76a5dd1eec7c9a1d0725a5affcffd9a9e 100644
+--- a/security/selinux/avc.c
++++ b/security/selinux/avc.c
+@@ -235,13 +235,15 @@ int avc_get_hash_stats(char *page)
+  * using a linked list for extended_perms_decision lookup because the list is
+  * always small. i.e. less than 5, typically 1
+  */
+-static struct extended_perms_decision *avc_xperms_decision_lookup(u8 driver,
+-					struct avc_xperms_node *xp_node)
++static struct extended_perms_decision *
++avc_xperms_decision_lookup(u8 driver, u8 base_perm,
++			    struct avc_xperms_node *xp_node)
+ {
+ 	struct avc_xperms_decision_node *xpd_node;
+ 
+ 	list_for_each_entry(xpd_node, &xp_node->xpd_head, xpd_list) {
+-		if (xpd_node->xpd.driver == driver)
++		if (xpd_node->xpd.driver == driver &&
++		    xpd_node->xpd.base_perm == base_perm)
+ 			return &xpd_node->xpd;
+ 	}
+ 	return NULL;
+@@ -266,11 +268,12 @@ avc_xperms_has_perm(struct extended_perms_decision *xpd,
+ }
+ 
+ static void avc_xperms_allow_perm(struct avc_xperms_node *xp_node,
+-				u8 driver, u8 perm)
++				u8 driver, u8 base_perm, u8 perm)
+ {
+ 	struct extended_perms_decision *xpd;
+ 	security_xperm_set(xp_node->xp.drivers.p, driver);
+-	xpd = avc_xperms_decision_lookup(driver, xp_node);
++	xp_node->xp.base_perms |= base_perm;
++	xpd = avc_xperms_decision_lookup(driver, base_perm, xp_node);
+ 	if (xpd && xpd->allowed)
+ 		security_xperm_set(xpd->allowed->p, perm);
+ }
+@@ -306,6 +309,7 @@ static void avc_xperms_free(struct avc_xperms_node *xp_node)
+ static void avc_copy_xperms_decision(struct extended_perms_decision *dest,
+ 					struct extended_perms_decision *src)
+ {
++	dest->base_perm = src->base_perm;
+ 	dest->driver = src->driver;
+ 	dest->used = src->used;
+ 	if (dest->used & XPERMS_ALLOWED)
+@@ -333,6 +337,8 @@ static inline void avc_quick_copy_xperms_decision(u8 perm,
+ 	 */
+ 	u8 i = perm >> 5;
+ 
++	dest->base_perm = src->base_perm;
++	dest->driver = src->driver;
+ 	dest->used = src->used;
+ 	if (dest->used & XPERMS_ALLOWED)
+ 		dest->allowed->p[i] = src->allowed->p[i];
+@@ -383,12 +389,12 @@ static int avc_add_xperms_decision(struct avc_node *node,
+ {
+ 	struct avc_xperms_decision_node *dest_xpd;
+ 
+-	node->ae.xp_node->xp.len++;
+ 	dest_xpd = avc_xperms_decision_alloc(src->used);
+ 	if (!dest_xpd)
+ 		return -ENOMEM;
+ 	avc_copy_xperms_decision(&dest_xpd->xpd, src);
+ 	list_add(&dest_xpd->xpd_list, &node->ae.xp_node->xpd_head);
++	node->ae.xp_node->xp.len++;
+ 	return 0;
+ }
+ 
+@@ -418,6 +424,7 @@ static int avc_xperms_populate(struct avc_node *node,
+ 
+ 	memcpy(dest->xp.drivers.p, src->xp.drivers.p, sizeof(dest->xp.drivers.p));
+ 	dest->xp.len = src->xp.len;
++	dest->xp.base_perms = src->xp.base_perms;
+ 
+ 	/* for each source xpd allocate a destination xpd and copy */
+ 	list_for_each_entry(src_xpd, &src->xpd_head, xpd_list) {
+@@ -816,10 +823,9 @@ out:
+  * otherwise, this function updates the AVC entry. The original AVC-entry object
+  * will release later by RCU.
+  */
+-static int avc_update_node(u32 event, u32 perms, u8 driver, u8 xperm, u32 ssid,
+-			u32 tsid, u16 tclass, u32 seqno,
+-			struct extended_perms_decision *xpd,
+-			u32 flags)
++static int avc_update_node(u32 event, u32 perms, u8 driver, u8 base_perm,
++			u8 xperm, u32 ssid, u32 tsid, u16 tclass, u32 seqno,
++			struct extended_perms_decision *xpd, u32 flags)
+ {
+ 	int hvalue, rc = 0;
+ 	unsigned long flag;
+@@ -875,7 +881,8 @@ static int avc_update_node(u32 event, u32 perms, u8 driver, u8 xperm, u32 ssid,
+ 	case AVC_CALLBACK_GRANT:
+ 		node->ae.avd.allowed |= perms;
+ 		if (node->ae.xp_node && (flags & AVC_EXTENDED_PERMS))
+-			avc_xperms_allow_perm(node->ae.xp_node, driver, xperm);
++			avc_xperms_allow_perm(node->ae.xp_node, driver,
++					       base_perm, xperm);
+ 		break;
+ 	case AVC_CALLBACK_TRY_REVOKE:
+ 	case AVC_CALLBACK_REVOKE:
+@@ -894,7 +901,11 @@ static int avc_update_node(u32 event, u32 perms, u8 driver, u8 xperm, u32 ssid,
+ 		node->ae.avd.auditdeny &= ~perms;
+ 		break;
+ 	case AVC_CALLBACK_ADD_XPERMS:
+-		avc_add_xperms_decision(node, xpd);
++		rc = avc_add_xperms_decision(node, xpd);
++		if (rc) {
++			avc_node_kill(node);
++			goto out_unlock;
++		}
+ 		break;
+ 	}
+ 	avc_node_replace(node, orig);
+@@ -979,7 +990,7 @@ static noinline struct avc_node *avc_compute_av(u32 ssid, u32 tsid,
+ 
+ static noinline int avc_denied(u32 ssid, u32 tsid,
+ 				u16 tclass, u32 requested,
+-				u8 driver, u8 xperm, unsigned flags,
++				u8 driver, u8 base_perm, u8 xperm, unsigned flags,
+ 				struct av_decision *avd)
+ {
+ 	if (flags & AVC_STRICT)
+@@ -988,8 +999,8 @@ static noinline int avc_denied(u32 ssid, u32 tsid,
+ 	if (selinux_enforcing && !(avd->flags & AVD_FLAGS_PERMISSIVE))
+ 		return -EACCES;
+ 
+-	avc_update_node(AVC_CALLBACK_GRANT, requested, driver, xperm, ssid,
+-				tsid, tclass, avd->seqno, NULL, flags);
++	avc_update_node(AVC_CALLBACK_GRANT, requested, driver, base_perm,
++			 xperm, ssid, tsid, tclass, avd->seqno, NULL, flags);
+ 	return 0;
+ }
+ 
+@@ -1001,7 +1012,8 @@ static noinline int avc_denied(u32 ssid, u32 tsid,
+  * driver field is used to specify which set contains the permission.
+  */
+ int avc_has_extended_perms(u32 ssid, u32 tsid, u16 tclass, u32 requested,
+-			u8 driver, u8 xperm, struct common_audit_data *ad)
++			u8 driver, u8 base_perm, u8 xperm,
++			struct common_audit_data *ad)
+ {
+ 	struct avc_node *node;
+ 	struct av_decision avd;
+@@ -1035,22 +1047,24 @@ int avc_has_extended_perms(u32 ssid, u32 tsid, u16 tclass, u32 requested,
+ 	local_xpd.auditallow = &auditallow;
+ 	local_xpd.dontaudit = &dontaudit;
+ 
+-	xpd = avc_xperms_decision_lookup(driver, xp_node);
++	xpd = avc_xperms_decision_lookup(driver, base_perm, xp_node);
+ 	if (unlikely(!xpd)) {
+ 		/*
+ 		 * Compute the extended_perms_decision only if the driver
+ 		 * is flagged
+ 		 */
+-		if (!security_xperm_test(xp_node->xp.drivers.p, driver)) {
++		if (!(xp_node->xp.base_perms & base_perm) ||
++		    !security_xperm_test(xp_node->xp.drivers.p, driver)) {
+ 			avd.allowed &= ~requested;
+ 			goto decision;
+ 		}
+ 		rcu_read_unlock();
+ 		security_compute_xperms_decision(ssid, tsid, tclass, driver,
+-						&local_xpd);
++						 base_perm, &local_xpd);
+ 		rcu_read_lock();
+-		avc_update_node(AVC_CALLBACK_ADD_XPERMS, requested, driver, xperm,
+-				ssid, tsid, tclass, avd.seqno, &local_xpd, 0);
++		avc_update_node(AVC_CALLBACK_ADD_XPERMS, requested, driver,
++				base_perm, xperm, ssid, tsid, tclass, avd.seqno,
++				&local_xpd, 0);
+ 	} else {
+ 		avc_quick_copy_xperms_decision(xperm, &local_xpd, xpd);
+ 	}
+@@ -1062,8 +1076,8 @@ int avc_has_extended_perms(u32 ssid, u32 tsid, u16 tclass, u32 requested,
+ decision:
+ 	denied = requested & ~(avd.allowed);
+ 	if (unlikely(denied))
+-		rc = avc_denied(ssid, tsid, tclass, requested, driver, xperm,
+-				AVC_EXTENDED_PERMS, &avd);
++		rc = avc_denied(ssid, tsid, tclass, requested, driver, base_perm,
++				xperm, AVC_EXTENDED_PERMS, &avd);
+ 
+ 	rcu_read_unlock();
+ 
+@@ -1116,7 +1130,8 @@ inline int avc_has_perm_noaudit(u32 ssid, u32 tsid,
+ 
+ 	denied = requested & ~(avd->allowed);
+ 	if (unlikely(denied))
+-		rc = avc_denied(ssid, tsid, tclass, requested, 0, 0, flags, avd);
++		rc = avc_denied(ssid, tsid, tclass, requested, 0, 0, 0,
++				flags, avd);
+ 
+ 	rcu_read_unlock();
+ 	return rc;
+diff --git a/security/selinux/hooks.c b/security/selinux/hooks.c
+index 3bac79428c9bb5d12f1c3a77f09ad47865801364..3cbc7de45816a24fb2ec9407df15d38fb92b1f0d 100644
+--- a/security/selinux/hooks.c
++++ b/security/selinux/hooks.c
+@@ -3373,7 +3373,7 @@ static int ioctl_has_perm(const struct cred *cred, struct file *file,
+ 
+ 	isec = inode_security(inode);
+ 	rc = avc_has_extended_perms(ssid, isec->sid, isec->sclass,
+-			requested, driver, xperm, &ad);
++			requested, driver, AVC_EXT_IOCTL, xperm, &ad);
+ out:
+ 	return rc;
+ }
+@@ -4918,6 +4918,24 @@ static int selinux_tun_dev_open(void *security)
+ 	return 0;
+ }
+ 
++static int nlmsg_sock_has_extended_perms(struct sock *sk, u32 perm, u16 type)
++{
++	struct sk_security_struct *sksec = sk->sk_security;
++	struct common_audit_data ad;
++	struct lsm_network_audit net = { 0 };
++
++	/* Match sock_has_perm() for kernel-created sockets and audit data. */
++	if (sksec->sid == SECINITSID_KERNEL)
++		return 0;
++
++	ad.type = LSM_AUDIT_DATA_NET;
++	ad.u.net = &net;
++	net.sk = sk;
++	return avc_has_extended_perms(current_sid(), sksec->sid, sksec->sclass,
++				      perm, type >> 8, AVC_EXT_NLMSG, type & 0xff,
++				      &ad);
++}
++
+ static int selinux_nlmsg_perm(struct sock *sk, struct sk_buff *skb)
+ {
+ 	int rc = 0;
+@@ -4926,9 +4944,15 @@ static int selinux_nlmsg_perm(struct sock *sk, struct sk_buff *skb)
+ 	unsigned char *data = skb->data;
+ 	struct nlmsghdr *nlh;
+ 	struct sk_security_struct *sksec = sk->sk_security;
+-	u16 sclass = sksec->sclass;
++	/* Use one capability snapshot for both lookup and enforcement. */
++	bool xperm = READ_ONCE(selinux_policycap_netlink_xperm);
++	u16 sclass;
+ 	u32 perm;
+ 
++	if (!sksec)
++		return -EFAULT;
++	sclass = sksec->sclass;
++
+ 	while (data_len >= nlmsg_total_size(0)) {
+ 		nlh = (struct nlmsghdr *)data;
+ 
+@@ -4941,9 +4965,13 @@ static int selinux_nlmsg_perm(struct sock *sk, struct sk_buff *skb)
+ 		if (nlh->nlmsg_len < NLMSG_HDRLEN || nlh->nlmsg_len > data_len)
+ 			return 0;
+ 
+-		rc = selinux_nlmsg_lookup(sclass, nlh->nlmsg_type, &perm);
++		rc = selinux_nlmsg_lookup(sclass, nlh->nlmsg_type, xperm, &perm);
+ 		if (rc == 0) {
+-			rc = sock_has_perm(current, sk, perm);
++			if (xperm)
++				rc = nlmsg_sock_has_extended_perms(sk, perm,
++								 nlh->nlmsg_type);
++			else
++				rc = sock_has_perm(current, sk, perm);
+ 			if (rc)
+ 				return rc;
+ 		} else if (rc == -EINVAL) {
+diff --git a/security/selinux/include/avc.h b/security/selinux/include/avc.h
+index 0999df03af8bff2fe54c084e7459ed19da5a20c2..47684f528ab7895fc9366c1f995adcec816c07f3 100644
+--- a/security/selinux/include/avc.h
++++ b/security/selinux/include/avc.h
+@@ -157,8 +157,11 @@ int avc_has_perm_flags(u32 ssid, u32 tsid,
+ 		       struct common_audit_data *auditdata,
+ 		       int flags);
+ 
++#define AVC_EXT_IOCTL (1U << 0)
++#define AVC_EXT_NLMSG (1U << 1)
+ int avc_has_extended_perms(u32 ssid, u32 tsid, u16 tclass, u32 requested,
+-		u8 driver, u8 perm, struct common_audit_data *ad);
++		u8 driver, u8 base_perm, u8 perm,
++		struct common_audit_data *ad);
+ 
+ 
+ u32 avc_policy_seqno(void);
+diff --git a/security/selinux/include/classmap.h b/security/selinux/include/classmap.h
+index d1ee3dfb2555635ccb84110856a66bafcf53362b..e1b8da946dc787adb955dac003959424243f5aa8 100644
+--- a/security/selinux/include/classmap.h
++++ b/security/selinux/include/classmap.h
+@@ -106,15 +106,15 @@ struct security_class_mapping secclass_map[] = {
+ 	{ "netlink_route_socket",
+ 	  { COMMON_SOCK_PERMS,
+ 	    "nlmsg_read", "nlmsg_write", "nlmsg_readpriv", "nlmsg_getneigh",
+-	    NULL } },
++	    "nlmsg", NULL } },
+ 	{ "netlink_tcpdiag_socket",
+ 	  { COMMON_SOCK_PERMS,
+-	    "nlmsg_read", "nlmsg_write", NULL } },
++	    "nlmsg_read", "nlmsg_write", "nlmsg", NULL } },
+ 	{ "netlink_nflog_socket",
+ 	  { COMMON_SOCK_PERMS, NULL } },
+ 	{ "netlink_xfrm_socket",
+ 	  { COMMON_SOCK_PERMS,
+-	    "nlmsg_read", "nlmsg_write", NULL } },
++	    "nlmsg_read", "nlmsg_write", "nlmsg", NULL } },
+ 	{ "netlink_selinux_socket",
+ 	  { COMMON_SOCK_PERMS, NULL } },
+ 	{ "netlink_iscsi_socket",
+@@ -122,7 +122,7 @@ struct security_class_mapping secclass_map[] = {
+ 	{ "netlink_audit_socket",
+ 	  { COMMON_SOCK_PERMS,
+ 	    "nlmsg_read", "nlmsg_write", "nlmsg_relay", "nlmsg_readpriv",
+-	    "nlmsg_tty_audit", NULL } },
++	    "nlmsg_tty_audit", "nlmsg", NULL } },
+ 	{ "netlink_fib_lookup_socket",
+ 	  { COMMON_SOCK_PERMS, NULL } },
+ 	{ "netlink_connector_socket",
+diff --git a/security/selinux/include/security.h b/security/selinux/include/security.h
+index efb852e076b63f26b3277c19ce76c926f997c495..2980d5f0ea5829e4b4a6a6414070c9c6ca9a48a2 100644
+--- a/security/selinux/include/security.h
++++ b/security/selinux/include/security.h
+@@ -74,6 +74,8 @@ enum {
+ 	POLICYDB_CAPABILITY_OPENPERM,
+ 	POLICYDB_CAPABILITY_REDHAT1,
+ 	POLICYDB_CAPABILITY_ALWAYSNETWORK,
++	/* Wire numbers 4 through 8 are not implemented by this kernel. */
++	POLICYDB_CAPABILITY_NETLINK_XPERM = 9,
+ 	__POLICYDB_CAPABILITY_MAX
+ };
+ #define POLICYDB_CAPABILITY_MAX (__POLICYDB_CAPABILITY_MAX - 1)
+@@ -83,6 +85,7 @@ extern int selinux_android_netlink_getneigh;
+ extern int selinux_policycap_netpeer;
+ extern int selinux_policycap_openperm;
+ extern int selinux_policycap_alwaysnetwork;
++extern bool selinux_policycap_netlink_xperm;
+ 
+ /*
+  * type_datum properties
+@@ -115,8 +118,8 @@ struct av_decision {
+ #define XPERMS_AUDITALLOW 2
+ #define XPERMS_DONTAUDIT 4
+ 
+-#define security_xperm_set(perms, x) (perms[x >> 5] |= 1 << (x & 0x1f))
+-#define security_xperm_test(perms, x) (1 & (perms[x >> 5] >> (x & 0x1f)))
++#define security_xperm_set(perms, x) (perms[(x) >> 5] |= 1U << ((x) & 0x1f))
++#define security_xperm_test(perms, x) (1 & (perms[(x) >> 5] >> ((x) & 0x1f)))
+ struct extended_perms_data {
+ 	u32 p[8];
+ };
+@@ -124,6 +127,7 @@ struct extended_perms_data {
+ struct extended_perms_decision {
+ 	u8 used;
+ 	u8 driver;
++	u8 base_perm;
+ 	struct extended_perms_data *allowed;
+ 	struct extended_perms_data *auditallow;
+ 	struct extended_perms_data *dontaudit;
+@@ -131,6 +135,7 @@ struct extended_perms_decision {
+ 
+ struct extended_perms {
+ 	u16 len;	/* length associated decision chain */
++	u8 base_perms;	/* mask of operations covered by xperms */
+ 	struct extended_perms_data drivers; /* flag drivers that are used */
+ };
+ 
+@@ -142,7 +147,8 @@ void security_compute_av(u32 ssid, u32 tsid,
+ 			 struct extended_perms *xperms);
+ 
+ void security_compute_xperms_decision(u32 ssid, u32 tsid, u16 tclass,
+-			 u8 driver, struct extended_perms_decision *xpermd);
++			 u8 driver, u8 base_perm,
++			 struct extended_perms_decision *xpermd);
+ 
+ void security_compute_av_user(u32 ssid, u32 tsid,
+ 			     u16 tclass, struct av_decision *avd);
+@@ -264,7 +270,8 @@ extern struct path selinux_null;
+ extern struct vfsmount *selinuxfs_mount;
+ extern void selnl_notify_setenforce(int val);
+ extern void selnl_notify_policyload(u32 seqno);
+-extern int selinux_nlmsg_lookup(u16 sclass, u16 nlmsg_type, u32 *perm);
++extern int selinux_nlmsg_lookup(u16 sclass, u16 nlmsg_type, bool xperm,
++				u32 *perm);
+ extern void selinux_nlmsg_init(void);
+ 
+ #endif /* _SELINUX_SECURITY_H_ */
+diff --git a/security/selinux/nlmsgtab.c b/security/selinux/nlmsgtab.c
+index c321361af6bf7c0989d5405af3f62b73d0ddd49b..2744644999b1073acf9bd1739868961bfcc29c14 100644
+--- a/security/selinux/nlmsgtab.c
++++ b/security/selinux/nlmsgtab.c
+@@ -148,12 +148,16 @@ static int nlmsg_perm(u16 nlmsg_type, u32 *perm, struct nlmsg_perm *tab, size_t
+ 	return err;
+ }
+ 
+-int selinux_nlmsg_lookup(u16 sclass, u16 nlmsg_type, u32 *perm)
++int selinux_nlmsg_lookup(u16 sclass, u16 nlmsg_type, bool xperm, u32 *perm)
+ {
+ 	int err = 0;
+ 
+ 	switch (sclass) {
+ 	case SECCLASS_NETLINK_ROUTE_SOCKET:
++		if (xperm) {
++			*perm = NETLINK_ROUTE_SOCKET__NLMSG;
++			return 0;
++		}
+ 		/* RTM_MAX always point to RTM_SETxxxx, ie RTM_NEWxxx + 3 */
+ 		BUILD_BUG_ON(RTM_MAX != (RTM_NEWNSID + 3));
+ 		err = nlmsg_perm(nlmsg_type, perm, nlmsg_route_perms,
+@@ -161,17 +165,29 @@ int selinux_nlmsg_lookup(u16 sclass, u16 nlmsg_type, u32 *perm)
+ 		break;
+ 
+ 	case SECCLASS_NETLINK_TCPDIAG_SOCKET:
++		if (xperm) {
++			*perm = NETLINK_TCPDIAG_SOCKET__NLMSG;
++			return 0;
++		}
+ 		err = nlmsg_perm(nlmsg_type, perm, nlmsg_tcpdiag_perms,
+ 				 sizeof(nlmsg_tcpdiag_perms));
+ 		break;
+ 
+ 	case SECCLASS_NETLINK_XFRM_SOCKET:
++		if (xperm) {
++			*perm = NETLINK_XFRM_SOCKET__NLMSG;
++			return 0;
++		}
+ 		BUILD_BUG_ON(XFRM_MSG_MAX != XFRM_MSG_MAPPING);
+ 		err = nlmsg_perm(nlmsg_type, perm, nlmsg_xfrm_perms,
+ 				 sizeof(nlmsg_xfrm_perms));
+ 		break;
+ 
+ 	case SECCLASS_NETLINK_AUDIT_SOCKET:
++		if (xperm) {
++			*perm = NETLINK_AUDIT_SOCKET__NLMSG;
++			return 0;
++		}
+ 		if ((nlmsg_type >= AUDIT_FIRST_USER_MSG &&
+ 		     nlmsg_type <= AUDIT_LAST_USER_MSG) ||
+ 		    (nlmsg_type >= AUDIT_FIRST_USER_MSG2 &&
+diff --git a/security/selinux/selinuxfs.c b/security/selinux/selinuxfs.c
+index 7778e28cce9d703af365b0b28b4ab500fd6c3e1e..c1f2dfbaaa2c2aa2ce906978754b34833edd9c64 100644
+--- a/security/selinux/selinuxfs.c
++++ b/security/selinux/selinuxfs.c
+@@ -46,7 +46,8 @@ static char *policycap_names[] = {
+ 	"network_peer_controls",
+ 	"open_perms",
+ 	"redhat1",
+-	"always_check_network"
++	"always_check_network",
++	[POLICYDB_CAPABILITY_NETLINK_XPERM] = "netlink_xperm"
+ };
+ 
+ unsigned int selinux_checkreqprot = CONFIG_SECURITY_SELINUX_CHECKREQPROT_VALUE;
+@@ -1687,11 +1688,9 @@ static int sel_make_policycap(void)
+ 	sel_remove_entries(policycap_dir);
+ 
+ 	for (iter = 0; iter <= POLICYDB_CAPABILITY_MAX; iter++) {
+-		if (iter < ARRAY_SIZE(policycap_names))
+-			dentry = d_alloc_name(policycap_dir,
+-					      policycap_names[iter]);
+-		else
+-			dentry = d_alloc_name(policycap_dir, "unknown");
++		if (iter >= ARRAY_SIZE(policycap_names) || !policycap_names[iter])
++			continue;
++		dentry = d_alloc_name(policycap_dir, policycap_names[iter]);
+ 
+ 		if (dentry == NULL)
+ 			return -ENOMEM;
+diff --git a/security/selinux/ss/avtab.c b/security/selinux/ss/avtab.c
+index 31345376aa9b7ff78be9412c7b07866660bb9cad..b9387daed1d339b0d4421ada52d98986e02576f2 100644
+--- a/security/selinux/ss/avtab.c
++++ b/security/selinux/ss/avtab.c
+@@ -374,32 +374,6 @@ void avtab_hash_eval(struct avtab *h, char *tag)
+ 	       chain2_len_sum);
+ }
+ 
+-/*
+- * extended permissions compatibility. Make ToT Android kernels compatible
+- * with Android M releases
+- */
+-#define AVTAB_OPTYPE_ALLOWED	0x1000
+-#define AVTAB_OPTYPE_AUDITALLOW	0x2000
+-#define AVTAB_OPTYPE_DONTAUDIT	0x4000
+-#define AVTAB_OPTYPE		(AVTAB_OPTYPE_ALLOWED | \
+-				AVTAB_OPTYPE_AUDITALLOW | \
+-				AVTAB_OPTYPE_DONTAUDIT)
+-#define AVTAB_XPERMS_OPTYPE	4
+-
+-#define avtab_xperms_to_optype(x) (x << AVTAB_XPERMS_OPTYPE)
+-#define avtab_optype_to_xperms(x) (x >> AVTAB_XPERMS_OPTYPE)
+-
+-static unsigned int avtab_android_m_compat;
+-
+-static void avtab_android_m_compat_set(void)
+-{
+-	if (!avtab_android_m_compat) {
+-		pr_info("SELinux:  Android master kernel running Android"
+-				" M policy in compatibility mode.\n");
+-		avtab_android_m_compat = 1;
+-	}
+-}
+-
+ static uint16_t spec_order[] = {
+ 	AVTAB_ALLOWED,
+ 	AVTAB_AUDITDENY,
+@@ -424,7 +398,6 @@ int avtab_read_item(struct avtab *a, void *fp, struct policydb *pol,
+ 	struct avtab_datum datum;
+ 	struct avtab_extended_perms xperms;
+ 	__le32 buf32[ARRAY_SIZE(xperms.perms.p)];
+-	unsigned int android_m_compat_optype = 0;
+ 	int i, rc;
+ 	unsigned set;
+ 
+@@ -515,11 +488,10 @@ int avtab_read_item(struct avtab *a, void *fp, struct policydb *pol,
+ 	key.target_class = le16_to_cpu(buf16[items++]);
+ 	key.specified = le16_to_cpu(buf16[items++]);
+ 
+-	if ((key.specified & AVTAB_OPTYPE) &&
+-			(vers == POLICYDB_VERSION_XPERMS_IOCTL)) {
+-		key.specified = avtab_optype_to_xperms(key.specified);
+-		android_m_compat_optype = 1;
+-		avtab_android_m_compat_set();
++	if (key.specified & ~(AVTAB_AV | AVTAB_TYPE | AVTAB_XPERMS |
++			      AVTAB_ENABLED)) {
++		pr_err("SELinux: avtab: unknown specifier %#x\n", key.specified);
++		return -EINVAL;
+ 	}
+ 
+ 	if (!policydb_type_isvalid(pol, key.source_type) ||
+@@ -552,22 +524,21 @@ int avtab_read_item(struct avtab *a, void *fp, struct policydb *pol,
+ 			printk(KERN_ERR "SELinux: avtab: truncated entry\n");
+ 			return rc;
+ 		}
+-		if (avtab_android_m_compat ||
+-			    ((xperms.specified != AVTAB_XPERMS_IOCTLFUNCTION) &&
+-			    (xperms.specified != AVTAB_XPERMS_IOCTLDRIVER) &&
+-			    (vers == POLICYDB_VERSION_XPERMS_IOCTL))) {
+-			xperms.driver = xperms.specified;
+-			if (android_m_compat_optype)
+-				xperms.specified = AVTAB_XPERMS_IOCTLDRIVER;
+-			else
+-				xperms.specified = AVTAB_XPERMS_IOCTLFUNCTION;
+-			avtab_android_m_compat_set();
+-		} else {
+-			rc = next_entry(&xperms.driver, fp, sizeof(u8));
+-			if (rc) {
+-				printk(KERN_ERR "SELinux: avtab: truncated entry\n");
+-				return rc;
+-			}
++		/* Standard v30 records always carry both subtype and driver. */
++		switch (xperms.specified) {
++		case AVTAB_XPERMS_IOCTLFUNCTION:
++		case AVTAB_XPERMS_IOCTLDRIVER:
++		case AVTAB_XPERMS_NLMSG:
++			break;
++		default:
++			pr_err("SELinux: avtab: unknown xperm subtype %#x\n",
++			       xperms.specified);
++			return -EINVAL;
++		}
++		rc = next_entry(&xperms.driver, fp, sizeof(u8));
++		if (rc) {
++			pr_err("SELinux: avtab: truncated entry\n");
++			return rc;
+ 		}
+ 		rc = next_entry(buf32, fp, sizeof(u32)*ARRAY_SIZE(xperms.perms.p));
+ 		if (rc) {
+@@ -653,22 +624,15 @@ int avtab_write_item(struct policydb *p, struct avtab_node *cur, void *fp)
+ 	buf16[0] = cpu_to_le16(cur->key.source_type);
+ 	buf16[1] = cpu_to_le16(cur->key.target_type);
+ 	buf16[2] = cpu_to_le16(cur->key.target_class);
+-	if (avtab_android_m_compat && (cur->key.specified & AVTAB_XPERMS) &&
+-		    (cur->datum.u.xperms->specified == AVTAB_XPERMS_IOCTLDRIVER))
+-		buf16[3] = cpu_to_le16(avtab_xperms_to_optype(cur->key.specified));
+-	else
+-		buf16[3] = cpu_to_le16(cur->key.specified);
++	buf16[3] = cpu_to_le16(cur->key.specified);
+ 	rc = put_entry(buf16, sizeof(u16), 4, fp);
+ 	if (rc)
+ 		return rc;
+ 
+ 	if (cur->key.specified & AVTAB_XPERMS) {
+-		if (avtab_android_m_compat == 0) {
+-			rc = put_entry(&cur->datum.u.xperms->specified,
+-					sizeof(u8), 1, fp);
+-			if (rc)
+-				return rc;
+-		}
++		rc = put_entry(&cur->datum.u.xperms->specified, sizeof(u8), 1, fp);
++		if (rc)
++			return rc;
+ 		rc = put_entry(&cur->datum.u.xperms->driver, sizeof(u8), 1, fp);
+ 		if (rc)
+ 			return rc;
+diff --git a/security/selinux/ss/avtab.h b/security/selinux/ss/avtab.h
+index d946c9dc3c9ca6b2569ecd7624c3bd12f7789c77..8580287fe2eab4bdc1fdeab9fc554fbed9fb959b 100644
+--- a/security/selinux/ss/avtab.h
++++ b/security/selinux/ss/avtab.h
+@@ -58,8 +58,9 @@ struct avtab_extended_perms {
+ /* These are not flags. All 256 values may be used */
+ #define AVTAB_XPERMS_IOCTLFUNCTION	0x01
+ #define AVTAB_XPERMS_IOCTLDRIVER	0x02
++#define AVTAB_XPERMS_NLMSG		0x03
+ 	/* extension of the avtab_key specified */
+-	u8 specified; /* ioctl, netfilter, ... */
++	u8 specified; /* ioctl function, ioctl driver, or nlmsg */
+ 	/*
+ 	 * if 256 bits is not adequate as is often the case with ioctls, then
+ 	 * multiple extended perms may be used and the driver field
+diff --git a/security/selinux/ss/policydb.c b/security/selinux/ss/policydb.c
+index c5b2940f4dabc8e18e0bd567786013b55213ea5f..5ad6c0dababe181864c3040950f915393f7ae801 100644
+--- a/security/selinux/ss/policydb.c
++++ b/security/selinux/ss/policydb.c
+@@ -3374,6 +3374,10 @@ int policydb_write(struct policydb *p, void *fp)
+ 		config |= REJECT_UNKNOWN;
+ 	if (p->allow_unknown)
+ 		config |= ALLOW_UNKNOWN;
++	if (p->android_netlink_route)
++		config |= POLICYDB_CONFIG_ANDROID_NETLINK_ROUTE;
++	if (p->android_netlink_getneigh)
++		config |= POLICYDB_CONFIG_ANDROID_NETLINK_GETNEIGH;
+ 
+ 	/* Write the magic number and string identifiers. */
+ 	buf[0] = cpu_to_le32(POLICYDB_MAGIC);
+diff --git a/security/selinux/ss/services.c b/security/selinux/ss/services.c
+index b615627d1abcb0b46360c3084db1db6e83a8125f..f32d800afae608071854a8999f0e130f9d13e19e 100644
+--- a/security/selinux/ss/services.c
++++ b/security/selinux/ss/services.c
+@@ -75,6 +75,7 @@ int selinux_android_netlink_getneigh;
+ int selinux_policycap_netpeer;
+ int selinux_policycap_openperm;
+ int selinux_policycap_alwaysnetwork;
++bool selinux_policycap_netlink_xperm;
+ 
+ static DEFINE_RWLOCK(policy_rwlock);
+ 
+@@ -618,28 +619,33 @@ static void type_attribute_bounds_av(struct context *scontext,
+ 	}
+ }
+ 
+-/*
+- * flag which drivers have permissions
+- * only looking for ioctl based extended permssions
+- */
++/* Record which operations and high bytes are covered by extended rules. */
+ void services_compute_xperms_drivers(
+ 		struct extended_perms *xperms,
+ 		struct avtab_node *node)
+ {
++	const struct avtab_extended_perms *xp = node->datum.u.xperms;
+ 	unsigned int i;
+ 
+-	if (node->datum.u.xperms->specified == AVTAB_XPERMS_IOCTLDRIVER) {
+-		/* if one or more driver has all permissions allowed */
++	switch (xp->specified) {
++	case AVTAB_XPERMS_IOCTLDRIVER:
++		xperms->base_perms |= AVC_EXT_IOCTL;
+ 		for (i = 0; i < ARRAY_SIZE(xperms->drivers.p); i++)
+-			xperms->drivers.p[i] |= node->datum.u.xperms->perms.p[i];
+-	} else if (node->datum.u.xperms->specified == AVTAB_XPERMS_IOCTLFUNCTION) {
+-		/* if allowing permissions within a driver */
+-		security_xperm_set(xperms->drivers.p,
+-					node->datum.u.xperms->driver);
++			xperms->drivers.p[i] |= xp->perms.p[i];
++		break;
++	case AVTAB_XPERMS_IOCTLFUNCTION:
++		xperms->base_perms |= AVC_EXT_IOCTL;
++		security_xperm_set(xperms->drivers.p, xp->driver);
++		break;
++	case AVTAB_XPERMS_NLMSG:
++		xperms->base_perms |= AVC_EXT_NLMSG;
++		security_xperm_set(xperms->drivers.p, xp->driver);
++		break;
+ 	}
+ 
+-	/* If no ioctl commands are allowed, ignore auditallow and auditdeny */
+-	if (node->key.specified & AVTAB_XPERMS_ALLOWED)
++	/* Retain the Android 4.4 handling of ioctl-only audit rules. */
++	if (xp->specified == AVTAB_XPERMS_NLMSG ||
++	    (node->key.specified & AVTAB_XPERMS_ALLOWED))
+ 		xperms->len = 1;
+ }
+ 
+@@ -665,10 +671,8 @@ static void context_struct_compute_av(struct context *scontext,
+ 	avd->allowed = 0;
+ 	avd->auditallow = 0;
+ 	avd->auditdeny = 0xffffffff;
+-	if (xperms) {
+-		memset(&xperms->drivers, 0, sizeof(xperms->drivers));
+-		xperms->len = 0;
+-	}
++	if (xperms)
++		memset(xperms, 0, sizeof(*xperms));
+ 
+ 	if (unlikely(!tclass || tclass > policydb.p_classes.nprim)) {
+ 		if (printk_ratelimit())
+@@ -944,61 +948,60 @@ static void avd_init(struct av_decision *avd)
+ void services_compute_xperms_decision(struct extended_perms_decision *xpermd,
+ 					struct avtab_node *node)
+ {
++	const struct avtab_extended_perms *xp = node->datum.u.xperms;
++	struct extended_perms_data *dest;
+ 	unsigned int i;
+ 
+-	if (node->datum.u.xperms->specified == AVTAB_XPERMS_IOCTLFUNCTION) {
+-		if (xpermd->driver != node->datum.u.xperms->driver)
++	switch (xp->specified) {
++	case AVTAB_XPERMS_IOCTLFUNCTION:
++		if (xpermd->base_perm != AVC_EXT_IOCTL ||
++		    xpermd->driver != xp->driver)
++			return;
++		break;
++	case AVTAB_XPERMS_IOCTLDRIVER:
++		if (xpermd->base_perm != AVC_EXT_IOCTL ||
++		    !security_xperm_test(xp->perms.p, xpermd->driver))
+ 			return;
+-	} else if (node->datum.u.xperms->specified == AVTAB_XPERMS_IOCTLDRIVER) {
+-		if (!security_xperm_test(node->datum.u.xperms->perms.p,
+-					xpermd->driver))
++		break;
++	case AVTAB_XPERMS_NLMSG:
++		if (xpermd->base_perm != AVC_EXT_NLMSG ||
++		    xpermd->driver != xp->driver)
+ 			return;
+-	} else {
+-		BUG();
++		break;
++	default:
++		/* Invalid subtypes are rejected by avtab_read_item(). */
++		return;
+ 	}
+ 
+-	if (node->key.specified == AVTAB_XPERMS_ALLOWED) {
++	/* The conditional table supplies AVTAB_ENABLED on active rules. */
++	switch (node->key.specified & ~AVTAB_ENABLED) {
++	case AVTAB_XPERMS_ALLOWED:
+ 		xpermd->used |= XPERMS_ALLOWED;
+-		if (node->datum.u.xperms->specified == AVTAB_XPERMS_IOCTLDRIVER) {
+-			memset(xpermd->allowed->p, 0xff,
+-					sizeof(xpermd->allowed->p));
+-		}
+-		if (node->datum.u.xperms->specified == AVTAB_XPERMS_IOCTLFUNCTION) {
+-			for (i = 0; i < ARRAY_SIZE(xpermd->allowed->p); i++)
+-				xpermd->allowed->p[i] |=
+-					node->datum.u.xperms->perms.p[i];
+-		}
+-	} else if (node->key.specified == AVTAB_XPERMS_AUDITALLOW) {
++		dest = xpermd->allowed;
++		break;
++	case AVTAB_XPERMS_AUDITALLOW:
+ 		xpermd->used |= XPERMS_AUDITALLOW;
+-		if (node->datum.u.xperms->specified == AVTAB_XPERMS_IOCTLDRIVER) {
+-			memset(xpermd->auditallow->p, 0xff,
+-					sizeof(xpermd->auditallow->p));
+-		}
+-		if (node->datum.u.xperms->specified == AVTAB_XPERMS_IOCTLFUNCTION) {
+-			for (i = 0; i < ARRAY_SIZE(xpermd->auditallow->p); i++)
+-				xpermd->auditallow->p[i] |=
+-					node->datum.u.xperms->perms.p[i];
+-		}
+-	} else if (node->key.specified == AVTAB_XPERMS_DONTAUDIT) {
++		dest = xpermd->auditallow;
++		break;
++	case AVTAB_XPERMS_DONTAUDIT:
+ 		xpermd->used |= XPERMS_DONTAUDIT;
+-		if (node->datum.u.xperms->specified == AVTAB_XPERMS_IOCTLDRIVER) {
+-			memset(xpermd->dontaudit->p, 0xff,
+-					sizeof(xpermd->dontaudit->p));
+-		}
+-		if (node->datum.u.xperms->specified == AVTAB_XPERMS_IOCTLFUNCTION) {
+-			for (i = 0; i < ARRAY_SIZE(xpermd->dontaudit->p); i++)
+-				xpermd->dontaudit->p[i] |=
+-					node->datum.u.xperms->perms.p[i];
+-		}
+-	} else {
+-		BUG();
++		dest = xpermd->dontaudit;
++		break;
++	default:
++		return;
+ 	}
++
++	if (xp->specified == AVTAB_XPERMS_IOCTLDRIVER)
++		memset(dest->p, 0xff, sizeof(dest->p));
++	else
++		for (i = 0; i < ARRAY_SIZE(dest->p); i++)
++			dest->p[i] |= xp->perms.p[i];
+ }
+ 
+ void security_compute_xperms_decision(u32 ssid,
+ 				u32 tsid,
+ 				u16 orig_tclass,
+-				u8 driver,
++				u8 driver, u8 base_perm,
+ 				struct extended_perms_decision *xpermd)
+ {
+ 	u16 tclass;
+@@ -1010,6 +1013,7 @@ void security_compute_xperms_decision(u32 ssid,
+ 	unsigned int i, j;
+ 
+ 	xpermd->driver = driver;
++	xpermd->base_perm = base_perm;
+ 	xpermd->used = 0;
+ 	memset(xpermd->allowed->p, 0, sizeof(xpermd->allowed->p));
+ 	memset(xpermd->auditallow->p, 0, sizeof(xpermd->auditallow->p));
+@@ -2000,6 +2004,10 @@ static void security_load_policycaps(void)
+ 	selinux_policycap_alwaysnetwork = ebitmap_get_bit(&policydb.policycaps,
+ 						  POLICYDB_CAPABILITY_ALWAYSNETWORK);
+ 
++	WRITE_ONCE(selinux_policycap_netlink_xperm,
++		   ebitmap_get_bit(&policydb.policycaps,
++				   POLICYDB_CAPABILITY_NETLINK_XPERM));
++
+ 	selinux_android_netlink_route = policydb.android_netlink_route;
+ 	selinux_android_netlink_getneigh = policydb.android_netlink_getneigh;
+ 	selinux_nlmsg_init();
