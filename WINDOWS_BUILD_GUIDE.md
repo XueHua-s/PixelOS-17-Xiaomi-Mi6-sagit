@@ -123,6 +123,8 @@ wsl.exe -d Ubuntu-24.04 -u sagit --exec findmnt -M /home/sagit/.sagit-release-ke
 
 ## 3. USB 验机和安装
 
+R7 验机候选的增量号为 `1797454076`，完整文件清单见[签名与校验](DELIVERY_REPORT.md#r7-签名与校验)。本次 Windows 导出目录为 `%USERPROFILE%\sagit-export\baseline-407c940-b6f1994a6351\`。旧的 Windows 导出目录 `sagit-export\baseline\` 仍为 R6，禁止刷入。下文示例中的发布路径均须替换成已核验的当前目录。读回工具使用 WSL2 输出的 `release.json` 哈希，R7 为 `b6f1994a63510b9066c396af25f2829552f9b7708b8c1408bf247d12f290901b`。
+
 **以下六套旧包均已停用。** 以 `release.json` 的 SHA-256 前 12 位识别。
 
 | 清单哈希前缀 | 停用原因 |

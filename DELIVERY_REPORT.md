@@ -2,13 +2,34 @@
 
 2026-12-17 · Phase 5 基线排错，前六套已停用，未通过真机验收
 
-第六套通过整包签名和写入校验。用户看到了初始设置界面，随后手机反复返回开机画面。前六套均已停用。尚未确认稳定进入桌面、Wi-Fi、触控与声音。优化版尚未构建。
+R7 已完成签名和成品校验，已临时引导配套 Recovery。前六套均已停用。尚未确认稳定进入桌面、二次启动、内存回收、Wi-Fi、触控与声音。优化版尚未构建。
 
 [刷机脚本 27d00a9](https://github.com/XueHua-s/pixelos-sagit/commit/27d00a9920b723e3716a2f5ad8b8833bf4007fd1) 的 SHA-256 为 `a1aab4a9d52bed1711a0c31e57b106ca3e5533e04094c2a3fc7c1e0b3cfefbc4`。已用第六套真实签名包验证，脚本会在连接手机前拒绝再次安装。已通过 69 项离线测试，保留只读检查和确认后的临时引导。
 
 ## R7 基线候选
 
 03:43:50 启动的主控 903f2bd 已编出修复内核与 ANT APK。新增检查在 R6 的编译 APK 上检出缺少标志，修复后通过。复查发现 GMS 的文件系统兼容问题，03:53:27 在签名前主动停止此轮，没有安装。核实构建退出及工作区锁释放后，于 03:54:12 在原 WSL2 ext4 工作区增量重试。主控 [407c940](https://github.com/XueHua-s/pixelos-sagit/commit/407c9405199fe2972c8d80a8e41bbf1fc5c2e5a2)，基线仍为 `checkpoint-phase1-bringup`，选中 17 份补丁。完整兼容清单 SHA-256 为 `9707f8d8c354eccfd0925676ce5d4f577877b82f928a3c96c8a4c35e2c482f68`。已重新核验原机 boot、recovery、system、cust 机外备份，不含用户数据。
+
+### R7 签名与校验
+
+05:02:50（UTC+8）签名完成，05:03:29 通过独立检查。日志在 WSL2 的 `~/sagit-logs/baseline-20261217-035412-sCT6/`，构建和校验分别返回 0。三个编译步骤用时 36:32、15:51、05:50。系统、OTA 和 Recovery 的最终增量号均为 `1797454076`，Android 17、SDK 37、`userdebug`、`release-keys`。不使用编译中途的时间戳。
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `release.json` | 5,716 | `b6f1994a63510b9066c396af25f2829552f9b7708b8c1408bf247d12f290901b` |
+| `PixelOS_sagit-17.0-baseline.zip` | 2,188,593,986 | `81b5df78f0fe79ded40c55c72b36b956924f2725ef06ef602d7c4862a96cf032` |
+| `boot.img` | 16,265,216 | `c48ecc75d2ac2aeef68833461dfbaeb3a0b87e1b64f0cf55a0bae8860acce3b5` |
+| `manifest.xml` | 295,965 | `1fe0ddcb0c18e0c0f57bd9e4469e5bf61c72ea5e2d6f7fd771ac3ac1b9d16f37` |
+| `recovery.img` | 30,351,360 | `f98086a77089a865e0947267017367e8f8354ead3bfaf460aa2971925b96222a` |
+| `releasekey.x509.pem` | 1,135 | `3fd82c055b4863953bc76cde7fb0ee486696bd0f2567f16abd8ff7138edbb231` |
+
+- WSL2 成品目录为 `~/pixelos-17/releases/baseline/`。Windows 独立导出目录为 `%USERPROFILE%\sagit-export\baseline-407c940-b6f1994a6351\`，原来的 Windows `baseline\` 仍是停用的 R6。Mac 上为 `~/sagit-phase1-407c940.UQvQQGcb/`。三处文件哈希一致，密钥卷已关闭，临时构建用的两个 zram 设备已撤销。
+- VINTF、OTA CMS、ZIP CRC、设备与固件断言通过。重建两份镜像后运行 `e2fsck -fn`，system 已用 986,625 / 1,310,720 块，vendor 已用 114,373 / 212,992 块，每块 4 KiB。1,061 个 vendor/ODM 文件的 9,313 项直接依赖检查通过。电源服务、供电过滤器和预编译策略与本次构建一致。
+- boot 与 Recovery 的内核载荷 SHA-256 同为 `bf1c85ccfca2ad44fb78aafb688fad376fd4f1f0ed5081f00f788bb84a58e183`。已确认 workingset 和 PSI 目标文件重新编译，未发现 D1 诊断标记。检查了 boot 的四个字符设备节点和签名前后解压的 ramdisk。
+- 从签名包还原的 ANT 使用平台证书。DEX 哈希由 `51af52e3…` 变为 `3222eacc…`，已核对两个广播注册点。Play 服务 APK 保持 Google 签名、内容哈希及版本码。已验证 product 权限和用户类型覆盖，旧 EROFS 容器和对应的独立更新配置均未装入。
+- 05:18:45 通过 Fastboot 临时引导 R7 Recovery，传输与启动均返回 OKAY。切换前已再次比对四份 D1 pstore 与本地备份，确认两处 F2FS 标识、物理分区尺寸和空闲的启动控制块。
+
+主控 [ea4cc34](https://github.com/XueHua-s/pixelos-sagit/commit/ea4cc34) 增加了[只读安装核验](scripts/verify_sideload.py)。完整静态校验含 79 项 Python 测试，均通过。该工具未改变本次签名产物。
 
 ## 已停用的第六套签名基线
 
