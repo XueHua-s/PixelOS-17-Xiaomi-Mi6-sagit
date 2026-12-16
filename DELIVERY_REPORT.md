@@ -1,8 +1,8 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-16 · Phase 1 第五套基线已安装并读回校验，待开机验收
+2026-12-16 · Phase 1 第五套基线已显示 PixelOS 开机动画，待桌面与硬件验收
 
-第五套基线已装入小米 6，Recovery 返回状态 0。boot、system 和 vendor 的数据校验通过，已执行正常重启。前四套基线均已停用。进入桌面、Wi-Fi、触控与声音仍待用户确认。Phase 2 至 4 已完成源码开发和静态检查，优化版构建尚未启动。
+第五套基线已装入小米 6，Recovery 返回状态 0。boot、system 和 vendor 的数据校验通过。正常重启后，用户确认屏幕已从 MI 标志进入 PixelOS 开机动画。前四套基线均已停用。进入桌面、Wi-Fi、触控与声音仍待用户确认。Phase 2 至 4 已完成源码开发和静态检查，优化版构建尚未启动。
 
 ## 第五套签名基线
 
@@ -38,6 +38,8 @@ Windows x64 上的 WSL2 于 2026-12-16 22:15:29（UTC+8）完成增量构建。�
 | vendor | cust | 111,149 | `8e23b6cf3db451cf6bb9d4efb022a1c68abf5d43c8dc3fcbb901d4cd6c3820bb` |
 
 23:41:50 完成比对。核实 userdata 仍为 F2FS，system 和 cust 仍为 ext4，未发现排队的 Recovery 指令。23:42:09 发出一次正常重启指令。未单独刷写 Recovery、固件或分区表。
+
+用户随后报告看到了 PixelOS 开机动画。Mac 此时未发现系统 ADB 连接，尚无 `sys.boot_completed` 或 `bpf.progs_loaded` 的实机读数。仅凭动画无法判断系统服务和桌面是否已经就绪。
 
 ### 第五套首次传包与会话变更
 
