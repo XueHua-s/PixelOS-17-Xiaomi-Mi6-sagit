@@ -1,12 +1,20 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-16 · Phase 1 签名基线已生成，等待小米 6 真机验收
+2026-12-16 · Phase 1 真机排错，第一套基线禁止安装
 
-**Phase 1 基线在 Windows x64 的 WSL2 内完成编译和发布签名。** 卡刷包及配套镜像已通过下列离线检查。尚未启动或写入手机。请先完成基线真机验收。Phase 2 至 4 已完成源码开发和静态检查，尚未在 WSL2 编译优化版。
+**第一套基线的 Recovery 临时启动失败。** Windows x64 的 WSL2 已开始重编修复版。尚未安装系统或格式化数据分区。Phase 2 至 4 已完成源码开发和静态检查，优化版构建仍须等待基线真机验收。
 
-## 基线发布记录
+## 真机启动排错
 
-2026-12-16 11:27:59（UTC+8）完成。产物在 `~/pixelos-17/releases/baseline/`。基线标签为 `checkpoint-phase1-bringup`，控制仓提交为 [3a9ec8c](https://github.com/XueHua-s/pixelos-sagit/commit/3a9ec8c4b1538a9d5149f3e986216f5f3936e16e)。实际应用 7 份兼容补丁，逐项哈希见 `release.json`。必须使用同一次发布的整套文件。
+2026-12-16，第一套签名基线执行 `fastboot boot recovery.img` 后出现两次 OKAY，随后手机回到原系统。第二次测试在重启时按住音量下键，直接返回 Fastboot，再临时启动 [TeamWin 为 sagit 发布的 TWRP](https://dl.twrp.me/sagit/twrp-3.7.0_9-0-sagit.img.html) 读取 pstore，避免原系统覆盖崩溃记录。TWRP 的 SHA-256 和 OpenPGP 签名通过核验，用户选择保持只读。这台设备上该 TWRP 运行 4.4.78，`/proc/filesystems` 未列出 F2FS，仅用于诊断。
+
+- **实机证据**。基线内核 4.4.302 解开了 initramfs，约 2.60 秒时 PID 1 退出，记录为 `Kernel panic - not syncing: Attempted to kill init! exitcode=0x00007f00`。在 TWRP 的内存文件系统中解开同一份 ramdisk，独立调用 `linker64 --list /system/bin/init` 和 `sh` 均出现 `arc4random data MADV_WIPEONFORK failed: Invalid argument`。单独运行[无 libc 依赖的 ARM64 测试](tools/wipeonfork-smoke.c)在 TWRP 内核返回 EINVAL，退出码 11。原基线内核的 `mm/madvise.c` 也缺少该分支。
+- **修复**。Android 17 bionic 使用这项功能防止子进程继承父进程的随机数状态。主控提交 [58411c2](https://github.com/XueHua-s/pixelos-sagit/commit/58411c28938436d7a3c19faaef39cd28d19e9799) 增加 [0008 内核补丁](patches/phase5-bringup/0008-backport-wipeonfork.patch)，移植了 [Linux 的实现](https://github.com/torvalds/linux/commit/d2cd9ede6e193dd7d88b6d27399e96229a551b19)及[匿名页反向映射修复](https://github.com/torvalds/linux/commit/93949bb21b52aae924fd26f9775c8655dd9e885e)。保留 bionic 的失败检查。测试覆盖子、孙进程清零，父进程内容及邻页不变，取消标记后恢复正常写时复制等行为。
+- **安装前检查**。正常解锁的 sagit，system 5,120 MiB、cust 832 MiB、boot 和 recovery 各 64 MiB。TrustZone 字符串与包中断言 `TZ.BF.4.0.6-00178` 匹配。原 recovery 的 fstab 使用 fscrypt v2，userdata 实测 ext4。迁移到本版 F2FS、fscrypt v1 会清空内部存储。原机 boot 与 recovery 已分别做全分区副本，并与设备计算的 SHA-256 一致。恢复完整旧系统还需要匹配的 system、cust 和个人数据备份。
+
+## 已停用的首次签名基线
+
+2026-12-16 11:27:59（UTC+8）完成。下列哈希仅供识别故障版本。基线标签为 `checkpoint-phase1-bringup`，控制仓提交为 [3a9ec8c](https://github.com/XueHua-s/pixelos-sagit/commit/3a9ec8c4b1538a9d5149f3e986216f5f3936e16e)。实际应用 7 份兼容补丁，逐项哈希见 `release.json`。
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
@@ -101,4 +109,4 @@ python3 -B tools/verify_tuned.py
 
 ## 尚未关闭的问题
 
-硬件保护阈值、历史闭源组件兼容性、按分区的真实可用空间和启动结果仍待验证。未加入 767 MHz 或更高的 GPU 档。缺少硬件证据时维持原有 GPU 表和厂商热保护。MGLRU、Uclamp 与全内核 LTO 未启用。GMS 更新按已知作业类别识别，不能保证覆盖所有厂商调度路径。Wi-Fi 低延迟和共享小核上的后台降频均需要实测。没有可分发的成品或运行成绩。
+硬件保护阈值、历史闭源组件兼容性、数据迁移和系统启动仍待验证。未加入 767 MHz 或更高的 GPU 档。缺少硬件证据时维持原有 GPU 表和厂商热保护。MGLRU、Uclamp 与全内核 LTO 未启用。GMS 更新按已知作业类别识别，不能保证覆盖所有厂商调度路径。Wi-Fi 低延迟和共享小核上的后台降频均需要实测。没有可分发的成品或运行成绩。
