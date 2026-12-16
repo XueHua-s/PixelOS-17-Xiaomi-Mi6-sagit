@@ -1,0 +1,45 @@
+From d1f90b82479da9ebded4b53a7656ce8165ae2fb3 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Thu, 17 Dec 2026 02:30:10 +0800
+Subject: [PATCH] mm: keep the workingset flag above the radix tree tag bits
+
+The 4.4 PSI backport appended PageWorkingset after reserving the
+radix tree tag bits. Reclaiming a previously active file page then
+produced a shadow with bits 1 and 0 set. radix_tree_replace_slot()
+correctly rejects bit 0 as an indirect pointer and trips BUG_ON in
+page_cache_tree_delete().
+
+Append the flag before reserving the low bits, matching the order in
+unpack_shadow(). Count the tag width with RADIX_TREE_EXCEPTIONAL_SHIFT.
+Keep the zone, node and eviction payload, refault policy and radix tree
+checks unchanged.
+
+Fixes: ae412bd1d48e ("sagit: prepare 4.4.302 for the PixelOS 17 bring-up baseline")
+---
+ mm/workingset.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/mm/workingset.c b/mm/workingset.c
+index d21b549373f85e3c1a3e293a4716d34aa9bfceff..e38a1869d4ef8b8152271c2512d8a89fbc64dca7 100644
+--- a/mm/workingset.c
++++ b/mm/workingset.c
+@@ -164,7 +164,7 @@
+  * refault distance will immediately activate the refaulting page.
+  */
+ 
+-#define EVICTION_SHIFT	(RADIX_TREE_EXCEPTIONAL_ENTRY + \
++#define EVICTION_SHIFT	(RADIX_TREE_EXCEPTIONAL_SHIFT + \
+ 			 1 + ZONES_SHIFT + NODES_SHIFT)
+ #define EVICTION_MASK	(~0UL >> EVICTION_SHIFT)
+ 
+@@ -184,8 +184,9 @@ static void *pack_shadow(unsigned long eviction, struct zone *zone,
+ 	eviction >>= bucket_order;
+ 	eviction = (eviction << NODES_SHIFT) | zone_to_nid(zone);
+ 	eviction = (eviction << ZONES_SHIFT) | zone_idx(zone);
+-	eviction = (eviction << RADIX_TREE_EXCEPTIONAL_SHIFT);
+ 	eviction = (eviction << 1) | workingset;
++	/* Leave both radix tree tag bits clear below the payload. */
++	eviction <<= RADIX_TREE_EXCEPTIONAL_SHIFT;
+ 
+ 	return (void *)(eviction | RADIX_TREE_EXCEPTIONAL_ENTRY);
+ }
