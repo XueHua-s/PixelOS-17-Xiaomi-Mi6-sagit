@@ -2,7 +2,7 @@
 
 2026-12-17 · Phase 5 基线排错，前六套已停用，未通过真机验收
 
-R7 已完成签名和成品校验，已临时引导配套 Recovery。前六套均已停用。尚未确认稳定进入桌面、二次启动、内存回收、Wi-Fi、触控与声音。优化版尚未构建。
+R7 已完成签名、真机安装和分区读回校验。前六套均已停用。尚未确认稳定进入桌面、二次启动、内存回收、Wi-Fi、触控与声音。优化版尚未构建。
 
 [刷机脚本 27d00a9](https://github.com/XueHua-s/pixelos-sagit/commit/27d00a9920b723e3716a2f5ad8b8833bf4007fd1) 的 SHA-256 为 `a1aab4a9d52bed1711a0c31e57b106ca3e5533e04094c2a3fc7c1e0b3cfefbc4`。已用第六套真实签名包验证，脚本会在连接手机前拒绝再次安装。已通过 69 项离线测试，保留只读检查和确认后的临时引导。
 
@@ -30,6 +30,18 @@ R7 已完成签名和成品校验，已临时引导配套 Recovery。前六套�
 - 05:18:45 通过 Fastboot 临时引导 R7 Recovery，传输与启动均返回 OKAY。切换前已再次比对四份 D1 pstore 与本地备份，确认两处 F2FS 标识、物理分区尺寸和空闲的启动控制块。
 
 主控 [ea4cc34](https://github.com/XueHua-s/pixelos-sagit/commit/ea4cc34) 增加了[只读安装核验](scripts/verify_sideload.py)。完整静态校验含 79 项 Python 测试，均通过。该工具未改变本次签名产物。
+
+### R7 真机安装
+
+05:22:10 观察到 R7 Recovery 已启用 ADB。预检通过，增量号与发布证书匹配，SELinux 为 Enforcing，电量 100%。05:31:21 在原 USB 端口检测到新的 sideload 连接。Recovery 记录整包 RSA 验签耗时 197.7 秒，结果为 0，随后更新 system 和 vendor，最终记录 `Install completed with status 0.`。电脑端返回 0，显示 `Total xfer: 1.00x`。此次更新脚本只写 boot、system 和 cust，不含格式化或写入 userdata 的指令。
+
+05:37:06 用同一次临时 Recovery 完成读回。boot 在独立镜像长度内逐字节参与哈希，其他两项按转移表 `new` 顺序计算 SHA-256，不含 `erase` 和 `zero`。三项均与 Mac 从签名包独立计算的摘要相同。复核时没有待执行的恢复或清数据命令，两处 F2FS 标识仍在。另存四份 pstore 并逐份核对设备端哈希。
+
+| 镜像 | 物理分区 | 区间数 | 4 KiB 块数 | 读回 SHA-256 |
+| --- | --- | ---: | ---: | --- |
+| boot | boot | 1 | 3,971 | `c48ecc75d2ac2aeef68833461dfbaeb3a0b87e1b64f0cf55a0bae8860acce3b5` |
+| system | system | 32 | 966,574 | `2eaf2068cd9d29a8e63336972a74aac5150eaa7abcf55f16c7726198b6cb38e1` |
+| vendor | cust | 7 | 111,148 | `01101f7bed23911103c0906f9c40715a49a2375d6100083c6316cf77e2151714` |
 
 ## 已停用的第六套签名基线
 
