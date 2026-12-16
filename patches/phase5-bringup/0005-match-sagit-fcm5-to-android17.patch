@@ -1,0 +1,158 @@
+From d9c76dd7343980d69e213e3ae002623934d5b77a Mon Sep 17 00:00:00 2001
+From: Sagit Build <sagit-build@localhost>
+Date: Wed, 16 Dec 2026 09:32:37 +0800
+Subject: [PATCH] sagit: match the local FCM 5 to Android 17 HAL definitions
+
+Remove six obsolete HIDL blocks with no sagit vendor instance. Match
+the two default consumer IR and memtrack instances to AIDL v1. Keep
+the original target level, all other HALs and the Linux 4.4 checks.
+---
+ vintf/README.md                  | 14 +++++++-
+ vintf/compatibility_matrix.5.xml | 57 +++-----------------------------
+ 2 files changed, 17 insertions(+), 54 deletions(-)
+
+diff --git a/vintf/README.md b/vintf/README.md
+index 1110bf6d19e7c0bab42a3120ab471e5e27c59fb8..dc6dc49989f2dc2ebe6c53618aca59672cbbda77 100644
+--- a/vintf/README.md
++++ b/vintf/README.md
+@@ -10,10 +10,22 @@ These files come from the Android Open Source Project under the Apache 2.0
+ license, as carried by LineageOS on the original device branch.
+ 
+ * [compatibility_matrix.5.xml](https://github.com/LineageOS/android_hardware_interfaces/blob/722793b7c3188e0debfa44c30948082a35dbbd0d/compatibility_matrices/compatibility_matrix.5.xml)
+-  is the unmodified framework matrix.
++  is the source of the device-specific framework matrix.
+ * [p/android-4.4](https://github.com/LineageOS/android_kernel_configs/tree/f7355380929911406c35861f4feb1425c5f636f4/p/android-4.4)
+   supplies Android.bp, the three base configuration files and the minimum
+   4.4.302 kernel version in android-base-conditional.xml.
+ 
++Android 17 no longer defines several HIDL interfaces in the original FCM 5.
++The sagit vendor manifests have no instances of these interfaces. The local
++matrix omits `android.hardware.automotive.audiocontrol` 1.0 and 2.0,
++`android.hardware.automotive.sv` 1.0, `android.hardware.dumpstate` 1.1,
++`android.hardware.health.storage` 1.0, `android.hardware.input.classifier`
++1.0 and `android.hardware.vr` 1.0.
++
++For `android.hardware.ir.IConsumerIr/default` and
++`android.hardware.memtrack.IMemtrack/default`, the matrix uses AIDL version
++1 to match the implicit version in the vendor manifests. All other HAL
++entries and the Linux 4.4 checks remain unchanged.
++
+ After the WSL2 build, check that system/etc/vintf/compatibility_matrix.5.xml
+ contains the 4.4.302 kernel fragment and run the target-files VINTF check.
+diff --git a/vintf/compatibility_matrix.5.xml b/vintf/compatibility_matrix.5.xml
+index 9f4f775bdfd4ddc938b109e35aa7b15ee7278408..fb7d36b1aff2f918783511a7b4ce722aae28558f 100644
+--- a/vintf/compatibility_matrix.5.xml
++++ b/vintf/compatibility_matrix.5.xml
+@@ -31,15 +31,6 @@
+             <instance>default</instance>
+         </interface>
+     </hal>
+-    <hal format="hidl">
+-        <name>android.hardware.automotive.audiocontrol</name>
+-        <version>1.0</version>
+-        <version>2.0</version>
+-        <interface>
+-            <name>IAudioControl</name>
+-            <instance>default</instance>
+-        </interface>
+-    </hal>
+     <hal format="hidl">
+         <name>android.hardware.automotive.can</name>
+         <version>1.0</version>
+@@ -68,14 +59,6 @@
+             <instance>default</instance>
+         </interface>
+     </hal>
+-    <hal format="hidl">
+-        <name>android.hardware.automotive.sv</name>
+-        <version>1.0</version>
+-        <interface>
+-            <name>ISurroundViewService</name>
+-            <instance>default</instance>
+-        </interface>
+-    </hal>
+     <hal format="hidl">
+         <name>android.hardware.automotive.vehicle</name>
+         <version>2.0</version>
+@@ -184,14 +167,6 @@
+             <regex-instance>.*</regex-instance>
+         </interface>
+     </hal>
+-    <hal format="hidl">
+-        <name>android.hardware.dumpstate</name>
+-        <version>1.1</version>
+-        <interface>
+-            <name>IDumpstateDevice</name>
+-            <instance>default</instance>
+-        </interface>
+-    </hal>
+     <hal format="hidl">
+         <name>android.hardware.gatekeeper</name>
+         <version>1.0</version>
+@@ -252,14 +227,6 @@
+             <instance>default</instance>
+         </interface>
+     </hal>
+-    <hal format="hidl">
+-        <name>android.hardware.health.storage</name>
+-        <version>1.0</version>
+-        <interface>
+-            <name>IStorage</name>
+-            <instance>default</instance>
+-        </interface>
+-    </hal>
+     <hal format="aidl">
+         <name>android.hardware.identity</name>
+         <!--
+@@ -274,22 +241,14 @@
+             <instance>default</instance>
+         </interface>
+     </hal>
+-    <hal format="hidl">
++    <hal format="aidl">
+         <name>android.hardware.ir</name>
+-        <version>1.0</version>
++        <version>1</version>
+         <interface>
+             <name>IConsumerIr</name>
+             <instance>default</instance>
+         </interface>
+     </hal>
+-    <hal format="hidl">
+-        <name>android.hardware.input.classifier</name>
+-        <version>1.0</version>
+-        <interface>
+-            <name>IInputClassifier</name>
+-            <instance>default</instance>
+-        </interface>
+-    </hal>
+     <hal format="hidl">
+         <name>android.hardware.keymaster</name>
+         <version>3.0</version>
+@@ -345,9 +304,9 @@
+             <instance>default</instance>
+         </interface>
+     </hal>
+-    <hal format="hidl">
++    <hal format="aidl">
+         <name>android.hardware.memtrack</name>
+-        <version>1.0</version>
++        <version>1</version>
+         <interface>
+             <name>IMemtrack</name>
+             <instance>default</instance>
+@@ -535,14 +494,6 @@
+             <instance>default</instance>
+         </interface>
+     </hal>
+-    <hal format="hidl">
+-        <name>android.hardware.vr</name>
+-        <version>1.0</version>
+-        <interface>
+-            <name>IVr</name>
+-            <instance>default</instance>
+-        </interface>
+-    </hal>
+     <hal format="hidl">
+         <name>android.hardware.weaver</name>
+         <version>1.0</version>
