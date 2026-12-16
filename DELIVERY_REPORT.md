@@ -6,7 +6,7 @@
 
 ## 第五套签名基线
 
-Windows x64 上的 WSL2 于 2026-12-16 22:15:29（UTC+8）完成增量构建。使用 `checkpoint-phase1-bringup`、主控 [4e2487e](https://github.com/XueHua-s/pixelos-sagit/commit/4e2487e4ec62e744af1410cdaa395858a7168e59) 和 12 份兼容补丁。WSL2 的 `~/pixelos-17/releases/baseline/` 与 Windows 的 `%USERPROFILE%\sagit-export\baseline\` 已分别核验。第四套转入归档。使用与本次导出配套的 `flash_sagit.py`，脚本 SHA-256 为 `00252da7452d3012b5508dbc3e0351d2edd56de189bb45aae47c69d63d21f55f`。
+Windows x64 上的 WSL2 于 2026-12-16 22:15:29（UTC+8）完成增量构建。使用 `checkpoint-phase1-bringup`、主控 [4e2487e](https://github.com/XueHua-s/pixelos-sagit/commit/4e2487e4ec62e744af1410cdaa395858a7168e59) 和 12 份兼容补丁。WSL2 的 `~/pixelos-17/releases/baseline/` 与 Windows 的 `%USERPROFILE%\sagit-export\baseline\` 已分别核验。第四套转入归档。使用 [b379a7c](https://github.com/XueHua-s/pixelos-sagit/commit/b379a7c7154e4300e286be8cca640e3f2c30b81a) 更新后的 `flash_sagit.py`，脚本 SHA-256 为 `9c0271887a18f03bf09e674965bcb5e1f9e8437f1db6a53752bd31df1f0f7f5b`。
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
@@ -32,6 +32,14 @@ Windows x64 上的 WSL2 于 2026-12-16 22:15:29（UTC+8）完成增量构建。�
 | --- | --- | ---: | --- |
 | system | system | 949,601 | `6bd4743bec2955ce3c31f4ccb29e52c9936fd0edc03bb272ee5856b2b9072c0c` |
 | vendor | cust | 111,149 | `8e23b6cf3db451cf6bb9d4efb022a1c68abf5d43c8dc3fcbb901d4cd6c3820bb` |
+
+### 第五套首次传包与会话变更
+
+22:42 左右通过 PixelOS Recovery 预检。等待选择更新期间，手机重新启动。23:18 传包前，电脑复核了设备序列号、sideload 状态和安装包哈希，漏检了新连接上显示的产品名变化。传输端返回 `Total xfer: 1.00x`。随后查到运行中的环境为原机 LineageOS Recovery，增量号 `1794707894`，内核 `4.19.325`。按当时的开机时长推算，重启发生在本次传输之前。无法读取这套 Recovery 的安装日志，两张受信任证书的公钥均与第五套发布公钥不匹配。
+
+在原机 Recovery 的本次启动中，多次读取 `/proc/diskstats`，确认 boot、cust、system 所在磁盘及三个分区的写入和丢弃计数均为零。没有正在执行的安装进程。本次传包未改写目标分区，未跳过验签，未清除数据。23:23 再次通过 Fastboot 临时引导第五套 Recovery。
+
+重试前已更新刷机脚本。终端确认前后均检查配套 Recovery 的版本、证书和服务状态。收到手机操作提示后，脚本最多等候 600 秒。切入 sideload 时核对 `product:lineage_sagit`、`model:MI_6`、`device:sagit` 和 USB 端口，复查传输连接编号并绑定该编号传包。用这次原机 Recovery 的设备信息离线回放，脚本在传包前拒绝了 `product:sagit`。更新后 Mac 完整静态检查通过，含 59 项 Python 测试。签名包没有改变。
 
 ## 首次启动与供电事件过滤器
 

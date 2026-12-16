@@ -132,7 +132,7 @@ wsl.exe -d Ubuntu-24.04 -u sagit --exec findmnt -M /home/sagit/.sagit-release-ke
 | `718ff4a5dd6e` | 缺少 F2FS 项目配额回调，用户与组的配额也会停用 |
 | `958214051208` | 安装后停在 MI 标志，强制加载的供电事件过滤器含 4.4 不支持的循环 |
 
-详见[真机排错记录](DELIVERY_REPORT.md#真机启动排错)和[过滤器复核](DELIVERY_REPORT.md#首次启动与供电事件过滤器)。应同时包含 0008 至 0012 兼容修复，核对同一套签名产物及完整哈希。使用包含 `5e04b46` 的新版刷机脚本。临时启动的 TWRP 3.7.0_9-0 实测没有 F2FS 支持，只用于读取崩溃记录。
+详见[真机排错记录](DELIVERY_REPORT.md#真机启动排错)和[过滤器复核](DELIVERY_REPORT.md#首次启动与供电事件过滤器)。应同时包含 0008 至 0012 兼容修复，核对同一套签名产物及完整哈希。使用包含 `b379a7c` 的新版刷机脚本，确认脚本哈希与交付报告一致。临时启动的 TWRP 3.7.0_9-0 实测没有 F2FS 支持，只用于读取崩溃记录。
 
 如果手机已经用第四套 Recovery 格式化为对应的 F2FS，更新同一签名、同一布局的修复版时，先核实文件系统和备份，**跳过恢复出厂设置**。若 `adb devices` 显示 `unauthorized`，在 PixelOS Recovery 里选 Advanced → Enable ADB，等状态变为 `recovery` 再执行预检。若首次启动停在 MI 标志，优先保留 `/sys/fs/pstore/` 中的记录，避免重复重启。供电事件的[回归测试](tools/health-filter/README.md)分别验证加载和实际过滤行为，正常开机后还应核对 `bpf.progs_loaded`、`sys.boot_completed` 与电池状态更新。
 
@@ -202,7 +202,13 @@ python3 -B scripts/flash_sagit.py sideload --serial SERIAL --profile baseline --
 
 **开始安装前先验证数据与回退准备。** 备份并核实能够恢复照片、应用和聊天记录。启动镜像、恢复镜像及系统分区的副本都不含这些内容。先核实固件、设备布局、回退路径、配套 Recovery 和签名。可用[内存测试](tools/fscrypt/README.md)检查配额及加密读写。确需迁移时，须在获得单独的清除授权后才能手动选择 Factory reset → Format data/factory reset → Format data。此操作会清空内部存储和缓存。不要选择 Format system partition。检查提示和新的 F2FS 超级块后，再继续安装。签名或版本检查失败时停止并保存日志。
 
-两种主机都先通过只读命令核实 `sagit`。临时启动只调用 `fastboot boot`。安装时，先在交互终端确认 recovery 兼容和机外备份，再输入清单哈希前 12 位。**收到提示后**才在 recovery 选择 Apply update from ADB，脚本复核同一序列号处于 sideload 状态后执行 `adb sideload`。主菜单必须能提供 ADB shell，内核必须在 `/proc/filesystems` 列出 F2FS。部分小米 6 临时引导时 `ro.bootmode` 为 `unknown`。此时脚本还会检查 ADB 的 `recovery` 状态、正在运行的 recovery 服务、同次发布的增量版本和 `/system/etc/security/otacerts.zip` 内的发布证书。脚本还会连续四次检查强制访问控制、netlink 扩展权限、服务管理器与电池健康服务，间隔两秒，完成交互确认后再检查一次。任一失败都停止安装。核对 recovery 最终安装结果，成功后手动重启。
+### 配套 Recovery 与传包
+
+1. 两种主机都先通过只读命令核实 `sagit`。临时启动只调用 `fastboot boot`。在同次发布的 PixelOS Recovery 内启用 ADB，停在菜单。不要选择 Reboot to recovery，临时引导的环境会在重启时消失。
+2. 运行上面的 sideload 脚本。用 `adb devices -l` 核对序列号、`product:lineage_sagit`、`model:MI_6` 和 `device:sagit`。这台手机原有的 LineageOS Recovery 显示 `product:sagit`，使用另一组 OTA 证书。若环境变更，返回 Fastboot，重新临时启动本次发布的 Recovery。不要跳过签名检查。
+3. 主菜单必须提供 ADB shell，内核必须支持 F2FS。部分临时引导的设备在 `ro.bootmode` 中显示 `unknown`，此时 ADB 状态必须为 `recovery`。核对 recovery 服务、增量版本与 `/system/etc/security/otacerts.zip` 内的发布证书。脚本间隔两秒连续四次检查强制访问控制、netlink 扩展权限、服务管理器与电池健康服务。
+4. 在终端确认 Recovery 兼容和机外备份，输入清单哈希前 12 位。脚本重新核对原连接。**等电脑提示后，在 10 分钟内选择 Apply update → Apply from ADB。** 脚本会自动等候正常的 USB 切换，核对设备、产品名、USB 端口和 sideload 状态，使用匹配的 ADB 连接编号传包。无需再按回车。预检超时或设备不匹配时停止，退出 sideload 后重新检查。
+5. 传输期间保持连接。电脑显示 `Total xfer` 只说明发送情况。检查 Recovery 的验签记录和最终安装状态，确认成功后再重启。发生错误时保留日志，不要反复格式化或重试。
 
 ## 4. 真机验收与调优版
 
