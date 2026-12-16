@@ -20,9 +20,13 @@ Windows x64 上的 WSL2 于 2026-12-16 22:15:29（UTC+8）完成增量构建。�
 - **签名与版本**　签名后 VINTF、整包 CMS、ZIP CRC、设备及固件断言均通过检查。系统与 Recovery 都包含同一发布证书。OTA、系统、Recovery 增量号均为 `1797429808`，Android 17、SDK 37、`userdebug`、`release-keys`。签名密钥卷已关闭。
 - **镜像**　从签名包按转移表和 Brotli 数据重建 system、vendor，两份镜像均通过 `e2fsck -fn`。system 使用 969,652 / 1,310,720 个 4 KiB 块，vendor 使用 114,374 / 212,992 个块。vendor 中的预编译策略及供电事件过滤器与构建产物逐字节相同，过滤器指令段 SHA-256 为 `15eef5afccafc20fdafebd86bd8c6450a2309516c8246debec4bfa8bc19f2aa9`。
 - **内核**　内嵌 boot 与独立文件一致。boot、Recovery 和 `Image.gz-dtb` 的内核及附加设备树与第四套相同，SHA-256 为 `89a4aa28bee30d9abe42b2854b8611e840d2bb9f3862631a9112f9de14f6520f`。再次核对 F2FS 项目 ID 回调、Recovery 策略和 F2FS 挂载配置。Mac 离线静态检查及 57 项 Python 测试通过。
-- **安装前状态**　已重新核对原机 boot、recovery、system、cust 四份机外备份的完整 SHA-256。备份不包含个人数据。已将同一套 6 个文件传到 Mac，重新核对清单、文件哈希、ZIP CRC 与更新脚本，确认不含 userdata 擦除指令。沿用第四套已格式化的 F2FS，更新前须核对当前设备状态，无需再次格式化。等待在配套 Recovery 中进行预检。
+- **安装前状态**　已重新核对原机 boot、recovery、system、cust 四份机外备份的完整 SHA-256。备份不包含个人数据。已将同一套 6 个文件传到 Mac，重新核对清单、文件哈希、ZIP CRC 与更新脚本，确认不含 userdata 擦除指令。沿用第四套已格式化的 F2FS。
 
-临时引导第五套 Recovery 时，Fastboot 的镜像传输和启动均返回 OKAY，约 10 秒后 USB 出现 ADB 接口。新会话需要再次在菜单中启用 ADB。第四、第五套的 `boot.img` 哈希相同，无法用它区分这两个版本。保留 Recovery 安装成功记录后，按 OTA 转移表中 `new` 指令的顺序比对分区写入内容。下表是从签名包解压得到的预期值，尚未读回第五套分区。
+临时引导第五套 Recovery 时，Fastboot 的镜像传输和启动均返回 OKAY，约 10 秒后 USB 出现 ADB 接口。用户在菜单中再次启用 ADB 后，设备型号、增量号、OTA 证书和物理分区大小与预期一致。SELinux 为 Enforcing，Binder 设备标签正确，服务管理器和健康服务的进程号在连续采样中保持稳定。两处 F2FS 超级块标识、system、cust 与 cache 的 ext4 标识均符合预期。未发现待执行的清除或更新指令。
+
+第五套 Recovery 中再次复现原版过滤器的回跳错误，修复版成功加载并通过 466 个用例。在独立的 512 MiB 内存镜像上验证了用户、组和项目配额记账，以及重挂载前后的 fscrypt v1 加密读写。测试结束后已释放 loop 设备并清理临时文件。未挂载或格式化手机的 userdata。
+
+第四、第五套的 `boot.img` 哈希相同，无法用它区分这两个版本。保留 Recovery 安装成功记录后，按 OTA 转移表中 `new` 指令的顺序比对分区写入内容。下表是从签名包解压得到的预期值，尚未读回第五套分区。
 
 | 镜像 | 物理分区 | 4 KiB 数据块数 | 预期 SHA-256 |
 | --- | --- | ---: | --- |
