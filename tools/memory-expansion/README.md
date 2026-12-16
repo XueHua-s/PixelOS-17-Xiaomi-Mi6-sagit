@@ -26,3 +26,15 @@ CXX=clang++ python3 -B tools/memory-expansion/check.py /path/to/sagit_memory.h
 
 结果只验证 init 的控制流程。实际内核回写、F2FS 加密 I/O、SELinux 权限和
 系统启动顺序仍需结合目标构建及设备验证。
+
+## 设置与内核
+
+在主仓根目录运行以下检查。第一条需要 JDK 17 或更新版本，分别核对手机与桌面设置页、四种语言资源和主用户交互。第二条在大小写敏感卷的临时目录中重放内核补丁，检查源码和并发模型。Linux 上可使用同卷的临时目录。两项检查都不会连接手机。
+
+```sh
+python3 -B tools/memory-expansion/check_memory_settings.py
+TMPDIR=/Volumes/sagit-kernel python3 -B tools/memory-expansion/check-zram-writeback.py \
+  repos/kernel/xiaomi/msm8998 patches/phase5-tuned/0101-zram-encrypted-writeback.patch
+```
+
+优化版签名和安装完成后，按[实机步骤](../../docs/phase2.md#验收内存扩展)验证，重点检查开关关闭时开机阶段的内存压力，以及开启时的加密读回和写入代价。

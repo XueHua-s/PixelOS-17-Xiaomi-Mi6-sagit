@@ -236,7 +236,9 @@ cd ~/pixelos-sagit
 ./scripts/build_wsl2.sh tuned
 ```
 
-`tuned` 等同于 `checkpoint-phase4-gamemode`。源码在 `~/pixelos-17/tuned/source`，发布目录为 `~/pixelos-17/releases/tuned/`，卡刷包为 `PixelOS_sagit-17.0-tuned.zip`。沿用全套基线密钥。使用同样的传输、哈希、设备和 recovery 检查，将路径及 `--profile` 改为 `tuned`。保留基线副本及日志供回退分析。跨版本回退可能无法保留新数据，先核对兼容性并备份。
+`tuned` 以 `checkpoint-phase4-gamemode` 为源码起点，在公共兼容修复后叠加[优化版专用补丁](patches/phase5-tuned/series)。签名前再次检查基线验收记录及两组补丁。源码在 `~/pixelos-17/tuned/source`，发布目录为 `~/pixelos-17/releases/tuned/`，卡刷包为 `PixelOS_sagit-17.0-tuned.zip`。沿用全套基线密钥。使用同样的传输、哈希、设备和 recovery 检查，将路径及 `--profile` 改为 `tuned`。保留基线副本及日志供回退分析。跨版本回退可能无法保留新数据，先核对兼容性并备份。
+
+核对优化版 `release.json` 中含有 0101 至 0106 六份 `phase5-tuned` 补丁。这一层不进入基线，也不会改变公共补丁的基线验收指纹。设置 → 系统 → 内存扩展默认关闭。按[内存验收流程](docs/phase2.md#验收内存扩展)确认状态、开关持久化和重启后的空间释放。优化版第一次试用前另做机外备份。
 
 ## 5. 排查与重试
 

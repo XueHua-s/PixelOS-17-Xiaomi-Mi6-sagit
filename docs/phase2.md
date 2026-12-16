@@ -23,11 +23,46 @@ python3 tools/gms_idle.py balanced
 
 ## 6 GB 内存
 
-- fstab 在原有 `swapon_all` 入口初始化 3 GiB ZRAM。关闭 mmd 对 ZRAM 的重复管理。LZ4 为默认，ZSTD 可在启动时、初始化交换设备之前选用。容量指逻辑上限，实际压缩率和驻留内存取决于工作负载。
+- Phase 2 检查点在 `swapon_all` 入口初始化 3 GiB ZRAM。当前优化版的启动时机见下文。关闭 mmd 对 ZRAM 的重复管理。LZ4 为默认，ZSTD 可在启动时、初始化交换设备之前选用。容量指逻辑上限，实际压缩率和驻留内存取决于工作负载。
 - 启动脚本确认 zram0 已出现在 `/proc/swaps` 后才将 swappiness、page-cluster 和 vfs_cache_pressure 分别设为 100、0 和 50。缺少交换设备时保留原值。
 - 关闭内核旧 LMK，启用 PSI 和用户态 lmkd 的新策略。部分和完全停顿阈值分别为 70、700 毫秒，实效受系统运行时配置影响。补入 lmkd 所需的全局页面扫描统计，并保留原分区计数。
 - SystemUI、system_server、预装应用默认采用 `speed-profile`，对应的 [Lineage 补丁](../patches/phase2-platform/0002-lineage-respect-systemui-profiles.patch) 由设备变量控制。平台对系统服务加载组件的例外仍适用。没有有效配置文件的应用可能回退到 verify，再按使用情况编译。
 - 本阶段不移植 MGLRU。4.4 的回收、反向映射和 memcg 使用旧接口，移植范围横跨多处核心内存路径。先保留可单独验证的 PSI、ZRAM 和原有 LRU 路径。
+
+## 设置里的内存扩展
+
+从主控提交 [183a40f](https://github.com/XueHua-s/pixelos-sagit/commit/183a40f961414aea593fd203334bfa78811879ea) 起，优化版另有[六份补丁](../patches/phase5-tuned/series)。基线不含此开关。优化版的前台主用户可以在 **设置 → 系统 → 内存扩展** 修改选择，默认关闭，手动重启后生效。未授权的应用无法通过此开关访问交换文件。设置页分别显示保存的选择和实际启用状态。
+
+| 重启时的条件 | 存储空间 | ZRAM 逻辑容量 |
+| --- | ---: | ---: |
+| 关闭或首次启动 | 不预留 | 3 GiB |
+| 已开启且后端准备完成 | 预留 1 GiB | 4 GiB |
+| 可用空间不足、加密验证或绑定失败 | 不启用写回 | 尝试保留 3 GiB |
+
+手机仍有 6 GB 物理内存。容量表示交换区上限。扩展开启时，压缩效果差的页面可写到闪存，会增加读写，可能拖慢应用切换。开关和启动逻辑分别检查可用空间，要求预分配前至少有 5 GiB，预分配后保留至少 4 GiB。关闭后重启才会释放预留空间。开关不会触发重启、在线卸载交换区或改写分区表。
+
+Android 17 提供 [mmd 管理方案](https://source.android.com/docs/core/perf/mmd)。本机继续由单一的 `swapon_all` 管理，`mmd.zram.enabled=false`。**开关关闭时也等到 `sys.boot_completed=1` 才创建 ZRAM**，以便读取已保存的选择并等待系统创建本次启动专用的加密目录。启动期间的内存压力需在优化版另测。重复收到开机完成事件时不会再次初始化已启用的交换设备。
+
+- Settings 只可写入 `persist.sys.sagit.memory_expand` 的 0 或 1。仅 init 发布实际状态 `sys.sagit.memory_expand`，取值为 `off`、`active`、`low_space` 或 `error`。关闭时不创建文件或绑定 loop。
+- 开启时验证 `/data/per_boot` 的类型、权限、F2FS、fscrypt v1 策略和当次启动密钥引用。独占新建文件后立即解除目录项，预分配后只使用空闲的自动解绑 loop。加密 F2FS 可能使用缓冲 I/O。遇到设置失败时保留默认配置，已绑定后启用交换失败时仅在内核允许重置的情况下回退一次。
+- 内核把不可压缩页保留在 RAM，写回后重新读取比对，确认页面没有被替换才释放 RAM 副本。后续换入发生 I/O 或 CRC 错误时返回错误并停止新写回，无法恢复此前已释放的页面。状态 `active` 只说明开机时成功启用，不能保证后续 I/O 始终正常。首次试用前备份数据。
+
+### 验收内存扩展
+
+先做[宿主回归](../tools/memory-expansion/README.md)。基线实际进入桌面并通过 Wi-Fi、触控与声音验收后，才可构建优化版。在测试机按“默认关闭 → 开启并重启 → 关闭并重启”的顺序核对状态、逻辑容量和存储占用。另测低空间、重复启动、解锁、后台应用切换、温度和内存压力。权限受限的节点标为不可读，保留 SELinux 强制模式。
+
+```sh
+adb shell getprop sys.boot_completed
+adb shell getprop ro.sagit.memory_expand.supported
+adb shell getprop persist.sys.sagit.memory_expand
+adb shell getprop sys.sagit.memory_expand
+adb shell cat /proc/swaps
+adb shell cat /sys/block/zram0/disksize /sys/block/zram0/backing_dev
+adb shell cat /sys/block/zram0/bd_stat /sys/block/zram0/io_stat
+adb shell df -k /data
+```
+
+在允许读取这些节点的诊断环境中，初次缺少持久属性等同于关闭。`bd_stat` 以 4 KiB 页计数，依次表示后端占用、读入和写出。仅看到预留空间无法证明发生过写回。检查换入换出的计数变化和 I/O 错误，并对照关闭时的同一组应用。
 
 ## 复查
 
