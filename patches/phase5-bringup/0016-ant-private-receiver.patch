@@ -1,0 +1,28 @@
+From 987d836bdf6c0e5a7cba824ca09c8513758de286 Mon Sep 17 00:00:00 2001
+From: Sagit Build <sagit-build@localhost>
+Date: Thu, 17 Dec 2026 03:42:29 +0800
+Subject: [PATCH] ANT: keep dynamic enable and disable requests within the
+ system UID
+
+The service runs inside system_server. Registering this mixed filter without an export flag throws SecurityException during boot and terminates the system process. Keep the separate, protected Bluetooth state broadcast on its existing registration path.
+---
+ src/com/dsi/ant/server/AntService.java | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/com/dsi/ant/server/AntService.java b/src/com/dsi/ant/server/AntService.java
+index 0983272d08a70e1f2c41b916b6b0e65fa5a72a1a..d0e432ee79f85167264a3ea33cc8b57162b42967 100644
+--- a/src/com/dsi/ant/server/AntService.java
++++ b/src/com/dsi/ant/server/AntService.java
+@@ -750,7 +750,9 @@ public class AntService extends Service
+                 filter.addAction(Intent.ACTION_USER_SWITCHED);
+             }
+         }
+-        registerReceiver(mReceiver, filter);
++        // StateChangedReceiver sends the ANT requests from our own UID.
++        // The optional user-switch broadcast also comes from the system UID.
++        registerReceiver(mReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+ 
+         if (mRequiresBluetoothOn) {
+             IntentFilter stateChangedFilter = new IntentFilter();
+
+base-commit: 846dbb2d61e119b9fd8faa0dfafe5a4f33bbd785
