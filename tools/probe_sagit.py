@@ -8,7 +8,9 @@ import subprocess
 # No root request, writes, heating, emulated temperatures or test broadcasts.
 PROBE = r"""
 [ "$(getprop ro.product.device)" = sagit ] && [ "$(getprop ro.build.version.sdk)" = 37 ] || exit 4
-for prop in init.svc.vendor.thermal-engine init.svc.lmkd ro.logd.debug_rate sys.boot_completed; do
+for prop in init.svc.vendor.thermal-engine init.svc.lmkd ro.logd.debug_rate sys.boot_completed \
+    ro.sagit.memory_expand.supported persist.sys.sagit.memory_expand sys.sagit.memory_expand \
+    ro.sagit.game.enabled ro.hardware.egl ro.hardware.vulkan; do
     printf 'prop %s %s\n' "$prop" "$(getprop "$prop")"
 done
 printf 'kernel release %s\n' "$(uname -r)"
@@ -33,7 +35,8 @@ for node in /sys/module/msm_thermal/{core_control,parameters}/enabled \
     /sys/class/kgsl/kgsl-3d0/{gpu_available_frequencies,gpu_model,max_gpuclk} \
     /sys/devices/system/cpu/cpufreq/policy*/scaling_{governor,min_freq,max_freq} \
     /sys/block/sd*/queue/{scheduler,iostats,add_random} \
-    /sys/block/zram0/{comp_algorithm,disksize} /proc/sys/net/ipv4/tcp_congestion_control \
+    /sys/block/zram0/{comp_algorithm,disksize,backing_dev,bd_stat,io_stat} \
+    /proc/sys/net/ipv4/tcp_congestion_control \
     /proc/sys/net/core/default_qdisc /proc/sys/vm/{swappiness,page-cluster,vfs_cache_pressure}; do
     read_value "$node"
 done
@@ -84,6 +87,29 @@ def report(output):
             warnings.append(f"GPU frequency unavailable at {name}")
         elif not all(v.isdecimal() and 0 < int(v) <= 710000000 for v in values):
             warnings.append(f"GPU frequency invalid or outside allowed range at {name}")
+    zram = "/sys/block/zram0/"
+    if rows.get("ro.sagit.memory_expand.supported") == "true":
+        state = rows.get("sys.sagit.memory_expand", "")
+        if state not in ("off", "active", "low_space", "error"):
+            warnings.append("Memory expansion boot status unavailable")
+        size = rows.get(zram + "disksize", "")
+        if state in ("active", "off") and size.isdecimal() and \
+                int(size) != (4 if state == "active" else 3) * 2**30:
+            warnings.append("ZRAM capacity does not match memory expansion boot status")
+        if state == "active":
+            backing = rows.get(zram + "backing_dev")
+            if backing in (None, "", "unreadable", "none"):
+                warnings.append("Active memory expansion backing device not confirmed")
+            stats = rows.get(zram + "bd_stat", "").split()
+            if len(stats) != 3 or not all(v.isdecimal() for v in stats):
+                warnings.append("ZRAM backing I/O counters unavailable")
+            elif not all(int(v) for v in stats[1:]):
+                warnings.append("Both ZRAM backing reads and writes have not yet been observed")
+        stats = rows.get(zram + "io_stat", "").split()
+        if len(stats) != 4 or not all(v.isdecimal() for v in stats):
+            warnings.append("ZRAM error counters unavailable")
+        elif any(int(v) for v in stats[:3]):
+            warnings.append("ZRAM reports failed reads, failed writes or invalid I/O")
     warnings.append("Raw sysfs trips and Thermal HAL readings cannot verify hardware shutdown.")
     return data
 

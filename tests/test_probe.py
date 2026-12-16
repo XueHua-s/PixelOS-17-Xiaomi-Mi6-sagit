@@ -44,3 +44,22 @@ class Probe(unittest.TestCase):
         for invalid in ("0", "1", "-2", "unknown", "3 4"):
             with self.assertRaises(ValueError):
                 report("service thermal-engine " + invalid + "\n")
+
+    def test_boot_status_does_not_mask_io_failures(self):
+        base = ("prop ro.sagit.memory_expand.supported true\n"
+                "prop sys.sagit.memory_expand active\n"
+                "node /sys/block/zram0/disksize 4294967296\n"
+                "node /sys/block/zram0/backing_dev /dev/block/loop44\n"
+                "node /sys/block/zram0/bd_stat 10 3 13\n"
+                "node /sys/block/zram0/io_stat 0 0 0 48\n")
+        self.assertFalse(any("ZRAM" in w for w in report(base)["warnings"]))
+        for field, value, text in (
+                ("0 0 0 48", "0 1 0 48", "failed writes"),
+                ("0 0 0 48", "unreadable", "error counters unavailable"),
+                ("10 3 13", "0 0 0", "not yet been observed"),
+                ("10 3 13", "unreadable", "backing I/O counters unavailable"),
+                ("4294967296", "3221225472", "capacity does not match"),
+                ("/dev/block/loop44", "none", "backing device not confirmed"),
+                ("active", "", "boot status unavailable")):
+            with self.subTest(value=value):
+                self.assertTrue(any(text in w for w in report(base.replace(field, value))["warnings"]))

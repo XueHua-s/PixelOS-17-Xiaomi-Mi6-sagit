@@ -159,6 +159,11 @@ public class Check {
         props.put(support,"false"); visible(false);
         props.put(support,"1"); visible(false);
         props.put(support,"true"); visible(true);
+        // No boot result has been published. Preserve the choice without inventing a result.
+        assert !ui.checked && ui.enabled && ui.summary == sagit_memory_expansion_unknown;
+        props.put(request,"1"); visible(true);
+        assert ui.checked && ui.enabled && ui.summary == sagit_memory_expansion_unknown;
+        props.remove(request); props.put(actual,"off"); visible(true);
         assert !ui.checked && ui.enabled && ui.summary == sagit_memory_expansion_off;
         assert !ctl.onPreferenceChange(ui, "1") && ThreadUtils.tasks.isEmpty();
         // Reject stale, still-visible rows if another user came to the foreground.

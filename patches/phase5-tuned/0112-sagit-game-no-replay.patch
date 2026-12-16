@@ -1,0 +1,174 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sagit Build <sagit-build@localhost>
+Date: Thu, 17 Dec 2026 07:34:38 +0800
+Subject: [PATCH] sagit: ignore old loading edges across game service restarts
+
+The HAL remembers the original loading timestamp, but a previous
+instance may already have shortened the CPU and UFS boost. Keep
+the game lease and accept only edges newer than service startup.
+---
+ configs/sagit-power/game.cpp      | 12 ++++---
+ configs/sagit-power/game.h        |  8 ++++-
+ configs/sagit-power/game_test.cpp | 60 +++++++++++++++++++++++++++++--
+ 3 files changed, 72 insertions(+), 8 deletions(-)
+
+diff --git a/configs/sagit-power/game.cpp b/configs/sagit-power/game.cpp
+index a174fbfc1028468f383947704594c16cc71de175..2342c71dad31cdfff538e7f7bc0b30ad368f9a6a 100644
+--- a/configs/sagit-power/game.cpp
++++ b/configs/sagit-power/game.cpp
+@@ -212,7 +212,8 @@ bool apply(Runtime& device, const Profiles* profiles, Hint hint, uint64_t now) {
+     if (profiles && hint.profile >= 1 && hint.profile <= 3 && now && hint.expiry > now &&
+         hint.expiry - now <= 30000) p = &(*profiles)[hint.profile - 1];
+     const auto start = p ? hint.loadingStart : 0;
+-    const auto end = device.loadingEnd(start, start ? std::min(hint.expiry, start + p->loadingMs) : 0);
++    const auto deadline = start ? std::min(hint.expiry, start + p->loadingMs) : 0;
++    const auto end = device.loadingEnd(start, deadline, now);
+     const bool loading = start && now >= start && now < end;
+     bool ok = nodes(device, p, loading);
+     bool pulse = device.limitUntil(ok && loading ? end : 0, now);
+@@ -259,6 +260,7 @@ bool writeText(const char* path, const std::string& text) {
+ 
+ class Device : public Runtime {
+   public:
++    using Runtime::Runtime;
+     int readNode(Node node) override {
+         return parseNode(node, readText(paths[node]));
+     }
+@@ -282,10 +284,10 @@ class Device : public Runtime {
+ 
+ int main() {
+     using namespace sagit::game;
+-    Device device;
+-    // Drop any previous instance's floor before requesting the remainder
+-    // of an in-progress load. The kernel rejects overlapping positive votes.
+-    device.limitUntil(0, nowMs());
++    const auto startedAt = nowMs();
++    Device device(startedAt);
++    // Drop the previous instance's floor. apply() retries a failed cancellation.
++    device.limitUntil(0, startedAt);
+     Profiles profiles{};
+     const bool valid = parseProfiles(readText("/vendor/etc/powerhint.json"), profiles);
+     if (!valid) __android_log_print(ANDROID_LOG_ERROR, "SagitGame", "Bad config, restoring daily");
+diff --git a/configs/sagit-power/game.h b/configs/sagit-power/game.h
+index f089df5042dd414f03eef515eedc0b1e612a650d..caaf11db733777ca43dec90f314996c68b42fb95 100644
+--- a/configs/sagit-power/game.h
++++ b/configs/sagit-power/game.h
+@@ -35,6 +35,7 @@ std::string formatNode(Node node, int value);
+ 
+ class Runtime {
+   public:
++    explicit Runtime(uint64_t startedAt) : startedAt_(startedAt) {}
+     virtual ~Runtime() = default;
+     virtual int readNode(Node node) = 0;
+     virtual bool writeNode(Node node, int value) = 0;
+@@ -43,7 +44,11 @@ class Runtime {
+     virtual bool set(const char* key, const std::string& value) = 0;
+ 
+     // Changes can shorten an existing loading edge but never extend it.
+-    uint64_t loadingEnd(uint64_t start, uint64_t deadline) {
++    uint64_t loadingEnd(uint64_t start, uint64_t deadline, uint64_t now) {
++        // The HAL retains the edge, not a shorter deadline chosen by a prior
++        // process. Only accept edges strictly newer than this service.
++        if (!startedAt_) startedAt_ = now;
++        if (!startedAt_ || start <= startedAt_) deadline = 0;
+         if (start != edge_ || deadline < end_) end_ = deadline;
+         edge_ = start;
+         return end_;
+@@ -71,6 +76,7 @@ class Runtime {
+     }
+ 
+   private:
++    uint64_t startedAt_;
+     uint64_t edge_ = 0;
+     uint64_t end_ = 0;
+     uint64_t previousDeadline_ = UINT64_MAX;
+diff --git a/configs/sagit-power/game_test.cpp b/configs/sagit-power/game_test.cpp
+index de22904fb0b512b234593769f1e7dd282941fd69..f73ae6ea1a0517cd3c9997273e8f556fdd98d92b 100644
+--- a/configs/sagit-power/game_test.cpp
++++ b/configs/sagit-power/game_test.cpp
+@@ -13,6 +13,7 @@ constexpr Values daily{5, 0, 0, 3, 15, 15, 1};
+ 
+ class Fake : public Runtime {
+   public:
++    explicit Fake(uint64_t startedAt = 1) : Runtime(startedAt) {}
+     Values values = daily;
+     std::map<std::string, std::string> properties;
+     uint32_t duration = 0;
+@@ -135,10 +136,10 @@ static void testRecovery(const Profiles& profiles) {
+     assert(apply(d, nullptr, game, 12000));  // missing config on restart
+     assert(d.values == original && d.property(kUfs) == "128" && d.property(kThermal) == "0");
+ 
+-    d = Fake{};
++    d = Fake{12000};
+     assert(d.limitUntil(0, 12000));
+     assert(apply(d, &profiles, game, 12000));  // restart halfway through loading
+-    assert(d.duration == 2000);
++    assert(d.duration == 0 && d.values[TopBoost] == profiles[1].topBoost);
+     assert(apply(d, &profiles, {}, 12100));
+     assert(d.duration == 0 && d.values == daily);
+     d = Fake{};
+@@ -217,7 +218,62 @@ static void testShorterVote(const Profiles& profiles) {
+     assert(!d.duration && d.values == daily && d.property(kThermal) == "0");
+ }
+ 
++static void testServiceRestart(const Profiles& profiles) {
++    Modes hal;
++    hal.setGame(true);
++    hal.setLoading(true, 10000);
++    Fake old;
++    assert(apply(old, &profiles, hal.current("2:40000", 10000), 10000));
++    assert(old.duration == 4000);
++    assert(apply(old, &profiles, hal.current("3:40000", 10500), 10500));
++    assert(old.duration == 500);
++    assert(apply(old, &profiles, hal.current("2:40000", 10600), 10600));
++    assert(old.loadingRemaining(10600) == 400 && old.property(kUfs) == "512");
++
++    // The previous snapshot and kernel state survive, Runtime's deadlines do not.
++    Fake d{10700};
++    d.values = old.values;
++    d.properties = old.properties;
++    d.duration = 300;
++    assert(d.limitUntil(0, 10700));
++    assert(apply(d, &profiles, hal.current("2:40000", 10700), 10700));
++    assert(!d.duration && d.votes == 1 && !d.loadingRemaining(10700));
++    assert(d.values[TopBoost] == profiles[1].topBoost && d.values[PreferIdle] == 0);
++    assert(d.property(kUfs) == "128" && d.property(kThermal) == "40000");
++    assert(apply(d, &profiles, hal.current("2:41000", 11500), 11500));
++    assert(!d.duration && d.votes == 1 && d.property(kThermal) == "41000");
++    hal.setGame(false);
++    assert(apply(d, &profiles, hal.current("", 12000), 12000));
++    assert(d.values == daily && d.property(kSnapshot) == "0" && d.property(kThermal) == "0");
++
++    hal.setGame(true);
++    hal.setLoading(true, 25000);  // HAL cooldown has elapsed.
++    assert(apply(d, &profiles, hal.current("2:50000", 25100), 25100));
++    assert(d.duration == 3900 && d.votes == 2 && d.property(kUfs) == "512");
++    assert(apply(d, &profiles, hal.current("2:50000", 29000), 29000));
++    assert(!d.duration && d.votes == 3 && d.property(kUfs) == "128");
++    assert(apply(d, &profiles, {}, 29100) && d.values == daily);
++
++    // A failed initial clock read falls back to the first good sample.
++    d = Fake{0};
++    assert(apply(d, &profiles, {2, 40000, 10000}, 10500));
++    assert(!d.duration && !d.loadingRemaining(10500));
++    assert(apply(d, &profiles, {2, 50000, 25000}, 25000));
++    assert(d.duration == 4000);
++
++    // Equal millisecond timestamps cannot distinguish a new edge from a stale one.
++    d = Fake{10000};
++    d.failVote = true;
++    assert(!d.limitUntil(0, 10000));
++    assert(!apply(d, &profiles, {2, 40000, 10000}, 10000));
++    assert(d.property(kUfs) == "128" && d.property(kThermal) == "0");
++    d.failVote = false;
++    assert(apply(d, &profiles, {2, 40000, 10000}, 10001));
++    assert(!d.duration && d.votes == 1 && d.property(kThermal) == "40000");
++}
++
+ int main() {
++    testServiceRestart(readConfig());
+     testShorterVote(readConfig());
+     const auto profiles = readConfig();
+     testModes();
+
+base-commit: 393b24467d6f59b09c8c68d30fc84176fb784ddd

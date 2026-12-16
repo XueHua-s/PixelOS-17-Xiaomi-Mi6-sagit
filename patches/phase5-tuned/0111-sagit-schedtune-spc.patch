@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sagit Build <sagit-build@localhost>
+Date: Thu, 17 Dec 2026 07:36:58 +0800
+Subject: [PATCH] sched: use local PELT cgroup compensation on sagit without EM
+
+HMP otherwise filters local PELT ticks, leaving only inter-cluster
+WALT callbacks. Sample the current fair task without enabling EAS,
+RT boost timers, runnable-group bookkeeping or task-exit callbacks.
+Keep governor rate limits and policy ceilings intact.
+---
+ kernel/sched/sched.h | 21 ++++++++++++++++
+ kernel/sched/tune.c  | 57 ++++++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 77 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/sched/sched.h b/kernel/sched/sched.h
+index 7ef2edc7e38ee43357ce9e07e2739e9187b76669..5b4378887997489927ce7c206cb399c3dcae9f0f 100644
+--- a/kernel/sched/sched.h
++++ b/kernel/sched/sched.h
+@@ -2869,6 +2869,14 @@ static inline u64 irq_time_read(int cpu)
+ #ifdef CONFIG_CPU_FREQ
+ DECLARE_PER_CPU(struct update_util_data *, cpufreq_update_util_data);
+ 
++#if defined(CONFIG_MACH_SAGIT) && defined(CONFIG_SAGIT_GAME_VOTE) && \
++	defined(CONFIG_CGROUP_SCHEDTUNE) && defined(CONFIG_SCHED_TUNE) && \
++	defined(CONFIG_SMP) && defined(CONFIG_SCHED_HMP) && \
++	defined(CONFIG_CPU_FREQ_GOV_SCHEDUTIL) && !defined(CONFIG_SCHED_WALT)
++#define SAGIT_HMP_SPC
++extern bool sagit_spc_only;
++#endif
++
+ /**
+  * cpufreq_update_util - Take a note about CPU utilization changes.
+  * @rq: Runqueue to carry out the update for.
+@@ -2896,6 +2904,16 @@ static inline void cpufreq_update_util(struct rq *rq, unsigned int flags)
+         struct update_util_data *data;
+ 
+ #ifdef CONFIG_SCHED_HMP
++#ifdef SAGIT_HMP_SPC
++	/* The PELT governor samples smp_processor_id(), not a remote rq.
++	 * Admit local unflagged CFS/tick updates instead of WALT migrations.
++	 */
++	if (smp_load_acquire(&sagit_spc_only)) {
++		if (flags || rq != this_rq())
++			return;
++		goto dispatch;
++	}
++#endif
+ 	/*
+ 	 * Skip if we've already reported, but not if this is an inter-cluster
+ 	 * migration. Also only allow WALT update sites.
+@@ -2909,6 +2927,9 @@ static inline void cpufreq_update_util(struct rq *rq, unsigned int flags)
+ 	rq->load_reported_window = rq->window_start;
+ #endif
+ 
++#ifdef SAGIT_HMP_SPC
++dispatch:
++#endif
+ 		data = rcu_dereference_sched(*per_cpu_ptr(&cpufreq_update_util_data,
+ 						cpu_of(rq)));
+         if (data)
+diff --git a/kernel/sched/tune.c b/kernel/sched/tune.c
+index 8bff7270e6e074edb217c0bbf849e1f6efa9d81e..82e1a62e93cd88fdc726dc4a8fa5423df2aa1928 100644
+--- a/kernel/sched/tune.c
++++ b/kernel/sched/tune.c
+@@ -720,11 +720,57 @@ void schedtune_exit_task(struct task_struct *tsk)
+ 	unlock_rq_of(rq, tsk, &irq_flags);
+ }
+ 
++#ifdef SAGIT_HMP_SPC
++bool sagit_spc_only __read_mostly;
++
++/*
++ * Sample only the running local CFS task under the rq lock. No runnable
++ * group counters, exit callbacks, RT hold timers or remote task pointers.
++ */
++static int sagit_local_boost(int cpu)
++{
++	struct cgroup_subsys_state *css;
++	struct task_struct *p = current;
++	struct rq *rq = this_rq();
++	unsigned long capacity, util;
++	int boost = 0;
++
++	if (cpu != cpu_of(rq) || rq->curr != p ||
++	    p->sched_class != &fair_sched_class || !task_on_rq_queued(p) ||
++	    (p->flags & (PF_EXITING | PF_KTHREAD)))
++		return 0;
++
++	capacity = capacity_orig_of(cpu);
++	util = cpu_util_freq(cpu);
++	if (!util || util >= capacity || capacity > SCHED_CAPACITY_SCALE)
++		return 0;
++
++	rcu_read_lock();
++	css = task_css(p, schedtune_cgrp_id);
++	if (css && css != &root_schedtune.css)
++		boost = READ_ONCE(css_st(css)->boost);
++	rcu_read_unlock();
++
++	/* The common SPC math uses 1024. Limit the positive margin to
++	 * this CPU's spare capacity and never cut a mixed rq's demand.
++	 */
++	if (boost > 0)
++		return boost * (capacity - util) / (SCHED_CAPACITY_SCALE - util);
++	return rq->nr_running == 1 ? boost : 0;
++}
++#endif
++
+ int schedtune_cpu_boost(int cpu)
+ {
+ 	struct boost_groups *bg;
+ 	u64 now;
+ 
++#ifdef SAGIT_HMP_SPC
++	if (smp_load_acquire(&sagit_spc_only))
++		return sagit_local_boost(cpu);
++	if (!READ_ONCE(schedtune_initialized))
++		return 0;
++#endif
+ 	bg = &per_cpu(cpu_boost_groups, cpu);
+ 	now = sched_clock_cpu(cpu);
+ 
+@@ -817,7 +863,7 @@ boost_write(struct cgroup_subsys_state *css, struct cftype *cft,
+ 	st->perf_boost_idx = threshold_idx;
+ 	st->perf_constrain_idx = threshold_idx;
+ 
+-	st->boost = boost;
++	WRITE_ONCE(st->boost, boost);
+ 	if (css == &root_schedtune.css) {
+ 		sysctl_sched_cfs_boost = boost;
+ 		perf_boost_idx  = threshold_idx;
+@@ -1200,8 +1246,17 @@ schedtune_init(void)
+ 	return 0;
+ 
+ nodata:
++#ifdef SAGIT_HMP_SPC
++	/* Publish only the SPC divisor. Keep energy and task accounting off. */
++	rcu_read_unlock();
++	schedtune_spc_rdiv = reciprocal_value(100);
++	smp_store_release(&sagit_spc_only, true);
++	pr_info("schedtune: sagit local PELT SPC only, no energy model\n");
++	return 0;
++#else
+ 	pr_warning("schedtune: disabled!\n");
+ 	rcu_read_unlock();
+ 	return -EINVAL;
++#endif
+ }
+ postcore_initcall(schedtune_init);
+
+base-commit: dc94467e3d73e8c1a2167da6846936dc5d1a6815

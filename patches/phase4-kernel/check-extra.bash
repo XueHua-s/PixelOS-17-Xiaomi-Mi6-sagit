@@ -35,6 +35,39 @@ fi
 clang "${flags[@]}" -E -dM kernel/sched/tune.c > "$out/tune.defs"
 grep -qx '#define BOOSTGROUPS_COUNT 7' "$out/tune.defs"
 
+# Parse the real Phase 5 fallback with the generated arm64 headers. Keep the
+# checkpoint untouched. Clang reads the two patched files via a virtual overlay.
+spc="$out/spc"
+mkdir -p "$spc/kernel/sched"
+cp kernel/sched/{sched.h,tune.c} "$spc/kernel/sched/"
+(
+    cd "$spc"
+    git apply --whitespace=error-all "$phase4/../phase5-tuned/0111-sagit-schedtune-spc.patch"
+)
+python3 -B - "$spc" <<'PY'
+import json
+from pathlib import Path
+import sys
+patched = Path(sys.argv[1])
+files = ["kernel/sched/sched.h", "kernel/sched/tune.c"]
+overlay = {"version": 0, "use-external-names": False, "roots": [
+    {"type": "file", "name": str(Path.cwd() / f), "external-contents": str(patched / f)}
+    for f in files]}
+(patched / "overlay.json").write_text(json.dumps(overlay))
+PY
+(
+    # Match Path.cwd() when the kernel lives on a symlinked volume.
+    cd -P .
+    clang "${flags[@]}" -ivfsoverlay "$spc/overlay.json" -E -dM kernel/sched/tune.c > "$spc/defs"
+    grep -q '^#define SAGIT_HMP_SPC' "$spc/defs" || {
+        echo 'SPC fallback missing from the effective sagit configuration or overlay' >&2
+        exit 1
+    }
+    clang "${flags[@]}" -ivfsoverlay "$spc/overlay.json" -fsyntax-only \
+        kernel/sched/{core,hmp,tune,fair,cpufreq_schedutil}.c
+)
+echo 'sagit: five ARM64 scheduler sources passed with the SPC overlay'
+
 # Check the shared call sites with the feature off and the legacy worker on
 # a non-sagit build. Neither alternative is enabled in the product.
 printf '%s\n' '#undef CONFIG_MACH_SAGIT' > "$out/other-board.h"

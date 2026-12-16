@@ -19,11 +19,12 @@ def main():
             "git", "-C", args.device, "archive", BASE, "configs/sagit-power", "lineage_sagit.mk"
         ])
         subprocess.run(["tar", "xf", "-"], input=source, cwd=work, check=True)
-        for name in ("0102-sagit-memory-property.patch", "0107-game-boost-expiry.patch"):
+        for name in ("0102-sagit-memory-property.patch", "0107-game-boost-expiry.patch",
+                     "0112-sagit-game-no-replay.patch"):
             subprocess.run(["git", "apply", "--whitespace=error", PATCHES / name],
                            cwd=work, check=True)
         subprocess.run(["sh", "configs/sagit-power/test-game.sh"], cwd=work, check=True)
-    print("PASS: loading vote shortening, profile changes, failure recovery and expiry")
+    print("PASS: loading vote shortening, profile changes, service restart, new edges and expiry")
 
 
 if __name__ == "__main__":

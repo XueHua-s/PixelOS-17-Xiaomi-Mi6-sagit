@@ -294,6 +294,7 @@ def kernel_regressions():
         run(sys.executable, "-B", ROOT / "tools/memfd/test-seals.py",
             kernel, "--ref", revision, env=env)
     memory_expansion(kernel, env)
+    run(sys.executable, "-B", ROOT / "tools/test-schedtune-spc.py", kernel, env=env)
 
 
 def main():

@@ -9,3 +9,5 @@ device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0107-game-boost-exp
 frameworks/base 1d1b7f8bdd3b157764b41d3ae7f2dd3746ee4189 0108-preserve-active-game-on-profile-stop.patch
 vendor/xiaomi/msm8998-common 9f0ddab69bfebd3bad1f444c2310871ea0f89b88 0109-walleye-adreno-490.patch
 device/xiaomi/msm8998-common bb6c98e2f1348c45efe3234f1d0caf1fd469d80e 0110-sagit-vulkan-adreno.patch
+kernel/xiaomi/msm8998 dc94467e3d73e8c1a2167da6846936dc5d1a6815 0111-sagit-schedtune-spc.patch
+device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0112-sagit-game-no-replay.patch
