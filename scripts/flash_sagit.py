@@ -19,6 +19,7 @@ TAGS = {"baseline": "checkpoint-phase1-bringup", "tuned": "checkpoint-phase4-gam
 BLOCKED_SIDELOAD = {
     "a2382e4da0ea3eea3172b24970976e8ae07089725fc5b3819e12a94d570d4857",
     "1b01b1a91c79d3ae07de5bf204ea5250e40be1ac7e26558da3ad7d7b809b4a48",
+    "718ff4a5dd6e31270b672d45395784eaf29f88d8ba2db776ee1068b4866dad40",
 }
 
 
