@@ -231,6 +231,8 @@ adb pull /sys/fs/pstore "$D/"
 python3 tools/read-pmsg.py "$D/pstore/pmsg-ramoops-0"
 ```
 
+若 Recovery 显示为 `unauthorized`，在设备上选择 **Advanced → Enable ADB**，等 `adb devices -l` 显示 `recovery` 后再执行采集。Android 初始设置期间即使 ADB 显示 `device` 也可能处于受限模式，若 shell 返回 `closed`，不能据此判定系统是否完成启动。
+
 仅在本地加 `--text` 查看消息。若检测到 RescueParty 升级，先评估清除数据风险。诊断镜像只能临时启动，须有人在场，若再次循环立即用音量下和电源键进入 Fastboot，再临时启动配套 Recovery，重新采集到新目录。不得选择清除数据。诊断镜像的启动结果不能用于 confirm。
 
 正式基线须移除诊断改动。记录两次启动的 boot ID、`sys.boot_completed`、uptime、设置向导到桌面、连续运行时长和内存回收前后的 /proc/vmstat、/proc/pressure/memory。复查 pstore、崩溃缓冲区和 zygote PID 是否变化。

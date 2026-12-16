@@ -54,7 +54,7 @@ Windows x64 上的 WSL2 于 00:06:31 开始增量构建，01:19:59 完成签名�
 
 WSL2 复核了主控 a67a1eb 和基线 ae412bd1。上次隔离构建的源码与 R6 内核仅 mm/workingset.c 不同，0014 可反向检查，配置与原件一致。compile.log 结束于 Image.gz-dtb，SHA-256 为 `c96faa72f8ad6cba1037458feea993fa984bcc9bfadee18b3508ac652fe68a3f`。此文件是内核载荷，不能直接刷入。仅诊断时保留 0014，避免同时引入 PSI 变更。
 
-#### 临时诊断准备完毕，未启动
+#### D1 临时诊断已复现循环，基线未通过
 
 WSL2 的独立目录 `~/sagit-logs/r6check.q0Kvmdei` 保存本轮源码、配置、diag.log 和打包脚本。诊断内核沿用 0014 与原配置，记录 system_server 和 zygote 主线程退出码，并在首次 system_server 主线程退出后停止覆盖 pmsg。该取证行为会丢失后续消息，不进入发布补丁链。临时 ramdisk 在解锁设备上请求 `ro.config.crashrecovery.disable_factory_reset=true`，仅针对 RescueParty 的清除数据路径，实际加载尚待验证。未改变 ADB 认证或 SELinux。
 
@@ -63,7 +63,11 @@ WSL2 的独立目录 `~/sagit-logs/r6check.q0Kvmdei` 保存本轮源码、配置
 | `diag-0014.img`（带退出记录） | `282c212d9ba68e91d0b42391d0b2c4c65a7ff6a24bba06322be6795c5bb39b70` |
 | `guard-0014.img`（无退出记录） | `05322a17a754912d51edda1c6890be90ed6a067ecdee88a793b5d32de8d434ed` |
 
-已核对镜像解包后的内核、ramdisk、启动参数和 Mac 副本哈希。再次只读核对 boot 前 16,265,216 字节，仍为 R6。下次在操作者能立即接管实体按键时临时引导诊断镜像，复现后回 Fastboot 并临时引导已核验的 Recovery 取证。若启动成功也需另行验证移除诊断的签名基线。目前缺少启动完成、桌面、持续运行、再次启动、内存回收、Wi-Fi、触控和声音结果。未确认基线，未编译或签名优化版。
+已核对镜像解包后的内核、ramdisk、启动参数和 Mac 副本哈希。再次只读核对 boot 前 16,265,216 字节，仍为 R6。
+
+2026-12-17 03:26:08（UTC+8）通过 Fastboot 临时引导 `diag-0014.img`，传输和启动均返回 OKAY。操作者观察到进入桌面后又回到开机画面并循环。03:26:31 到 03:31:29 的 USB 采样中未观察到设备重新枚举，直至操作者按键进入 Fastboot。Android 侧普通 ADB shell 和文件同步均返回 `closed`，仅受限的 tradeinmode 命令有响应。未取得 boot ID、uptime 或 `sys.boot_completed`，不能用 USB 现象判定退出原因。
+
+03:31:34 再次核实机型与解锁状态，临时引导已核验的配套 Recovery。未重新安装 R6。待 Recovery 侧启用 ADB 后，首先核对本轮 pstore 是否留下首次退出码和异常栈，再决定修复范围。尚未通过持续运行、再次启动、内存回收、Wi-Fi、触控和声音验收。未触发优化版构建。
 
 ## 优化版内存扩展
 
