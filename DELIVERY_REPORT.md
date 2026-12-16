@@ -43,6 +43,8 @@ R7 已完成签名、真机安装和分区读回校验。前六套均已停用�
 | system | system | 32 | 966,574 | `2eaf2068cd9d29a8e63336972a74aac5150eaa7abcf55f16c7726198b6cb38e1` |
 | vendor | cust | 7 | 111,148 | `01101f7bed23911103c0906f9c40715a49a2375d6100083c6316cf77e2151714` |
 
+05:38:28 同内核的临时 Recovery 已运行 1,179.79 秒。读取 `/proc/vmstat`，kswapd 共扫描 1,005,695 页、回收 687,486 页，`workingset_refault=1793`。内存 PSI 可读，some 和 full 的累计值分别为 228,152 与 57,195 微秒。当前 dmesg 中未发现原断言、Oops 或内核 panic。此环境的 SwapTotal 为 0，仍需在正常 Android 系统复测回收和稳定性。
+
 ## 已停用的第六套签名基线
 
 Windows x64 上的 WSL2 于 00:06:31 开始增量构建，01:19:59 完成签名，01:20:31 完成成品检查。时间均为 UTC+8。以 `checkpoint-phase1-bringup` 为基础，由主控 [677771b](https://github.com/XueHua-s/pixelos-sagit/commit/677771b203662f90cfd35ed4156787aebd98bfcf) 应用 13 份兼容补丁。补丁集 SHA-256 为 `741a9848de5d39b005d45f0182cd03861f14b27c6433879268f578cd27a5b71a`。系统、OTA 与 Recovery 的增量号均为 `1797440888`。系统为 Android 17、SDK 37、`userdebug`、`release-keys`。
