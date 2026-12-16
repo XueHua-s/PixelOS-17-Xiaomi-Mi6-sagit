@@ -146,7 +146,7 @@ python3 -B tools/check_vendor_deps.py ~/pixelos-17/baseline/source/out/target/pr
 
 ### 检查 ANT 和 Google Play 服务
 
-R7 的公共补丁需同时包含 0014 至 0017。仅更换 boot 无法修复 system 内的 ANT 和 GMS。用 WSL2 的宿主工具先检查编译产物，签名后还要检查从 OTA 还原的 system 镜像中相同路径的文件。
+R8 及之后的两条构建链必须包含 0014 至 0018。R7 在传递大图时会导致应用崩溃，仅保留历史记录。按[位图和匿名内存测试](tools/memfd/README.md)复核 10 组图像与映射权限。仅更换 boot 无法修复 system 内的 ANT 和 GMS。用 WSL2 的宿主工具先检查编译产物，签名后还要检查从 OTA 还原的 system 镜像中相同路径的文件。
 
 ```bash
 cd ~/pixelos-sagit

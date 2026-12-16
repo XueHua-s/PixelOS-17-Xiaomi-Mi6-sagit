@@ -1,10 +1,22 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-17 · Phase 5 基线排错，前六套已停用，未通过真机验收
+2026-12-17 · Phase 5 基线排错，R8 临时内核复测通过，待完整系统验收
 
-R7 已完成签名、真机安装和分区读回校验。前六套均已停用。尚未确认稳定进入桌面、二次启动、内存回收、Wi-Fi、触控与声音。优化版尚未构建。
+R7 两次进入 Android，用户确认使用正常。复测发现 Google 应用与 YouTube 共享同一位图传输故障，R7 未通过验收。R8 已临时引导，完整签名包仍在构建，优化版尚未构建。保留 F2FS 与现有数据，不重装 R6。
 
 [刷机脚本 27d00a9](https://github.com/XueHua-s/pixelos-sagit/commit/27d00a9920b723e3716a2f5ad8b8833bf4007fd1) 的 SHA-256 为 `a1aab4a9d52bed1711a0c31e57b106ca3e5533e04094c2a3fc7c1e0b3cfefbc4`。已用第六套真实签名包验证，脚本会在连接手机前拒绝再次安装。已通过 69 项离线测试，保留只读检查和确认后的临时引导。
+
+## R8 基线候选
+
+主控 [e616f14](https://github.com/XueHua-s/pixelos-sagit/commit/e616f14) 继续用 Phase 1 标签，选用 18 份公共补丁。清单 SHA-256 为 `931f6774a130dfbdac4d7cc749178c80d8b157df308d25b67cec61564e3e2df8`。WSL2 于 06:19:53 在原 ext4 工作区增量构建，日志位于 `~/sagit-logs/baseline-20261217-061953-FpLp/`。已核查 1,243 个工程，重新编译 mm/shmem.o 与 mm/mmap.o。独立 boot 编译用时 04:41。
+
+### 位图故障与临时引导
+
+- 06:13:41.024 先在 system_server 的 JavaBinder 日志看到桌面请求触发 `Could not copy bitmap to parcel blob`。这条记录本身没有终止系统。06:13:47.240、06:14:36.049 Google 应用主线程因同一异常退出，06:25:56.960 YouTube 传递 MediaMetadata 时也退出。未把三次应用崩溃计为 Android 或内核重启。
+- Android 17 的 `frameworks/base/libs/hwui/jni/Bitmap.cpp` 在允许传 FD 且像素大于 12 KiB 时使用 memfd。R7 的 4.4 内核拒绝 0x16 封印组合并返回 EINVAL。相同匿名文件用旧组合 0x0e 做对照，新的共享只读映射返回 EPERM。可变与不可变位图各测 12,032、12,288、12,544、65,536、262,144 字节。在 R7 上前两档成功，其余 6 例均复现相同异常。
+- [0018](patches/phase5-bringup/0018-memfd-future-write.patch) 对应[内核 86e6ad56](https://github.com/XueHua-s/android_kernel_xiaomi_msm8998/commit/86e6ad56836b15524b0127a81dbde6cd68e040f6)。在基线和优化版上分别对 7 份内核补丁正向应用、逆向撤销，验证 256 组映射行为及写入、打洞限制。完整静态检查含 79 项 Python 测试。
+- 06:28:06 只用 `fastboot boot` 临时加载 16,265,216 字节的镜像，SHA-256 为 `164414faa6ccc0b3d5b02948e3d20b85a27f791e7b59f516be2b0f79b424ec33`。v0 头和内部摘要通过，解压后的 ramdisk 与 R7 一致。内核载荷与新编译 Image.gz-dtb 相同，SHA-256 为 `d3abc40edf6f347c9fc420983b770d7d057c0f20e5f6cb2dfb039c080b13fd38`。启动后确认内核从 #6 变为 #7，系统仍是 R7，SELinux Enforcing，Wi-Fi 已连接并通过联网验证。
+- [真机复测](tools/memfd/README.md)使用同一份合成像素探针，修复后 10/10 通过。新增共享只读映射成功，新共享写映射、直接写入、打洞、只读映射提权均被拒绝。ARM64 验证原有映射仍可写，私有改动不污染共享数据。测试程序已从设备移除。此结果不绑定 R8 完整包验收。
 
 ## R7 基线候选
 
@@ -44,6 +56,12 @@ R7 已完成签名、真机安装和分区读回校验。前六套均已停用�
 | vendor | cust | 7 | 111,148 | `01101f7bed23911103c0906f9c40715a49a2375d6100083c6316cf77e2151714` |
 
 05:38:28 同内核的临时 Recovery 已运行 1,179.79 秒。读取 `/proc/vmstat`，kswapd 共扫描 1,005,695 页、回收 687,486 页，`workingset_refault=1793`。内存 PSI 可读，some 和 full 的累计值分别为 228,152 与 57,195 微秒。当前 dmesg 中未发现原断言、Oops 或内核 panic。此环境的 SwapTotal 为 0，仍需在正常 Android 系统复测回收和稳定性。
+
+### R7 两次正常启动与回收
+
+1. 05:54:42 从临时 Recovery 进入系统。用户经过设置向导，开启 USB 调试并确认功能正常。桌面恢复事件、`device_provisioned=1`、`user_setup_complete=1` 与 `sys.boot_completed=1` 均已记录。开机第 828.23 至 1,024.18 秒共 24 个样本，system_server PID 持续为 1939。kswapd 回收增加 165,997 页，refault 增加 55,918。未观察到致命异常。Wi-Fi 经 wlan0 访问测试获得 HTTP 200 和 204，另一路 Google 探测曾断开。
+2. 06:12:10 主动发起第二次启动，20.285 秒记录开屏，30.78 秒已完成启动。Wi-Fi 连接后通过系统联网验证。开机 13.26 至 878.16 秒的 102 个样本中，启动 ID 不变，system_server、zygote64、SurfaceFlinger 启动后 PID 稳定。kswapd 回收 1,453,302 页，refault 增加 563,464。第 929 秒为测试 R8 主动重启。两次均未发现原内核断言或 ANT 服务循环。应用崩溃见上方 R8 故障记录。
+3. 运行时属性显示 user、release-keys、文件加密及 Enforcing。普通 shell 无法直接读取内存 PSI，使用 vmstat 计数。已确认 LMKD、厂商电源服务与 thermal-engine 在运行，10 路目标 TSENS 可读，抽样范围 36.8 至 41.3 °C。框架报告 Thermal HAL 未就绪，两个 limits_sensor 节点读温度返回 EINVAL。该限制仍需追踪，未关闭任何硬件保护。触控、声音以用户反馈为依据，未逐个量测音频通路。
 
 ## 已停用的第六套签名基线
 
