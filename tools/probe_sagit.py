@@ -13,6 +13,16 @@ for prop in init.svc.vendor.thermal-engine init.svc.lmkd ro.logd.debug_rate sys.
 done
 printf 'kernel release %s\n' "$(uname -r)"
 printf 'selinux mode %s\n' "$(getenforce)"
+# Production property access can hide vendor service states from ADB shell.
+# Include only the relevant children of init, never the full process list.
+ps -A -o PID,PPID,S,NAME 2>/dev/null | awk '
+    $2 == 1 && ($3 == "R" || $3 == "S" || $3 == "D") &&
+    ($4 == "thermal-engine" || $4 == "sagit-thermal" || $4 == "sagit-game" ||
+     $4 == "android.hardware.power-service-qti") {print "service", $4, $1}'
+dumpsys thermalservice 2>/dev/null | awk '
+    $1 == "HAL" && $2 == "Ready:" && ($3 == "true" || $3 == "false") {
+        print "hal thermal_hal_ready", $3
+    }'
 read_value() {
     [ -f "$1" ] || return 0
     value=$(cat "$1" 2>/dev/null) || value=unreadable
@@ -49,13 +59,19 @@ def report(output):
     rows, warnings = data["readings"], data["warnings"]
     for line in output.splitlines():
         kind, key, value = line.split(" ", 2)
-        if kind not in ("node", "zone", "kernel", "selinux", "prop") or key in rows:
+        if kind not in ("node", "zone", "kernel", "selinux", "prop", "service", "hal") or key in rows:
             raise ValueError(f"unexpected output at {key}")
+        if kind == "service" and (not value.isdecimal() or int(value) < 2):
+            raise ValueError(f"invalid service PID at {key}")
         rows[key] = value.strip()
     if rows.get("mode") != "Enforcing":
         warnings.append("SELinux enforcing status not confirmed")
-    if rows.get("init.svc.vendor.thermal-engine") != "running":
+    state = rows.get("init.svc.vendor.thermal-engine")
+    if state != "running" and (state or not rows.get("thermal-engine", "").isdecimal()):
         warnings.append("OEM thermal engine not confirmed running")
+    if rows.get("thermal_hal_ready") != "true":
+        warnings.append("Android Thermal HAL not ready" if rows.get("thermal_hal_ready") == "false"
+                        else "Android Thermal HAL status unavailable")
     sensors = {name for path, name in rows.items() if name.startswith("tsens_tz_sensor")
                and rows.get(path + "/temp", "").lstrip("-").isdigit()}
     missing = [i for i in (1, 2, 3, 4, 7, 8, 9, 10, 12, 13) if f"tsens_tz_sensor{i}" not in sensors]
@@ -64,8 +80,10 @@ def report(output):
     gpu = "/sys/class/kgsl/kgsl-3d0/"
     for name in ("max_gpuclk", "gpu_available_frequencies"):
         values = rows.get(gpu + name, "").split()
-        if not values or not all(v.isdecimal() and 0 < int(v) <= 710000000 for v in values):
-            warnings.append(f"GPU frequency missing or outside allowed range at {name}")
+        if not values or values == ["unreadable"]:
+            warnings.append(f"GPU frequency unavailable at {name}")
+        elif not all(v.isdecimal() and 0 < int(v) <= 710000000 for v in values):
+            warnings.append(f"GPU frequency invalid or outside allowed range at {name}")
     warnings.append("Raw sysfs trips and Thermal HAL readings cannot verify hardware shutdown.")
     return data
 

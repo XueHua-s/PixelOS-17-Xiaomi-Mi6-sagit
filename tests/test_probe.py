@@ -26,3 +26,21 @@ class Probe(unittest.TestCase):
     def test_duplicate(self):
         with self.assertRaises(ValueError):
             report("selinux mode Enforcing\nselinux mode Permissive\n")
+
+    def test_oem_engine_and_framework_hal_are_independent(self):
+        out = ("prop init.svc.vendor.thermal-engine \nservice thermal-engine 1451\n"
+               "hal thermal_hal_ready false\nnode /sys/class/kgsl/kgsl-3d0/max_gpuclk unreadable\n")
+        result = report(out)
+        self.assertFalse(result["cutoff_verified"])
+        self.assertFalse(any("OEM" in w for w in result["warnings"]))
+        self.assertIn("Android Thermal HAL not ready", result["warnings"])
+        self.assertIn("GPU frequency unavailable at max_gpuclk", result["warnings"])
+        stopped = out.replace("engine \n", "engine stopped\n").replace("ready false", "ready true")
+        alarms = report(stopped)["warnings"]
+        self.assertIn("OEM thermal engine not confirmed running", alarms)
+        self.assertNotIn("Android Thermal HAL not ready", alarms)
+
+    def test_invalid_service_pid(self):
+        for invalid in ("0", "1", "-2", "unknown", "3 4"):
+            with self.assertRaises(ValueError):
+                report("service thermal-engine " + invalid + "\n")

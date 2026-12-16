@@ -31,7 +31,7 @@ python3 tools/gms_idle.py balanced
 
 ## 设置里的内存扩展
 
-从主控提交 [183a40f](https://github.com/XueHua-s/pixelos-sagit/commit/183a40f961414aea593fd203334bfa78811879ea) 起，优化版另有[六份补丁](../patches/phase5-tuned/series)。基线不含此开关。优化版的前台主用户可以在 **设置 → 系统 → 内存扩展** 修改选择，默认关闭，手动重启后生效。未授权的应用无法通过此开关访问交换文件。设置页分别显示保存的选择和实际启用状态。
+从主控提交 [183a40f](https://github.com/XueHua-s/pixelos-sagit/commit/183a40f961414aea593fd203334bfa78811879ea) 起，优化版通过[补丁 0101 至 0106](../patches/phase5-tuned/series)实现内存扩展。基线不含此开关。优化版的前台主用户可以在 **设置 → 系统 → 内存扩展** 修改选择，默认关闭，手动重启后生效。未授权的应用无法通过此开关访问交换文件。设置页分别显示保存的选择和实际启用状态。
 
 | 重启时的条件 | 存储空间 | ZRAM 逻辑容量 |
 | --- | ---: | ---: |
