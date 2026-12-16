@@ -502,7 +502,8 @@ class WslTest(unittest.TestCase):
         for identity in ("a2382e4da0ea3eea3172b24970976e8ae07089725fc5b3819e12a94d570d4857",
                          "1b01b1a91c79d3ae07de5bf204ea5250e40be1ac7e26558da3ad7d7b809b4a48",
                          "718ff4a5dd6e31270b672d45395784eaf29f88d8ba2db776ee1068b4866dad40",
-                         "958214051208c84acde93f3647b69420d9909febb8dbdfc23fa2173a00d4f47e"):
+                         "958214051208c84acde93f3647b69420d9909febb8dbdfc23fa2173a00d4f47e",
+                         "6009bfbc1be3c04de79010a43884661b25f21abdf4198e88ba70b2a60461a626"):
             with patch.object(flash, "verified_release", return_value=(identity, {})), \
                     self.assertRaisesRegex(ValueError, "禁止安装 " + identity):
                 flash.operate("sideload", "123", self.release, "baseline")
@@ -518,6 +519,18 @@ class WslTest(unittest.TestCase):
             flash.operate("check", "123", None, None)
         confirm.assert_not_called()
         run.assert_not_called()
+
+    @patch.object(flash.subprocess, "run")
+    @patch.object(flash, "read", return_value="product: sagit")
+    @patch.object(sys.stdin, "isatty", return_value=True)
+    def test_retired_release_remains_available_for_confirmed_temporary_boot(self, _, _read, run):
+        with patch.object(flash, "BLOCKED_SIDELOAD", {self.hash}):
+            with patch("builtins.input", return_value="no"), self.assertRaisesRegex(ValueError, "未确认产物"):
+                flash.operate("boot", "123", self.release, "baseline")
+            run.assert_not_called()
+            with patch("builtins.input", return_value=self.hash[:12]):
+                flash.operate("boot", "123", self.release, "baseline")
+        run.assert_called_once_with(["fastboot", "-s", "123", "boot", self.release / "boot.img"], check=True)
 
     @patch.object(flash.time, "sleep")
     @patch.object(flash.subprocess, "run")
