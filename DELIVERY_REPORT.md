@@ -1,8 +1,26 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-16 · Phase 1 第四套基线停在 MI 标志，正在验证供电事件过滤器修复
+2026-12-16 · Phase 1 第五套基线已签名并验包，待真机验证
 
-第四套签名基线安装成功后未进入桌面。前四套基线均已停用，启动、Wi-Fi、触控与声音的验收仍未通过。Phase 2 至 4 仅完成源码开发和静态检查，优化版构建尚未启动。
+第四套签名基线安装成功后停在 MI 标志。第五套修复了供电事件过滤器的循环兼容性问题，尚未安装。前四套基线均已停用。启动、Wi-Fi、触控与声音仍待验收。Phase 2 至 4 已完成源码开发和静态检查，优化版构建尚未启动。
+
+## 第五套签名基线
+
+Windows x64 上的 WSL2 于 2026-12-16 22:15:29（UTC+8）完成增量构建。使用 `checkpoint-phase1-bringup`、主控 [4e2487e](https://github.com/XueHua-s/pixelos-sagit/commit/4e2487e4ec62e744af1410cdaa395858a7168e59) 和 12 份兼容补丁。WSL2 的 `~/pixelos-17/releases/baseline/` 与 Windows 的 `%USERPROFILE%\sagit-export\baseline\` 已分别核验。第四套转入归档。使用与本次导出配套的 `flash_sagit.py`，脚本 SHA-256 为 `00252da7452d3012b5508dbc3e0351d2edd56de189bb45aae47c69d63d21f55f`。
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `PixelOS_sagit-17.0-baseline.zip` | 2,213,236,188 | `5cb3a9839c8e83955290469a50cff0ac2a55b61954283460f9084253cab4f369` |
+| `boot.img` | 16,265,216 | `0e81d8dcbaf4fd3698afb340fce4c2b7ad379c0cbc7161307603b2d2d6467275` |
+| `recovery.img` | 30,351,360 | `bfee5a1ae4cc5cb6398a7d6b80562b1ba3239732fd513b9b9b182d2cc728becf` |
+| `release.json` | 4,409 | `6009bfbc1be3c04de79010a43884661b25f21abdf4198e88ba70b2a60461a626` |
+| `releasekey.x509.pem` | 1,135 | `3fd82c055b4863953bc76cde7fb0ee486696bd0f2567f16abd8ff7138edbb231` |
+| `manifest.xml` | 295,965 | `1fe0ddcb0c18e0c0f57bd9e4469e5bf61c72ea5e2d6f7fd771ac3ac1b9d16f37` |
+
+- **签名与版本**　签名后 VINTF、整包 CMS、ZIP CRC、设备及固件断言均通过检查。系统与 Recovery 都包含同一发布证书。OTA、系统、Recovery 增量号均为 `1797429808`，Android 17、SDK 37、`userdebug`、`release-keys`。签名密钥卷已关闭。
+- **镜像**　从签名包按转移表和 Brotli 数据重建 system、vendor，两份镜像均通过 `e2fsck -fn`。system 使用 969,652 / 1,310,720 个 4 KiB 块，vendor 使用 114,374 / 212,992 个块。vendor 中的预编译策略及供电事件过滤器与构建产物逐字节相同，过滤器指令段 SHA-256 为 `15eef5afccafc20fdafebd86bd8c6450a2309516c8246debec4bfa8bc19f2aa9`。
+- **内核**　内嵌 boot 与独立文件一致。boot、Recovery 和 `Image.gz-dtb` 的内核及附加设备树与第四套相同，SHA-256 为 `89a4aa28bee30d9abe42b2854b8611e840d2bb9f3862631a9112f9de14f6520f`。再次核对 F2FS 项目 ID 回调、Recovery 策略和 F2FS 挂载配置。Mac 离线静态检查及 57 项 Python 测试通过。
+- **安装前状态**　已重新核对原机 boot、recovery、system、cust 四份机外备份的完整 SHA-256。备份不包含个人数据。已将同一套 6 个文件传到 Mac，重新核对清单、文件哈希、ZIP CRC 与更新脚本，确认不含 userdata 擦除指令。沿用第四套已格式化的 F2FS，更新前须核对当前设备状态，无需再次格式化。等待在配套 Recovery 中进行预检。
 
 ## 首次启动与供电事件过滤器
 
