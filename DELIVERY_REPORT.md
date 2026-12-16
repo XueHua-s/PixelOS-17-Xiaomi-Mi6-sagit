@@ -1,8 +1,26 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-16 · Phase 1 正在验证真机兼容性
+2026-12-16 · Phase 1 新基线已签名，正在验证 Recovery
 
-**当前进度**。小米 6 已显示临时 PixelOS Recovery，ADB 诊断发现 Binder 服务重启和 F2FS 配额问题。前三套基线均已停用，暂勿安装。包含两项修复的新基线正在构建。未安装系统，未格式化数据分区。桌面、Wi-Fi、触控与声音仍需真机验收。Phase 2 至 4 仅完成源码开发和静态检查，优化版构建尚未启动。
+**当前进度**。新基线的 Recovery 已经通过 Fastboot 临时引导。USB 已重新连接，等待在新会话启用 ADB，以便复查服务和配额。前三套基线均已停用。尚未安装系统或格式化数据分区。桌面、Wi-Fi、触控与声音仍需真机验收。Phase 2 至 4 仅完成源码开发和静态检查，优化版构建尚未启动。
+
+## 当前基线发布记录
+
+Windows x64 的 WSL2 于 2026-12-16 19:01:09（UTC+8）完成第四套基线构建。使用 `checkpoint-phase1-bringup`、主控 [a447213](https://github.com/XueHua-s/pixelos-sagit/commit/a447213f6532162c7156fcf384723b8ddf7f1b55) 和 11 份兼容补丁。WSL2 的 `~/pixelos-17/releases/baseline/` 与 Windows 的 `%USERPROFILE%\sagit-export\baseline\` 均已核对全部文件。仅使用包含 [1b856fd](https://github.com/XueHua-s/pixelos-sagit/commit/1b856fd166b906d78f0bf84dd80e8b2805d4340a) 的刷机脚本，拒绝下列三套旧包。
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `PixelOS_sagit-17.0-baseline.zip` | 2,213,203,880 | `f9c06fc256df6ff78469909e9e27ae8b36d14325f21dff27200f9d444cc4b3f8` |
+| `boot.img` | 16,265,216 | `0e81d8dcbaf4fd3698afb340fce4c2b7ad379c0cbc7161307603b2d2d6467275` |
+| `recovery.img` | 30,351,360 | `bfe20b956e9c8b50ffbddfc6b5101d7af4f360c00f0fb07deb9eb6265a89af2b` |
+| `release.json` | 4,153 | `958214051208c84acde93f3647b69420d9909febb8dbdfc23fa2173a00d4f47e` |
+| `releasekey.x509.pem` | 1,135 | `3fd82c055b4863953bc76cde7fb0ee486696bd0f2567f16abd8ff7138edbb231` |
+| `manifest.xml` | 295,965 | `1fe0ddcb0c18e0c0f57bd9e4469e5bf61c72ea5e2d6f7fd771ac3ac1b9d16f37` |
+
+- **内容与签名**。签名后 VINTF 检查、整包 CMS 签名、ZIP CRC、型号和 TrustZone 断言、OTA 内嵌 boot 和系统与 Recovery 证书均通过复核。正式版本为 Android 17、SDK 37、`userdebug`、`release-keys`。签名产物中 OTA、系统和 Recovery 的增量号均为 `1797418043`。打包前的中间版本号不用于验机。签名密钥卷已关闭。
+- **分区**。按转移表和 Brotli 数据重建 system、vendor，检查覆盖范围、重叠和越界。两份 ext4 镜像均通过 `e2fsck -fn`。system 占用 969,652 / 1,310,720 个 4 KiB 块，vendor 占用 114,358 / 212,992 个块。vendor 的预编译策略与本次构建一致。
+- **内核**。已确认新编译的 `fs/f2fs/super.o` 含项目 ID 回调。boot、Recovery 和 `Image.gz-dtb` 中的内核及附加设备树完全相同，SHA-256 为 `89a4aa28bee30d9abe42b2854b8611e840d2bb9f3862631a9112f9de14f6520f`。SELinux 策略内容未变。
+- **真机范围**。从 Mac 运行 `fastboot boot recovery.img`，传输和启动命令均返回 OKAY，约 9 秒后 USB 出现 ADB 接口。临时引导不会证明完整系统能启动。先核实本轮真机服务、[内存测试](tools/fscrypt/README.md)、回退方案与数据保护，再考虑是否安装。
 
 ## 真机启动排错
 
@@ -113,7 +131,7 @@ Windows x64 的 WSL2 于 2026-12-16 17:47:55（UTC+8）完成修复版构建和�
 
 ## 本机验证
 
-按[基线依赖说明](docs/phase1.md)准备工具，另需 pkg-config、json-c 和支持 C++17 的宿主编译器。在四仓 Phase 4 检查点运行以下两条命令。第一条仅补齐锁定的浅层参考文件，第二条为离线静态门控。主控仓更新至 `3a9ec8c` 后在 Mac 再次通过完整检查，Python 测试由 Phase 4 时的 37 项增至 53 项。刷机脚本在 `335d60e` 增加运行状态校验后，57 项 Python 测试通过。
+按[基线依赖说明](docs/phase1.md)准备工具，另需 pkg-config、json-c 和支持 C++17 的宿主编译器。在四仓 Phase 4 检查点运行以下两条命令。第一条仅补齐锁定的浅层参考文件，第二条为离线静态门控。主控仓更新至 `3a9ec8c` 后在 Mac 再次通过完整检查，Python 测试由 Phase 4 时的 37 项增至 53 项。主控仓更新到 `33296bc` 后重新跑完静态检查，包含 57 项 Python 测试。
 
 ```sh
 python3 -B tools/prepare_refs.py
