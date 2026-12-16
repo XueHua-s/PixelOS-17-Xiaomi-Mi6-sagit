@@ -165,7 +165,85 @@ def check_gms_lfs(tree):
                 f"GMS 的 LFS 文件缺失或不匹配 {line}。请在 vendor/pixel/gms 运行 git lfs pull 后重试")
 
 
-def sync(tree, manifest, scripts, jobs, depth=None):
+TUNED_HEADS = {
+    "device/xiaomi/sagit": "393b24467d6f59b09c8c68d30fc84176fb784ddd",
+    "device/xiaomi/msm8998-common": "bb6c98e2f1348c45efe3234f1d0caf1fd469d80e",
+    "kernel/xiaomi/msm8998": "dc94467e3d73e8c1a2167da6846936dc5d1a6815",
+}
+
+
+def release_projects(path):
+    nodes = ET.parse(path).findall("project")
+    projects = {node.get("path", node.get("name")): (node.get("name"), node.get("revision"))
+                for node in nodes}
+    require(len(nodes) == len(projects) and projects.keys() >= TUNED_HEADS.keys()
+            and all(name and re.fullmatch("[0-9a-f]{40}", rev or "")
+                    for name, rev in projects.values()), "基线清单有缺失、重复或未锁定的工程")
+    return projects
+
+
+def check_seed_manifest(baseline, tuned):
+    expected = release_projects(baseline)
+    for path, commit in TUNED_HEADS.items():
+        expected[path] = (expected[path][0], commit)
+    require(release_projects(tuned) == expected, "优化版与已验收清单存在三仓以外的差异或标签变动")
+    print(f"已验证 {len(expected)} 个独立检出的工程，仅更新三仓检查点", flush=True)
+
+
+def copy_repo_cache(source, dest):
+    """Copy repo metadata without borrowing objects, worktrees, patched indexes or out."""
+    names = ("repo", "manifest.xml", "manifests", "manifests.git", "projects", "project-objects")
+    require(all(not (source / n).is_symlink() and (source / n).exists() for n in names),
+            "基线 Git 缓存不完整")
+    dest.mkdir()
+    run(["cp", "-a", "--reflink=auto", "--", *(source / n for n in names), dest], dest.parent)
+    for parent, dirs, files in os.walk(dest):
+        root = Path(parent)
+        for name in dirs + files:
+            p = root / name
+            if p.is_symlink():
+                require(not os.path.isabs(os.readlink(p)) and p.resolve().is_relative_to(dest),
+                        f"Git 缓存链接指向外部 {p}")
+        require(not ({"alternates", "commondir"} & set(files)), f"拒绝共享对象库 {root}")
+        if "config" in files and (root.name.endswith(".git") or root.name == ".git"):
+            config = (root / "config").read_text()
+            require(not re.search(r"(?im)^\s*(worktree|hookspath|storage)\s*=", config),
+                    f"拒绝重定向 Git 工作树、钩子或 LFS {root}")
+        if root.is_relative_to(dest / "projects") and root.name.endswith(".git") and "index" in files:
+            # Discard only the new copy of the baseline's staged index before checkout.
+            (root / "index").unlink()
+
+
+def seed_checkout(tree, manifest, jobs, accepted):
+    work = tree.parent.parent
+    require(tree == work / "tuned/source" and not any(tree.iterdir())
+            and not (tree.parent / "synced").exists(), "复用缓存仅限首次创建的空优化工作树")
+    source = work / "baseline/source/.repo"
+    require(ext4(source) == source and output("git", "config", "--get", "repo.depth",
+                                             cwd=source / "manifests") == "1",
+            "仅支持同工作区已验收的浅克隆基线")
+    locked = work / "releases/baseline/manifest.xml"
+    baseline = release_projects(locked)
+    record = json.loads((source.parent.parent / "source-state.json").read_text())
+    require(record["manifest"] == output("git", "rev-parse", "HEAD", cwd=source / "manifests")
+            and record["projects"] == {p: rev for p, (_, rev) in baseline.items()},
+            "基线缓存与验收版本不符")
+    with tempfile.TemporaryDirectory(dir=tree.parent) as scratch:
+        repo = Path(scratch) / ".repo"
+        copy_repo_cache(source, repo)
+        require(check_confirmation(work) == accepted, "复制缓存期间基线已变化")
+        (repo / "local_manifests").mkdir()
+        shutil.copyfile(manifest, repo / "local_manifests/sagit.xml")
+        repo.rename(tree / ".repo")
+    args = ["repo", "sync", "--no-manifest-update", "--fail-fast", f"-j{min(jobs, 4)}"]
+    run([*args, "--network-only", "--current-branch", "--no-tags", "--no-clone-bundle",
+         "--retry-fetches=4", *TUNED_HEADS], tree)
+    run([*args, "--local-only"], tree)
+
+
+def sync(tree, manifest, scripts, jobs, depth=None, seed_id=None):
+    if seed_id is not None:
+        require(not any(tree.iterdir()), "复用缓存不能覆盖已有工作树")
     patches = [scripts / "apply_patches.sh", "--root", tree]
     local = tree / ".repo/local_manifests/sagit.xml"
     require(not local.is_symlink(), "拒绝覆盖清单符号链接")
@@ -183,13 +261,21 @@ def sync(tree, manifest, scripts, jobs, depth=None):
         # clone bundles, and let repo reuse verified SHA pins on retries.
         init_args += ["--depth=1", "--no-clone-bundle"]
         sync_args += ["--no-tags", "--no-clone-bundle", "--optimized-fetch", "--retry-fetches=4"]
-    run(init_args, tree)
+    if seed_id is not None:
+        seed_checkout(tree, manifest, jobs, seed_id)
+    else:
+        run(init_args, tree)
     local.parent.mkdir(exist_ok=True)
     require(not any(p != local for p in local.parent.glob("*.xml")),
             "存在其他 local_manifests，拒绝合并")
     if not local.exists():
         shutil.copyfile(manifest, local)
-    run(sync_args, tree)
+    if seed_id is None:
+        run(sync_args, tree)
+    else:
+        locked = manifest.parent / "seed.xml"
+        run(["repo", "manifest", "-r", "-o", locked], tree)
+        check_seed_manifest(tree.parent.parent / "releases/baseline/manifest.xml", locked)
     check_projects(tree, manifest)
     check_gms_lfs(tree)
     check_gpu(tree)
@@ -199,7 +285,7 @@ def sync(tree, manifest, scripts, jobs, depth=None):
     run([sys.executable, scripts / "check_partitions.py", "--root", tree], tree)
 
 
-def prepare(tree, manifest, scripts, result, jobs, depth, resume, profile="baseline"):
+def prepare(tree, manifest, scripts, result, jobs, depth, resume, profile="baseline", seed_id=None):
     controller, current = fixes.committed(CONTROL, profile)
     if resume:
         local = tree / ".repo/local_manifests/sagit.xml"
@@ -217,7 +303,7 @@ def prepare(tree, manifest, scripts, result, jobs, depth, resume, profile="basel
         check_gms_lfs(tree)
         check_gpu(tree)
     else:
-        sync(tree, manifest, scripts, jobs, depth)
+        sync(tree, manifest, scripts, jobs, depth, seed_id)
     declared = result.parent / "declared.xml"
     locked = result / "manifest.xml"
     run(["repo", "manifest", "-o", declared], tree)
@@ -275,7 +361,9 @@ def check_confirmation(work):
     return identity
 
 
-def build(profile, work, keys, jobs, initialize, depth=None, resume=False):
+def build(profile, work, keys, jobs, initialize, depth=None, resume=False, seed=False):
+    require(not seed or (profile == "tuned" and depth == 1 and not resume),
+            "--seed-baseline 仅用于首次 tuned --depth=1 构建")
     if profile == "tuned":
         accepted = check_confirmation(work)
         require(not initialize, "调优版必须沿用基线密钥")
@@ -305,7 +393,8 @@ def build(profile, work, keys, jobs, initialize, depth=None, resume=False):
         scripts = scratch / "scripts"
         result = scratch / "result"
         result.mkdir()
-        controller, report = prepare(tree, manifest, scripts, result, jobs, depth, resume, profile=profile)
+        controller, report = prepare(tree, manifest, scripts, result, jobs, depth, resume,
+                                     profile=profile, seed_id=accepted if seed else None)
         if profile == "baseline":
             (work / "baseline-confirmed.json").unlink(missing_ok=True)
         log = stage / f"build-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
@@ -341,12 +430,15 @@ def main():
     parser.add_argument("--depth", type=int, choices=[1],
                         help="request shallow Git history for every project, with complete source files")
     parser.add_argument("--resume", action="store_true", help="verify the synchronized tree and rebuild offline")
+    parser.add_argument("--seed-baseline", action="store_true",
+                        help="copy local Git caches from the approved shallow baseline for initial tuned sync")
     args = parser.parse_args()
     action = {v: k for k, v in TAGS.items()}.get(args.action, args.action)
     require(not args.install or action == "setup", "--install 仅用于 setup")
     require(not args.init_keys or action == "baseline", "--init-keys 仅用于基线")
     require(args.depth is None or action in TAGS, "--depth=1 仅用于 baseline 或 tuned 构建")
     require(not args.resume or action in TAGS, "--resume 仅用于 baseline 或 tuned 构建")
+    require(not args.seed_baseline or action == "tuned", "--seed-baseline 仅用于 tuned 构建")
     check_host()
     import fcntl
     # WSL appends Windows tools and directories containing spaces by default.
@@ -388,7 +480,7 @@ def main():
             require(output("git", "config", "--get", key, cwd=work), f"缺少 git {key}")
         check_lfs_filters(work)
         if action != "setup":
-            build(action, work, keys, jobs, args.init_keys, args.depth, args.resume)
+            build(action, work, keys, jobs, args.init_keys, args.depth, args.resume, args.seed_baseline)
 
 
 if __name__ == "__main__":
