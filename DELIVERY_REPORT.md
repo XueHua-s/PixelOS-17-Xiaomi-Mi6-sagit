@@ -1,8 +1,8 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-16 · Phase 1 第四套基线已通过 Recovery 真机预检
+2026-12-16 · Phase 1 第四套基线已安装，正在验证首次开机
 
-第四套基线的临时 Recovery 已通过 ADB、Binder、MADV_WIPEONFORK、F2FS 加密读写与配额复测。前三套基线均已停用。尚未安装系统或格式化数据分区。桌面、Wi-Fi、触控与声音仍需真机验收。Phase 2 至 4 仅完成源码开发和静态检查，优化版构建尚未启动。
+Recovery 已完成第四套签名基线的安装，返回状态 0。已发出正常重启指令。桌面、Wi-Fi、触控与声音仍需真机验收。前三套基线均已停用。Phase 2 至 4 仅完成源码开发和静态检查，优化版构建尚未启动。
 
 ## 当前基线发布记录
 
@@ -21,9 +21,18 @@ Windows x64 的 WSL2 于 2026-12-16 19:01:09（UTC+8）完成第四套基线构�
 - **分区**。按转移表和 Brotli 数据重建 system、vendor，检查覆盖范围、重叠和越界。两份 ext4 镜像均通过 `e2fsck -fn`。system 占用 969,652 / 1,310,720 个 4 KiB 块，vendor 占用 114,358 / 212,992 个块。vendor 的预编译策略与本次构建一致。
 - **内核**。已确认新编译的 `fs/f2fs/super.o` 含项目 ID 回调。boot、Recovery 和 `Image.gz-dtb` 中的内核及附加设备树完全相同，SHA-256 为 `89a4aa28bee30d9abe42b2854b8611e840d2bb9f3862631a9112f9de14f6520f`。SELinux 策略内容未变。
 
-## 第四套基线的真机复测
+## 第四套基线的安装记录
 
-从 Mac 运行 `fastboot boot recovery.img`，传输和启动命令均返回 OKAY，约 9 秒后 USB 出现 ADB 接口。在 Recovery 启用 ADB 后，Mac 和 Windows 均通过了脚本的只读预检。临时启动时 `ro.bootmode` 显示 `unknown`，ADB 报告 `recovery`。机型、版本号、证书和运行状态均符合本次发布。实测原机 boot 与 recovery 的全分区哈希仍与备份一致，userdata 仍为 ext4。
+1. 安装前分别保存原机 boot、recovery、system 和 cust 分区。网络中断后，system 备份校验断点并续传。四个分区的完整大小与 SHA-256 均与手机端读数一致。备份不含 userdata 和个人文件。
+2. 用户在 Recovery 中手动格式化数据。日志显示 `Data wipe complete`。userdata 的两个 F2FS 超级块标识均为 `10 20 f5 f2`，cache 的 ext4 标识为 `53 ef`。系统启动后的实际加密与解锁流程尚待验证。
+3. 为避免网络中断影响刷写，将 WSL2 生成的签名包复制到 USB 主机 Mac，校验整套文件和 Recovery 证书后执行 `adb sideload`。日志中较早一次流程返回状态 3 并中止。本次完整传包后，Recovery 验证整包 RSA 签名成功，随后写入 system 和 cust 上的 vendor，最终显示 `Install completed with status 0`。传输端显示 `Total xfer: 1.00x`。
+4. 读回 boot 起始的 3,971 个 4 KiB 块，SHA-256 等于上表中的 boot.img。核对 system、cust、userdata 的文件系统标识，确认没有排队的 Recovery 指令。20:49:13（UTC+8）执行了一次正常重启。没有单独刷写 recovery、固件或分区表。
+
+安装期间读取 `thermal_zone30` 和 `thermal_zone31` 温度时返回 `Invalid argument`。进入系统后须复查传感器与 Thermal HAL，不以其他温区的读数推定这两处正常。
+
+## 第四套基线的安装前复测
+
+从 Mac 运行 `fastboot boot recovery.img`，传输和启动命令均返回 OKAY，约 9 秒后 USB 出现 ADB 接口。在 Recovery 启用 ADB 后，Mac 和 Windows 均通过了脚本的只读预检。临时启动时 `ro.bootmode` 显示 `unknown`，ADB 报告 `recovery`。机型、版本号、证书和运行状态均符合本次发布。此时原机 boot 与 recovery 的全分区哈希仍与备份一致，userdata 仍为 ext4。
 
 | 检查项目 | 实测结果 |
 | --- | --- |
@@ -44,7 +53,7 @@ Windows x64 的 WSL2 于 2026-12-16 19:01:09（UTC+8）完成第四套基线构�
 - **SELinux 修复**。主控提交 [4cfbf60](https://github.com/XueHua-s/pixelos-sagit/commit/4cfbf600856e040c7339f65875c8c6ee2f1b5ddb) 的 [0009](patches/phase5-bringup/0009-enforce-netlink-xperm.patch) 采用 v30 标准读取格式，回移 16 位 netlink 消息权限检查及 ioctl 缓存隔离。保留平台策略与强制访问控制，并停止自动猜测旧 Android M 的非标准格式。宿主回放验证 recovery 主访问表逐字节往返一致，覆盖 103 条 NLMSG 和 1,426 条 ioctl 扩展权限，还检查了畸形记录拒绝、缓存和旧能力分支。两次修复均按原始检查点 SHA 绑定，不改变标签。
 - **Binder 服务反复重启**。第二套内核搭配第一套 recovery ramdisk 已能显示菜单，两个版本的 649 个条目仅 `prop.default` 的版本和时间属性不同。启用 ADB 后，`servicemanager` 和 `vendor.health-recovery` 反复重启。内核把 `/dev/binderfs` 下三个设备与 `binder-control` 全部标成 `binderfs`，策略拒绝服务管理器打开 Binder 设备。主控 [f82bf3c](https://github.com/XueHua-s/pixelos-sagit/commit/f82bf3c8fb3a9953fa13938819b6b91ec63d6902) 的 [0010](patches/phase5-bringup/0010-label-binderfs-devices.patch) 恢复按路径分配设备标签，在路径分量末尾判断匹配，保留控制节点的原标签。没有放宽策略或设备权限。
 - **配额未启用**。用 Recovery 实际参数在 tmpfs 中格式化 512 MiB 测试镜像。只读挂载成功。改用读写挂载后，项目配额返回 `-EINVAL`，VFS 撤销了用户和组的配额，重挂载时内核报告跳过配额文件。测试密钥下的 fscrypt v1 加密读写仍能成功。主控 [a447213](https://github.com/XueHua-s/pixelos-sagit/commit/a447213f6532162c7156fcf384723b8ddf7f1b55) 的 [0011](patches/phase5-bringup/0011-enable-f2fs-project-quota.patch) 恢复 F2FS 已有的 `.get_projid` 回调，保留异常回滚和修复标记。复测须使用新建的内存镜像，见[加密与配额测试](tools/fscrypt/README.md)。这项修复不提供非零项目 ID 分配接口。此设备启用 sdcardfs，当前平台的 installd 在缺少分配接口时有回退逻辑。
-- **安装前检查**。正常解锁的 sagit，system 5,120 MiB、cust 832 MiB、boot 和 recovery 各 64 MiB。TrustZone 字符串与包中断言 `TZ.BF.4.0.6-00178` 匹配。原 recovery 的 fstab 使用 fscrypt v2，userdata 实测 ext4。迁移到本版 F2FS、fscrypt v1 会清空内部存储。原机 boot 与 recovery 已分别做全分区副本，并与设备计算的 SHA-256 一致。恢复完整旧系统还需要匹配的 system、cust 和个人数据备份。
+- **安装前检查**。正常解锁的 sagit，system 5,120 MiB、cust 832 MiB、boot 和 recovery 各 64 MiB。TrustZone 字符串与包中断言 `TZ.BF.4.0.6-00178` 匹配。原 recovery 的 fstab 使用 fscrypt v2，userdata 实测 ext4。迁移到本版 F2FS、fscrypt v1 会清空内部存储。原机 boot 与 recovery 已分别做全分区副本，并与设备计算的 SHA-256 一致。system 与 cust 的备份及校验结果见上方安装记录。恢复个人文件需要另行保存的数据备份。
 
 ## 已停用的第三套签名基线
 
@@ -128,7 +137,7 @@ Windows x64 的 WSL2 于 2026-12-16 17:47:55（UTC+8）完成修复版构建和�
 | 主清单与依赖 | 设备标签、平台 SHA、vendor 引用、HAL 路径、补丁可逆 | 已核对 1,243 个工程、LFS 和 40 个 GPU 文件，并保存发布记录 |
 | 分区与 GMS | 固定分区预算、安装集合、签名脚本的拒绝条件 | 已核对展开尺寸和预装集合，已核实物理分区容量，待检查首次设置与商店 |
 | 内核与 BPF | Kconfig、ARM64 语法、Binder、旧内核 BPF 分支 | 已链接，待检查 JIT、加载器、网络策略、VPN、跨用户回环限制 |
-| F2FS 与加密 | fstab、fs_mgr、vold、密钥生命周期模型 | 内存测试见上，待验证真实数据分区、解锁、重启与凭据数据 |
+| F2FS 与加密 | fstab、fs_mgr、vold、密钥生命周期模型 | 已验证内存测试和实际 F2FS 格式化，待验证系统挂载、解锁、重启与凭据数据 |
 | HAL 与 SELinux | XML、FCM 5、VINTF 结构、用户和调试策略预查 | 已编译策略并通过 VINTF，待查 avc 日志、相机、RIL、指纹、音频 |
 | Freezer 与 Doze | v1/v2、冻结与迁移、资源读取、静止路径预算 | 冻结行为、休眠驻留、通知到达率、解锁恢复 |
 | 五类网络唤醒 | 精确名称、掩码、撤销和两种持锁路径 | 厂商实际名称、过滤计数、弱网重连 |
@@ -139,7 +148,7 @@ Windows x64 的 WSL2 于 2026-12-16 17:47:55（UTC+8）完成修复版构建和�
 | 可选编译参数 | 两份补丁独立、组合与撤销检查，默认未启用 | 对应 LLVM 工具链探测及目标链接 |
 | 游戏与免打扰 | 原生 GameManager、三档、加载期限、Wi-Fi、渲染、通知例外及退出模拟 | 设置入口、档位持久化、驱动响应、来电及异常退出 |
 | 游戏内存与维护 | AMS 白名单、LMKD 额外高水位判断、匿名页限制、JobScheduler 延期 | 微信/QQ、多用户、真实更新组件、dexopt 续跑、后台恢复 |
-| WSL2 与刷机 | 环境门槛、检查点隔离、签名和刷机负例测试 | 已验证基线签名、SHA-256 和临时 Recovery，待完成安装与系统验收 |
+| WSL2 与刷机 | 环境门槛、检查点隔离、签名和刷机负例测试 | 已验证基线签名、SHA-256、临时 Recovery 和安装结果，待系统验收 |
 
 ## 本机验证
 
@@ -161,4 +170,4 @@ python3 -B tools/verify_tuned.py
 
 ## 尚未关闭的问题
 
-硬件保护阈值、历史闭源组件兼容性、数据迁移和系统启动仍待验证。未加入 767 MHz 或更高的 GPU 档。缺少硬件证据时维持原有 GPU 表和厂商热保护。MGLRU、Uclamp 与全内核 LTO 未启用。GMS 更新按已知作业类别识别，不能保证覆盖所有厂商调度路径。Wi-Fi 低延迟和共享小核上的后台降频均需要实测。没有可分发的成品或运行成绩。
+硬件保护阈值、历史闭源组件兼容性、系统首次开机和加密解锁仍待验证。未加入 767 MHz 或更高的 GPU 档。缺少硬件证据时维持原有 GPU 表和厂商热保护。MGLRU、Uclamp 与全内核 LTO 未启用。GMS 更新按已知作业类别识别，不能保证覆盖所有厂商调度路径。Wi-Fi 低延迟和共享小核上的后台降频均需要实测。没有可分发的成品或运行成绩。
