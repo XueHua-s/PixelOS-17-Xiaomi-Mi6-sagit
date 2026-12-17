@@ -14,6 +14,14 @@
 
 在 WSL2 的 Android 17 环境用 `check_elf_file` 复核新增 16 个库和保留的 18 个直接相关组件。对照两个版本时，手机运行 R7 和临时引导的 R8 内核，SELinux 为 Enforcing。仅在独立 shell 进程中装入候选库。每次通过进程自己的内存映射检查实际路径，结束后撤除临时文件。系统没有切换驱动。
 
+## 编译期接口版本
+
+独立检查使用实际 libnativewindow.so。Soong 的 vendor 编译使用单独生成的 LLNDK 库。旧配置显式忽略版本表，两种架构均无法解析 `AHardwareBuffer_acquire`、`allocate`、`describe`、`getNativeHandle` 和 `release` 的 `LIBNATIVEWINDOW` 版本。优化补丁 [0113](../../patches/phase5-tuned/0113-nativewindow-version-vendor-stubs.patch) 保留原 LLNDK 导出范围，启用生成的 stub.map。
+
+复核时在 WSL2 的 `out/soong/.intermediates/frameworks/native/libs/nativewindow/libnativewindow/` 下选择 `android_vendor_arm_armv8-a_shared` 和 `android_vendor_arm64_armv8-a_shared`。用 `readelf --dyn-syms -W` 分别检查其 libnativewindow.so、签名 system 镜像中的同架构运行库及 vendor 下的 hw/vulkan.adreno.so。5 个带版本的导入都须在对应两份库中定义，且两条 HAL 的 `check_elf_file` 构建任务都要通过。不要把临时链接产物写回编译目录。
+
+## 独立进程结果
+
 | 验证项目 | ARM32 | ARM64 |
 | --- | --- | --- |
 | GLES 渲染器 | Adreno 540，V@0490.0 | Adreno 540，V@0490.0 |

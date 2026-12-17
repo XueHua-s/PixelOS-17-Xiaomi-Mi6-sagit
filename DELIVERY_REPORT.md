@@ -6,7 +6,9 @@ R7 的位图传输故障经 0018 修复。R8 通过签名、安装、分区读�
 
 07:23:59 在 WSL2 首次启动调优版，控制仓 [7025332](https://github.com/XueHua-s/pixelos-sagit/commit/7025332)，源码基于 `checkpoint-phase4-gamemode`。使用独立目录 `~/pixelos-17/tuned/source/`，构建并发 5，日志位于 `~/sagit-logs/tuned-20261217-072359-i1nV/`。已核对 1,243 个工程，仅三个设备相关工程切换到优化标签。首次同步时的补丁早于下述三项修复，此轮不能用于刷机。
 
-08:06:10 确认构建图已生成，主动停止初版 bootimage 任务。原构建返回 1，检查脚本因无签名成品退出 13。核实进程退出、工作区锁释放后，08:06:37 以 [352ccec](https://github.com/XueHua-s/pixelos-sagit/commit/352ccec) 在同一优化目录续建。日志在 `~/sagit-logs/tuned-20261217-080637-ACUc/` 和 `~/pixelos-17/tuned/build-20261217-080741.log`。本轮再核对 1,243 个工程和 16 个图形库，实际选中 30 份补丁。
+08:06:10 确认构建图已生成，主动停止初版 bootimage 任务。原构建返回 1，检查脚本因无签名成品退出 13。核实进程退出、工作区锁释放后，08:06:37 以 [352ccec](https://github.com/XueHua-s/pixelos-sagit/commit/352ccec) 在同一优化目录续建。日志在 `~/sagit-logs/tuned-20261217-080637-ACUc/` 和 `~/pixelos-17/tuned/build-20261217-080741.log`。本轮再核对 1,243 个工程和 16 个图形库，实际选中 30 份补丁。 本轮内核和 boot.img 编译耗时 08:55。产物内核与 Image.gz-dtb 的 SHA-256 均为 `c6c57d5308ad90f4a13fa38e89d1420791dcb0bfdbe5ccf4a438c7f38457f6a7`。14:13:45 在系统编译 97% 时因 Vulkan 接口版本检查失败而结束，构建返回 1，独立检查退出 13，无发布成品。
+
+14:19:30 使用 [b50b955](https://github.com/XueHua-s/pixelos-sagit/commit/b50b955) 离线续建，日志位于 `~/sagit-logs/tuned-20261217-141930-jRI6/`。WSL2 记录 352,472,838,144 字节可用空间和本次优化版已分配的 142,384,005,120 字节输出。签名卷重新挂载后已比对 R8 证书。
 
 [刷机脚本 27d00a9](https://github.com/XueHua-s/pixelos-sagit/commit/27d00a9920b723e3716a2f5ad8b8833bf4007fd1) 的 SHA-256 为 `a1aab4a9d52bed1711a0c31e57b106ca3e5533e04094c2a3fc7c1e0b3cfefbc4`。已用第六套真实签名包验证，脚本会在连接手机前拒绝再次安装。已通过 69 项离线测试，保留只读检查和确认后的临时引导。
 
@@ -186,9 +188,9 @@ WSL2 的独立目录 `~/sagit-logs/r6check.q0Kvmdei` 保存本轮源码、配置
 
 [183a40f](https://github.com/XueHua-s/pixelos-sagit/commit/183a40f961414aea593fd203334bfa78811879ea) 增加[内存扩展](docs/phase2.md#设置里的内存扩展)。仅优化版有此开关，默认关闭，启用且后端就绪时预留 1 GiB 加密空间。开关操作均在重启后生效。优化版会等到系统报告启动完成后才配置 ZRAM，包含关闭扩展的情况。
 
-最初六份补丁曾按固定基底叠加、撤销并比对 Git 树。四组策略静态检查通过，三个内核文件在三种开关组合下通过 ARM64 语法检查。后续 [75fb711](https://github.com/XueHua-s/pixelos-sagit/commit/75fb711) 修正状态写入失败后误报，增加游戏投票过期与用户隔离补丁。[352ccec](https://github.com/XueHua-s/pixelos-sagit/commit/352ccec) 更新 0106 并加入 0111 和 0112。完整清单指纹为 `49cd6d4ef879a337c558b8a50ba7707d4b83c7114f916e030aeb5f737aaaf1ad`，其中 18 份公共补丁和 0101 至 0112 共 12 份优化补丁适用于本机。
+最初六份补丁曾按固定基底叠加、撤销并比对 Git 树。四组策略静态检查通过，三个内核文件在三种开关组合下通过 ARM64 语法检查。后续 [75fb711](https://github.com/XueHua-s/pixelos-sagit/commit/75fb711) 修正状态写入失败后误报，增加游戏投票过期与用户隔离补丁。[352ccec](https://github.com/XueHua-s/pixelos-sagit/commit/352ccec) 更新 0106 并加入 0111 和 0112。加入 0113 后完整清单指纹为 `47ca8e3bd9bd2146bcafd5f4f81e857e67b705c7fa1e427f990d11eb14373cf1`，其中 18 份公共补丁和 0101 至 0113 共 13 份优化补丁适用于本机。
 
-完整静态入口已通过 103 项 Python 单元测试、91 个初始化模拟场景、四种语言的设置页、259 项内核源码与边界断言和 690 项读写模型断言。已复核启动完成时先执行 swapon_all 再启动调参脚本。0106 的状态属性缺失时显示无法确认。游戏测试覆盖服务重启、投票缩时、取消和重投失败、后台用户退出和当前用户清理。主机 json-c 的构建目标版本高于本机链接目标，测试正常退出。尚待优化版编译及[真机验收](docs/phase2.md#验收内存扩展)，未测量耗电、温升或帧率。
+完整静态入口已通过 104 项 Python 单元测试、91 个初始化模拟场景、四种语言的设置页、259 项内核源码与边界断言和 690 项读写模型断言。已复核启动完成时先执行 swapon_all 再启动调参脚本。0106 的状态属性缺失时显示无法确认。游戏测试覆盖服务重启、投票缩时、取消和重投失败、后台用户退出和当前用户清理。主机 json-c 的构建目标版本高于本机链接目标，测试正常退出。尚待优化版编译及[真机验收](docs/phase2.md#验收内存扩展)，未测量耗电、温升或帧率。
 
 ## 调度生效检查
 
@@ -203,6 +205,12 @@ R8 两次启动均记录 `schedtune: disabled!`。内核未发现可用的调度
 在 R7 加临时 R8 内核上，系统使用 V415 和 Vulkan 1.1.87，只有 64 位 Vulkan。07:02:44 至 07:02:46 的[独立进程测试](tools/gpu/README.md)分别在 32 位和 64 位加载 V490 和 Vulkan 1.1.128。两边均通过 32 帧着色器逐像素检查和 65,536 字节 Vulkan 写入读回。手机临时文件已移除。尚未证明全局加载、游戏帧率提升或长期稳定性。
 
 [7025332](https://github.com/XueHua-s/pixelos-sagit/commit/7025332) 加入签名 OTA 的 vendor 重建与逐项校验。在 WSL2 通过 13 项图形测试。包含 V490 的合成 ext4 通过，原始 R8 ZIP 被优化版检查识别出旧 HAL。未改变 R8 的验收指纹。
+
+### Vulkan 链接复核
+
+系统编译使用的 LLNDK 接口库原先省略了版本号。独立检查使用实际系统库，两者输入不同。V490 的两套 Vulkan HAL 都引用 5 个带 `LIBNATIVEWINDOW` 版本的 AHardwareBuffer 符号。分别用两个架构的编译期接口库重放，原检查器均返回 2。实际系统库则均返回 0。
+
+[0113](patches/phase5-tuned/0113-nativewindow-version-vendor-stubs.patch) 仅在优化树恢复 `libnativewindow` 的 LLNDK 版本脚本。用同一份 stub.o 和生成的 stub.map 重链接后，两个架构均保留原 55 个导出名称，两次检查均返回 0。未关闭 ELF 检查、改写驱动或增加系统 API。此修改影响优化树内依赖 libnativewindow 的 vendor 链接，须以完整构建和签名镜像复核。
 
 ## 开机动画与电源服务
 

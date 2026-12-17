@@ -17,6 +17,7 @@ wsl -l -v
 
 - WSL2 可见 RAM 与 Swap 合计至少 48 GB。例如物理内存 32 GB 时可在用户目录的 `.wslconfig` 合并下面的设置，给 Windows 留出内存。保存所有 WSL 会话中的工作后才可执行 `wsl --shutdown` 使设置生效。详情见 [WSL 资源配置](https://learn.microsoft.com/windows/wsl/wsl-config)。
 - 每次启动同步前，工作目录所在 ext4 文件系统必须有至少 450 GB **空闲空间**。还要检查 Windows 上承载 VHDX 的实际分区，虚拟盘内的空闲量可能高于宿主盘可用量。两套源码和输出分开保存，保留基线树时调优版仍须有足够空间。若空间不足，先备份再迁移已验收的 `baseline/source` 至另一原生 ext4 卷，保留 `releases/baseline`、验收记录和密钥。不要把源码目录链接至 NTFS。
+- 已完整同步的同一检查点用 `--resume` 离线续建时，预算仍为 450 GB。脚本仅计入该配置 `source/out` 在同一 ext4 上已分配的空间，最多 150 GB，至少要有 300 GB 实际空闲。它校验检查点、同步和源码记录，拒绝重定向的输出目录。其他分支的中间文件不计入。
 - 用户主目录、主控仓、源码、临时文件、输出和密钥均须位于原生 ext4。不要使用 `/mnt/*`、网络盘、特殊字符路径或 root 用户。构建不执行系统清理、强制同步或 Git 重置。
 
 ```ini
@@ -307,7 +308,9 @@ cd ~/pixelos-sagit
 
 `tuned` 以 `checkpoint-phase4-gamemode` 为源码起点，在公共兼容修复后叠加[优化版专用补丁](patches/phase5-tuned/series)。签名前再次检查基线验收记录及两组补丁。源码在 `~/pixelos-17/tuned/source`，发布目录为 `~/pixelos-17/releases/tuned/`，卡刷包为 `PixelOS_sagit-17.0-tuned.zip`。沿用全套基线密钥。使用同样的传输、哈希、设备和 recovery 检查，将路径及 `--profile` 改为 `tuned`。保留基线副本及日志供回退分析。跨版本回退可能无法保留新数据，先核对兼容性并备份。
 
-核对优化版 `release.json` 中含有 0101 至 0112 十二份 `phase5-tuned` 补丁。这一层不进入基线，也不会改变公共补丁的基线验收指纹。当前优化版完整补丁清单指纹为 `49cd6d4ef879a337c558b8a50ba7707d4b83c7114f916e030aeb5f737aaaf1ad`。设置 → 系统 → 内存扩展默认关闭。按[内存验收流程](docs/phase2.md#验收内存扩展)确认状态、开关持久化和重启后的空间释放。优化版第一次试用前另做机外备份。分别检查游戏从性能切到省电、应用退到后台、停止其他用户资料和真正切换用户后的加速与温控恢复。
+核对优化版 `release.json` 中含有 0101 至 0113 十三份 `phase5-tuned` 补丁。这一层不进入基线，也不会改变公共补丁的基线验收指纹。当前优化版完整补丁清单指纹为 `47ca8e3bd9bd2146bcafd5f4f81e857e67b705c7fa1e427f990d11eb14373cf1`。设置 → 系统 → 内存扩展默认关闭。按[内存验收流程](docs/phase2.md#验收内存扩展)确认状态、开关持久化和重启后的空间释放。优化版第一次试用前另做机外备份。分别检查游戏从性能切到省电、应用退到后台、停止其他用户资料和真正切换用户后的加速与温控恢复。
+
+如果日志报告 Vulkan 缺少 `AHardwareBuffer_*@LIBNATIVEWINDOW`，先确认 0113 已应用。按[接口检查说明](tools/gpu/README.md#编译期接口版本)比对 ARM32、ARM64 的生成库和实际运行库。保持 ELF 与未解析符号检查开启。
 
 R8 中 `schedtune: disabled!` 已出现两次。优化版还要检查启动日志中的 `schedtune: sagit local PELT SPC only, no energy model`，并核对两簇实际调速器、负载下的 `sched_boost_cpu` 和频率变化。只有 cgroup 写入成功时仍记为待验证。如果权限阻止跟踪，保留限制记录，维持 SELinux Enforcing。
 
