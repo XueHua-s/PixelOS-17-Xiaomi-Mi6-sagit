@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lossless packaging and independent comparison of the sagit 1797490666 OTA."""
+"""Lossless packaging and independent comparison of verified sagit tuned OTAs."""
 import argparse
 import os
 from pathlib import Path
@@ -13,13 +13,23 @@ from verify_sideload import expected_blocks
 from wsl_release import check_ota, verify_signature
 
 ROM = ota_name("tuned")
-ORIGINAL = "18a0fbdee69fd1721fe93cae331aa5b81b958d826121e495d5adceaea880a8c5"
-LIMIT = 1 << 31
-BLOCK_HASHES = {
-    "boot": "85f501eb7cd7796a56cf05ad96095561a997dbef12cd9cb21dbd3f70737b4e38",
-    "system": "4dc3e204f10b5a6fd20d3bb8e9519eb9a4832d0f36b2815583ebef579a61a1d8",
-    "vendor": "1efe5d567fb3ee12fa00a66bc07054409050022e65fbf2915fcf7d8c52cc0041",
+KNOWN = {
+    # 1797490666 (b50b955)
+    "18a0fbdee69fd1721fe93cae331aa5b81b958d826121e495d5adceaea880a8c5": {
+        "boot": "85f501eb7cd7796a56cf05ad96095561a997dbef12cd9cb21dbd3f70737b4e38",
+        "system": "4dc3e204f10b5a6fd20d3bb8e9519eb9a4832d0f36b2815583ebef579a61a1d8",
+        "vendor": "1efe5d567fb3ee12fa00a66bc07054409050022e65fbf2915fcf7d8c52cc0041",
+    },
+    # 1797508722 (69834f7)
+    "4b0cc868bf2ac70c24a62de8b0e187394b99acd05188a2e1faa050d70a9680a3": {
+        "boot": "85f501eb7cd7796a56cf05ad96095561a997dbef12cd9cb21dbd3f70737b4e38",
+        "system": "9d8c8e0bf69f75712932d593061373e5c6edd2228da24e6c600d0683ed1d4ae4",
+        "vendor": "5c2c7f9444ea80f5f2292963f2661b599c2043de853784b69c696634d6415026",
+    },
 }
+ORIGINAL = "4b0cc868bf2ac70c24a62de8b0e187394b99acd05188a2e1faa050d70a9680a3"
+LIMIT = 1 << 31
+BLOCK_HASHES = KNOWN[ORIGINAL]
 
 
 def metadata_offsets(ota, fields):
@@ -55,7 +65,8 @@ def check_entries(old, new, changed):
                     break
 
 
-def prepare(source, output, part, packed):
+def prepare(source, output, part, packed, hashes=None):
+    expected = BLOCK_HASHES if hashes is None else hashes
     name = part + ".new.dat.br"
     require(packed.is_file() and not packed.is_symlink(), "需要已压缩的常规文件")
     if output.exists() or output.is_symlink():
@@ -73,12 +84,13 @@ def prepare(source, output, part, packed):
                     with src, new.open(item, "w") as dst:
                         shutil.copyfileobj(src, dst, 1 << 20)
         with ZipFile(tmp) as unsigned:
-            require(expected_blocks(unsigned, part, BLOCK_HASHES["boot"])[1] == BLOCK_HASHES[part],
+            require(expected_blocks(unsigned, part, expected["boot"])[1] == expected[part],
                     f"{part} 数据与实机不符，禁止签名")
         os.link(tmp, output)
 
 
-def verify(source, candidate, part, release):
+def verify(source, candidate, part, release, hashes=None):
+    expected_map = BLOCK_HASHES if hashes is None else hashes
     require(candidate.is_file() and not candidate.is_symlink() and candidate.stat().st_size < LIMIT,
             "签名包缺失、为符号链接或超过上限")
     with tempfile.TemporaryDirectory(dir=candidate.parent) as t:
@@ -93,8 +105,8 @@ def verify(source, candidate, part, release):
         metadata_offsets(new, metadata)
         require(new.read("META-INF/com/android/otacert") == (release / "releasekey.x509.pem").read_bytes(),
                 "OTA 证书发生变化")
-        for name, expected in BLOCK_HASHES.items():
-            ranges, actual = expected_blocks(new, name, BLOCK_HASHES["boot"])
+        for name, expected in expected_map.items():
+            ranges, actual = expected_blocks(new, name, expected_map["boot"])
             require(actual == expected, f"{name} 与实机读回结果不符")
             print(name, len(ranges), sum(b - a for a, b in ranges), actual, flush=True)
     print("SHA-256", digest(candidate), "bytes", candidate.stat().st_size)
@@ -109,14 +121,16 @@ def main():
     parser.add_argument("--packed", type=Path, help="Replacement .new.dat.br (prepare only)")
     args = parser.parse_args()
     os.umask(0o077)
-    require(verified_release(args.original, "tuned")[0] == ORIGINAL, "仅接受本次实机验收的签名包")
+    identity = verified_release(args.original, "tuned")[0]
+    require(identity in KNOWN, "仅接受本次实机验收的签名包")
+    hashes = KNOWN[identity]
     source = args.original / ROM
     if args.mode == "prepare":
         require(args.packed is not None, "缺少重新压缩的数据")
-        prepare(source, args.zip, args.part, args.packed)
+        prepare(source, args.zip, args.part, args.packed, hashes)
     else:
         require(args.packed is None, "验证只读取签名 ZIP 本身")
-        verify(source, args.zip, args.part, args.original)
+        verify(source, args.zip, args.part, args.original, hashes)
 
 
 if __name__ == "__main__":

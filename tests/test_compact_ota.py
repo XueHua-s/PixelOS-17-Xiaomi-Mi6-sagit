@@ -70,3 +70,9 @@ class CompactOta(unittest.TestCase):
             for spec in (f"metadata:{offset + 1}:4", f"metadata:{offset}:5", "other:0:4"):
                 with self.subTest(spec=spec), self.assertRaises(ValueError):
                     ota.metadata_offsets(z, {"ota-property-files": spec})
+
+    def test_known_releases_cover_1797490666_and_1797508722(self):
+        self.assertIn("18a0fbdee69fd1721fe93cae331aa5b81b958d826121e495d5adceaea880a8c5", ota.KNOWN)
+        self.assertIn("4b0cc868bf2ac70c24a62de8b0e187394b99acd05188a2e1faa050d70a9680a3", ota.KNOWN)
+        self.assertEqual(ota.ORIGINAL, "4b0cc868bf2ac70c24a62de8b0e187394b99acd05188a2e1faa050d70a9680a3")
+        self.assertEqual(ota.BLOCK_HASHES, ota.KNOWN[ota.ORIGINAL])

@@ -1,6 +1,6 @@
 # PixelOS 17 · 小米 6 优化记录
 
-设备为 sagit，MSM8998、Adreno 540、6 GB RAM。macOS 检查覆盖源代码与宿主模拟。2026-12-17 在 WSL2 完成 [R8 验收和优化版签名](DELIVERY_REPORT.md#优化版-1797490666)。优化版已完成安装、分区读回和[正常重启](DELIVERY_REPORT.md#优化版正常重启)，暂无长期续航和游戏帧率数据。不同阶段应整套取用同名标签，并使用同一批 Phase 5 兼容修复。
+设备为 sagit，MSM8998、Adreno 540、6 GB RAM。macOS 检查覆盖源代码与宿主模拟。2026-12-17 在 WSL2 完成 R8 验收、优化版 `1797490666` 与浏览器修复版 [`1797508722`](DELIVERY_REPORT.md#优化版-1797508722) 构建签名。`1797508722` 直接以公开单包 ZIP 完成保留数据升级、分区读回、Chrome 网页渲染/滚动、沙箱进程验证及两次开机复测，暂无长期续航和游戏帧率数据。不同阶段应整套取用同名标签，并使用同一批 Phase 5 兼容修复。
 
 | 检查点 | 分支 | 新增内容 |
 | --- | --- | --- |
@@ -74,7 +74,13 @@
 - 可选免打扰默认关闭。开启后抑制普通应用提示音、振动与悬浮横幅，保留来电、闹钟、系统、紧急、全屏与前台服务类通知。保持用户原有全局勿扰设置。Wi-Fi 低延迟由系统请求并归因给游戏 UID，实际效果受驱动与系统策略影响。
 - 识别后台 dexopt、Play 服务和商店的部分更新维护 Job。保留前台服务及更高偏好、用户发起和加急任务。组件名混淆或由其他调度器启动的更新可能不受此规则影响。退出后由原调度器重新评估，不停用 Play 服务或推送通道。
 
-### R8 与优化版交付状态
+### 优化版 1797508722：修复原生应用 zygote 浏览器黑屏
+
+- **根因**：Android 17 原生应用 zygote（`system/zygote`，Rust 实现的 `zygote_next`）在为 Chrome / Edge 等浏览器派生沙箱子进程时，会枚举用户空间 capability `0..40`。小米 6 的 Linux 4.4.302 内核仅支持 `0..37`（`libcap` 运行时 `cap_max_bits() == 38`），对 `38..40` 调用 `cap_get_bound` 返回 `-1 / EINVAL`。原代码将该错误视为致命 panic，导致 `zygote-child` `SIGABRT` 退出、浏览器网页渲染进程无法启动（表现为 Chrome 无法预览网页、Edge 黑屏），连接重试并拖慢其他应用启动。
+- **修复**：控制仓 [69834f7](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/69834f75988e4a5436ee70dd2d56dac448476254) 新增 [0114-native-zygote-capability-bounds.patch](patches/phase5-tuned/0114-native-zygote-capability-bounds.patch)（目标工程 `system/zygote`，源码 `zygote/src/child_process.rs`）。补丁查询运行时 `cap::cap_max_bits()`，**仅当** capability 编号超出内核支持范围（`cap >= kernel_bits` 且 `kernel_bits > 0`）且 `PR_CAPBSET_READ` 返回 `EINVAL` 时忽略；内核实际支持的 `0..37` 权限继续逐项检查与收回，其他错误（包括支持范围内的 `EINVAL`）继续 fail-closed 终止，完整保留 Seccomp、UID/GID 切换和 `isolated_app` SELinux 沙箱隔离。
+- **实机验证**：以公开单包 `PixelOS_sagit-17.0-tuned.zip`（`2,139,365,555` 字节，32 份 Phase 5 补丁，指纹 `0a4d80d1…`）从 `1797490666` 保留数据升级，整包验签与三分区块读回全部通过。实机确认 Chrome 正常加载并滚动真实网页、连续 3 次冷启动（`285 / 227 / 228 ms`）及随后拉起设置、哔哩哔哩、Play 商店均无卡顿；Chrome 与 Edge 均拉起 `native_app_zygote` 及 `isolated_app` 沙箱子进程，全过程零崩溃，正常重启复测通过。详见[交付报告 · 优化版 1797508722](DELIVERY_REPORT.md#优化版-1797508722)。
+
+### R8 与优化版 1797490666 历史交付状态
 
 [单文件公开版 1797490666](DELIVERY_REPORT.md#公开下载与校验) 沿用实机验收构建。仅提高 vendor 数据流的 Brotli 压缩率，使用相同密钥重新签名，完整 ZIP 减少 15,751,705 字节。解码后所有待写数据与实机读回一致，安装逻辑和系统配置未变。两次开机记录来自原封装。无需为此重刷。
 

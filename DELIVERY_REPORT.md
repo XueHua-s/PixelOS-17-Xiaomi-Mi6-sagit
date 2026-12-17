@@ -1,10 +1,76 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-17 · Phase 5，优化版已在小米 6 上完成保留数据升级、读回、两次开机和解锁，专项限制见下文。
+2026-12-17 · Phase 5，优化版 `1797508722`（修复 Android 17 原生应用 zygote 在 Linux 4.4 上的浏览器黑屏与启动队列卡顿）已直接以公开单包 ZIP 在小米 6 上完成保留数据升级、分区读回、Chrome 网页渲染与滚动、沙箱进程验证及正常重启复测，专项限制见下文。
 
-R7 的位图传输故障经 0018 修复。R8 通过签名、安装、分区读回、两次启动、桌面、联网、触控、声音及内存回收检查。用户确认数据保留，07:23:46 将验收记录绑定到 R8 签名清单。禁止清除数据或重装 R6。操作者返回后已完成优化版保留数据安装。
+R7 的位图传输故障经 0018 修复。R8 通过签名、安装、分区读回、两次启动、桌面、联网、触控、声音及内存回收检查。用户确认数据保留，07:23:46 将验收记录绑定到 R8 签名清单。禁止清除数据或重装 R6。首个优化版 `1797490666` 已完成保留数据升级，随后定位并修复原生应用 zygote capability 越界问题并交付 `1797508722`。
 
-## 优化版 1797490666
+## 优化版 1797508722
+
+[GitHub Releases](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/tag/pixelos-17-sagit-1797508722) · [新版安装指南](docs/INSTALL.md) · [优化记录](CHANGELOG_OPTIMIZATIONS.md)
+
+**优化版 `1797490666` 直接刷入公开单包 `1797508722` 保留数据升级，整包验签 `244.9s` 通过，安装返回 0，三分区写入数据块逐块读回一致。** 本次实机验证直接使用了公开下载的单包 ZIP（非仅验证未重压原件）。升级时请使用完整 ZIP，保留常驻 Recovery，跳过格式化 Data。
+
+### 公开单包与原始签名文件
+
+[单个完整 ZIP](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797508722/PixelOS_sagit-17.0-tuned.zip) · [安装与回退](docs/INSTALL.md) · [校验表](releases/1797508722/SHA256SUMS) · [发布清单](releases/1797508722/release.json) · [锁定源码](releases/1797508722/manifest.xml)
+
+| 公开单包文件（实机直接刷入） | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `PixelOS_sagit-17.0-tuned.zip` | 2,139,365,555 | `52b6ffcd27da3aab7ddef39ae66705953d78b2f9923ed74dfd8f1295545844ee` |
+| `boot.img` | 16,375,808 | `85f501eb7cd7796a56cf05ad96095561a997dbef12cd9cb21dbd3f70737b4e38` |
+| `recovery.img` | 30,466,048 | `bd53160e771605cb44d656c651dd6684d62d3862b8e22785a8014e47bcd73432` |
+| `manifest.xml` | 295,789 | `408f46a793c04731f7023c5d0bb48c4ee557c7ed438ed1f921a1c064d1f44d7c` |
+| `releasekey.x509.pem` | 1,135 | `3fd82c055b4863953bc76cde7fb0ee486696bd0f2567f16abd8ff7138edbb231` |
+| `release.json` | 10,243 | `35bf6a7ead6e51beed66af2aa72983afaa5fb8df1b7211b7fd1a2b7e1fc25df4` |
+
+| 本地未重压原件（WSL2 `~/pixelos-17/releases/tuned/`） | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `PixelOS_sagit-17.0-tuned.zip` | 2,155,064,959 | `c6a0666663e92c11161370c8a7acf74f3f8803f507765eb1a2c2a4eb700857ac` |
+| `release.json` | 10,076 | `4b0cc868bf2ac70c24a62de8b0e187394b99acd05188a2e1faa050d70a9680a3` |
+
+| 导出副本位置 | 目录 |
+| --- | --- |
+| WSL2 公开单包 | `~/pixelos-17/public-1797508722/` |
+| Windows 导出 | `%USERPROFILE%\sagit-export\tuned-69834f7-35bf6a7ead6e\` |
+| Mac 刷机目录 | `~/sagit-tuned-69834f7-35bf6a7ead6e/` |
+
+原版 `1797490666` 发布目录已自动保留于 WSL2 `~/pixelos-17/releases/tuned-20261217-204041-055075/`，Mac 仍保留 `~/sagit-tuned-b50b955.qaS9MyPu/` 与 R8 `~/sagit-phase1-e616f14.iVUhd5Dp/` 作为回退与比对依据。
+
+### 故障诊断、修复与限速构建
+
+- **问题根因与修复**：`1797490666` 上反馈 Chrome 无法预览网页、Edge 打开黑屏。真机只读探针确认小米 6 的 Linux 4.4.302 内核仅支持 capability `0..37`（`libcap` `cap_max_bits() == 38`），Android 17 原生应用 zygote（`system/zygote/zygote/src/child_process.rs`）枚举用户空间 capability `0..40` 时，对 `38..40` 调用 `cap_get_bound` 返回 `-1 / EINVAL` 并触发 panic，导致 `zygote-child` `SIGABRT`、浏览器沙箱进程无法建立、GPU 通道超时，并拖慢其他应用启动。控制仓 [69834f7](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/69834f75988e4a5436ee70dd2d56dac448476254) 加入 [0114-native-zygote-capability-bounds.patch](patches/phase5-tuned/0114-native-zygote-capability-bounds.patch)，仅在 `cap >= kernel_bits`（且 `kernel_bits > 0`）并收到 `EINVAL` 时忽略，其余所有 capability 权限检查/收回、Seccomp 与 `isolated_app` SELinux 隔离均 fail-closed 保留。
+- **宿主机限速增量构建**：在 WSL2 Ubuntu 24.04 原生 ext4 工作区以 `systemd-run` 瞬态服务 `sagit-build-0114-r2.service`（`User=sagit`，`MemoryHigh=4500M`、`MemoryMax=6G`、`MemorySwapMax=30G` 并在 `m pixelos` 90% 阶段将 Swap 上限临时放宽至 `35G`、`Nice=16`、`CPUQuota=240%`、`IOSchedulingClass=idle`，`taskset -c 2,3,4` 并发 `jobs=2`）运行 `./scripts/build_wsl2.sh tuned --resume --depth=1`。全程物理内存峰值 `4.3G`、Swap 峰值 `29.0G`、0 次 OOM，Windows 宿主机物理空闲内存保持在 `6.3–10.0 GB` 区间。服务耗时 `1h 40min 53s` 以退出码 `0` 完成，日志位于 `~/sagit-logs/tuned-20261217-185338-0114r2/` 与 `~/pixelos-17/tuned/build-20261217-185701.log`。
+- **补丁与单包重签**：源码检查点维持 `010b395`（1,243 个工程锁定清单不变），控制仓为 [69834f7](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/69834f75988e4a5436ee70dd2d56dac448476254)，实际应用 18 份公共补丁 + 14 份优化补丁（共 32 份，`series_sha256` 为 `0a4d80d1dfeff5b7d7d936becbf5dcaad20bd047f6b4bd9bfa8a98bc7998db50`）。为控制单附件小于 2 GiB，在 WSL2 以低优先级无损将 `vendor.new.dat.br` 经 `brotli --quality=10 --lgwin=22` 重压至 `166,342,615` 字节（解码后仍为 `461,832,192` 字节，逐字节 `cmp` 一致），使用低堆上限 Java 参数（`-Xms16m -Xmx384m -XX:ActiveProcessorCount=1 -XX:+UseSerialGC -XX:MaxDirectMemorySize=96m`）和原发布密钥整包重签，结束后立即关闭签名卷并复核状态为 `closed`、无残留构建进程。
+- **双端离线校验**：WSL2 与 Mac 均通过 `compact_ota.py verify`、CMS 整包签名、ZIP CRC、元数据偏移、`e2fsck -fn`（system `961,917/1,310,720` 块，vendor `115,976/212,992` 块）、525 个 64 位 + 539 个 32 位 vendor/ODM ELF 依赖检查、ANT 接收器与原签名 GMS APK 校验、`check_package_upgrade.py`（比对 R8 原有 273 个预装包及新增游戏应用的 SDK 37 签名与 APEX 公钥全部匹配）、以及 `check_upgrade.py` 对 R8 → `1797508722` 和 `1797490666` → `1797508722` 的双路径离线检查（`update-binary` 仍为 `7494fb4a…`）。另从已签名 `system.img` 抽出 `/system/lib64/libzygote.dylib.so`（`fc33f00303bb6cca822cee79444f0223ca20d0178ce7be1e98d97e1928a06008`）确认动态导入 `cap_max_bits`。
+
+### 升级写入范围与真机读回（1797508722）
+
+21:00 经 Fastboot 核验 `product: sagit`、`Device unlocked: true` 后临时引导 `1797508722` Recovery，核对增量号、OTA 证书、4 次 `Enforcing`/`netlink_xperm=1`/`servicemanager`/`vendor.health-recovery`、四分区尺寸、两处 `userdata` F2FS 标识（`10 20 f5 f2`）、空 `misc` 与常驻 Recovery 摘要（`486664c0ee2031b118b9b6a1b9a5d6fe9719978f55678389d19866f5c8dcaf5e`）并归档 `pstore`。21:06 推送公开单包 `PixelOS_sagit-17.0-tuned.zip`（`Total xfer: 1.00x`），Recovery 整包 RSA 验签耗时 `244.9 s`（`result 0`），system 写入 `958,314` 块、vendor 写入 `117,104` 块，`Install completed with status 0.`。重启前由 `scripts/verify_sideload.py` 逐块读回如下，与主机解码期望值全部一致，常驻 Recovery 摘要与 `userdata` F2FS 标识未变：
+
+| 物理分区 | 区段 | 块数 | 实机读回 SHA-256 |
+| --- | ---: | ---: | --- |
+| boot | 1 | 3,998 | `85f501eb7cd7796a56cf05ad96095561a997dbef12cd9cb21dbd3f70737b4e38` |
+| system | 32 | 941,866 | `9d8c8e0bf69f75712932d593061373e5c6edd2228da24e6c600d0683ed1d4ae4` |
+| cust | 7 | 112,752 | `5c2c7f9444ea80f5f2292963f2661b599c2043de853784b69c696634d6415026` |
+
+### 1797508722 浏览器修复与两次开机实测
+
+| 验收项目 | 第 1 次开机（升级后） | 第 2 次开机（正常重启） |
+| --- | --- | --- |
+| 启动 ID | `e591a47f-ef19-42a1-8bef-47dd4bba330f` | `d4bf5fa0-f72f-46b9-b538-246ccc87a90d` |
+| `boot_progress_enable_screen` | `48.001 s` | `23.737 s` |
+| `sys.boot_completed=1` | `49.77 s` | 已完成（稳定运行至 `600.95 s`） |
+| 观察连续运行时长 | `567.70 s`（约 9.5 分钟） | `600.95 s`（约 10.0 分钟） |
+| SELinux / 内核 / ZRAM | `Enforcing` / `4.4.302-perf+` / `3,145,724 KiB` | `Enforcing` / `4.4.302-perf+` / `3,145,724 KiB` |
+| `crash` 缓冲区与关键进程 | 0 崩溃；`zygote64`/`zygote`/`zygote_next`/`system_server`/`surfaceflinger` PID 全程稳定 | 0 崩溃；5 项关键进程 PID 全程稳定，采到 55 个冻结应用 |
+
+- **数据保留**：第 1 次开机解锁后，9 个第三方应用清单及 UID 摘要（`276dffa390d4bd6366060e2f35ee24e93f4f3a7563c3b1b490bc05fa49ad1792`）与升级前逐字节一致，`/data` 继续使用 F2FS 与文件加密，Wi-Fi 联网正常。
+- **Chrome 网页渲染、滚动与沙箱隔离**：两次开机均实测冷启动 Chrome（第 1 次 `552 ms`，第 2 次 `478 ms`），打开真实网页（包括 GitHub 仓库主页与必应搜索页）并执行滑动滚动，截屏人工目视确认正文、图片及滚动后新内容渲染清晰，无黑屏。进程核查确认 `zygote_next` 正常派生 `com.android.chrome_zygote_native`（`u:r:native_app_zygote:s0:c512,c768`）及 `NativeOnlySandboxedProcessService0`（`u:r:isolated_app:s0:c512,c768`）沙箱渲染进程与 `privileged_process0` GPU 进程，原有 `zygote-child` `SIGABRT`、`Failed to check capability bound` 与 GPU 通道超时彻底消失。
+- **Edge 沙箱拉起记录与说明**：第 1 次开机实测冷启动 Edge（`com.microsoft.emmx`，`TotalTime: 2,793 ms`），已进入首次运行向导界面并验证 `zygote_next` 正常派生 `com.microsoft.emmx_zygote_native`（`u:r:native_app_zygote:s0:c512,c768`）以及两个 `isolated_app` 沙箱子进程（`NativeOnlySandboxedProcessService0:edge1` / `edge2`），无崩溃。用户于 21:21 在本机手动卸载了 Edge 并确认无需补装复测，因此 Edge 的网页正文滚动截图未再采集（其与 Chrome 共享同一 `zygote_next` / `NativeOnlySandboxedProcessService0` 路径）。
+- **连续冷启动与启动队列**：第 1 次开机连续 3 次强停并冷启动 Chrome（`WaitTime: 285 / 227 / 228 ms`），每次均正常派生新的 `isolated_app` 沙箱进程；紧随其后冷启动设置（`674 ms`）、哔哩哔哩（`3,048 ms`）与 Play 商店（`1,715 ms`）均迅速打开，无启动队列阻塞。
+- **其余优化项复核**：两次开机 `tools/probe_sagit.py` 均确认双簇 `schedutil`、内核 `schedtune: sagit local PELT SPC only, no energy model`、`Adreno540v2`、`bbr`、`fq_codel`、`use_freezer=true`（5,000 ms 防抖）、`thermal-engine`、`sagit-thermal`、`sagit-game`、`lmkd` 和 `android.hardware.power-service-qti` 运行正常。Android Thermal HAL 仍为 `Ready: false`。
+
+## 优化版 1797490666（历史版本）
 
 [GitHub Releases](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/tag/pixelos-17-sagit-1797490666) · [新版安装指南](docs/INSTALL.md) · [优化记录](CHANGELOG_OPTIMIZATIONS.md)
 

@@ -4,7 +4,7 @@
 
 **顺序不可跳过。** 在 WSL2 构建基线，把基线装到小米 6，亲自确认桌面、Wi-Fi、触控与声音正常，再回到同一 WSL2 工作区确认，最后构建调优版。构建不会自动操作手机。
 
-下载公开优化版 `1797490666` 后，请先阅读[单包安装与回退](docs/INSTALL.md)。构建者可查阅[原始验收步骤](#从-r8-升级与故障回退)。
+下载公开优化版 `1797508722` 后，请先阅读[单包安装与回退](docs/INSTALL.md)。构建者可查阅[原始验收步骤](#从-r8-升级与故障回退)。
 
 主控仓的 `origin` 指向 [XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit)，默认分支为 `seventeen-tuned`，本地基线和优化分支跟踪各自的 origin 分支。`upstream` 指向 [PixelOS-AOSP/android_manifest](https://github.com/PixelOS-AOSP/android_manifest)，本次基于 `seventeen` 的 `f6569165434bab2e0e5b342d043aa873f66515c4`。WSL2 下两套 `.repo/manifests` 是 repo 工具管理的独立检出，其 origin 指向 PixelOS。请保留设备树和内核各自的 LineageOS 来源。
 
@@ -312,7 +312,7 @@ cd ~/pixelos-sagit
 
 `tuned` 以 `checkpoint-phase4-gamemode` 为源码起点，在公共兼容修复后叠加[优化版专用补丁](patches/phase5-tuned/series)。签名前再次检查基线验收记录及两组补丁。源码在 `~/pixelos-17/tuned/source`，发布目录为 `~/pixelos-17/releases/tuned/`，卡刷包为 `PixelOS_sagit-17.0-tuned.zip`。沿用全套基线密钥。使用同样的传输、哈希、设备和 recovery 检查，将路径及 `--profile` 改为 `tuned`。保留基线副本及日志供回退分析。跨版本回退可能无法保留新数据，先核对兼容性并备份。
 
-核对优化版 `release.json` 中含有 0101 至 0113 十三份 `phase5-tuned` 补丁。这一层不进入基线，也不会改变公共补丁的基线验收指纹。当前优化版完整补丁清单指纹为 `47ca8e3bd9bd2146bcafd5f4f81e857e67b705c7fa1e427f990d11eb14373cf1`。设置 → 系统 → 内存扩展默认关闭。按[内存验收流程](docs/phase2.md#验收内存扩展)确认状态、开关持久化和重启后的空间释放。优化版第一次试用前另做机外备份。分别检查游戏从性能切到省电、应用退到后台、停止其他用户资料和真正切换用户后的加速与温控恢复。
+核对优化版 `release.json` 中含有 0101 至 0114 十四份 `phase5-tuned` 补丁（其中 0114 修复 Android 17 原生应用 zygote 在 Linux 4.4 上的 capability 越界崩溃）。这一层不进入基线，也不会改变公共补丁的基线验收指纹。当前优化版（`1797508722`，控制仓 `69834f7`）完整补丁清单指纹为 `0a4d80d1dfeff5b7d7d936becbf5dcaad20bd047f6b4bd9bfa8a98bc7998db50`（旧版 `1797490666` 的 13 份优化补丁指纹为 `47ca8e3bd9bd2146bcafd5f4f81e857e67b705c7fa1e427f990d11eb14373cf1`）。设置 → 系统 → 内存扩展默认关闭。按[内存验收流程](docs/phase2.md#验收内存扩展)确认状态、开关持久化和重启后的空间释放。优化版第一次试用前另做机外备份。分别检查游戏从性能切到省电、应用退到后台、停止其他用户资料和真正切换用户后的加速与温控恢复。
 
 如果日志报告 Vulkan 缺少 `AHardwareBuffer_*@LIBNATIVEWINDOW`，先确认 0113 已应用。按[接口检查说明](tools/gpu/README.md#编译期接口版本)比对 ARM32、ARM64 的生成库和实际运行库。保持 ELF 与未解析符号检查开启。
 
@@ -324,11 +324,11 @@ R8 中 `schedtune: disabled!` 已出现两次。优化版还要检查启动日�
 
 签名前会核对输出文件和 EGL、Vulkan 属性。验证 OTA 签名后，脚本还会按传输表重建 vendor，使用构建机的 `debugfs_static` 独立核对双架构文件、驱动属性和旧 HAL 残留。安装后按[图形回归步骤](tools/gpu/README.md)检查真实加载版本、桌面、图形应用和温控。遇到黑屏或重复崩溃先保留日志，按完整发布包回退流程评估，禁止单刷图形库、盲目降级或清除数据。
 
-### 单文件公开版 1797490666
+### 单文件公开版 1797508722（及历史 1797490666）
 
-GitHub Release 只有一个[可直接安装的 ZIP](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797490666/PixelOS_sagit-17.0-tuned.zip)，公开清单和安装脚本的参数见[安装与回退](docs/INSTALL.md)。实机验收原件保留在原目录。两份 ZIP 的签名身份相同，整包摘要和 `release.json` 摘要不同。用哪份 ZIP 就配哪份清单。
+最新 GitHub Release 只有一个[可直接安装的 ZIP](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797508722/PixelOS_sagit-17.0-tuned.zip)（`2,139,365,555` 字节，SHA-256 `52b6ffcd27da3aab7ddef39ae66705953d78b2f9923ed74dfd8f1295545844ee`），公开清单和安装脚本的参数见[安装与回退](docs/INSTALL.md)。本次实机验收直接刷入了该公开单包，未重压原件保留在 `~/pixelos-17/releases/tuned/`。两份 ZIP 的签名身份相同，整包摘要和 `release.json` 摘要不同。用哪份 ZIP 就配哪份清单。
 
-本次只重新压缩 vendor。下面是在已有实机验收原件、同一发布密钥和已编译工具时复核的步骤。只在 WSL2 的原生 ext4 上执行。已有公开包的维护者可跳过制包和签名，直接用最后的 verify 复核。该工具只接受本次验收原件，输出到新目录，不覆盖旧文件。
+`scripts/compact_ota.py` 同时支持核验 `1797490666` 与 `1797508722` 两版实机原件。下面是在已有原件、同一发布密钥和已编译工具时只重新压缩 vendor 并重签的步骤，只在 WSL2 的原生 ext4 上执行。已有公开包的维护者可跳过制包和签名，直接用最后的 verify 复核。
 
 ```bash
 set -euo pipefail
@@ -364,7 +364,7 @@ nice -n 18 ionice -c3 "$T/prebuilts/jdk/jdk21/linux-x86/bin/java" \
 python3 -B scripts/compact_ota.py verify "$R" vendor "$W/$Z"
 ```
 
-verify 检查 CMS 整包签名、元数据偏移、条目顺序、压缩方式和板端实际读回的写入数据摘要。独立验证公开下载件时，最后一个参数改成下载文件的实际路径，并额外核对[公开版 SHA-256](releases/1797490666/SHA256SUMS)。自行重新签名生成的文件不能沿用其他封装的校验记录。
+verify 检查 CMS 整包签名、元数据偏移、条目顺序、压缩方式和板端实际读回的写入数据摘要。独立验证公开下载件时，最后一个参数改成下载文件的实际路径，并额外核对[公开版 SHA-256](releases/1797508722/SHA256SUMS)（旧版见 [1797490666](releases/1797490666/SHA256SUMS)）。自行重新签名生成的文件不能沿用其他封装的校验记录。
 
 ### 从 R8 升级与故障回退
 
