@@ -27,7 +27,7 @@ Phase 3 标签与纯净基线沿用设备清单指定的 dumpling QKQ1.191014.01
 
 | 项目 | 默认配置与复核重点 |
 | --- | --- |
-| CPU | schedutil、PELT、HMP，关闭 WALT。4.4 的任务结构、调度类和 cgroup 接口缺少完整 Uclamp 支持。采用 cpuset 和 schedtune，后台使用小核，top-app 轻度提升。正常开机触摸加速 60 ms，目标小核 1,248,000 kHz。 |
+| CPU | schedutil、PELT、HMP，关闭 WALT。4.4 的任务结构、调度类和 cgroup 接口缺少完整 Uclamp 支持。cpuset 限制后台使用小核。无能耗模型时，优化版追加 [0111](../DELIVERY_REPORT.md#调度生效检查)，对本地运行的 top-app 任务提供有限的利用率补偿。正常开机触摸加速 60 ms，目标小核 1,248,000 kHz。 |
 | UFS | `/data` 沿用 F2FS。保留单队列 SCSI，内核默认 BFQ，启动脚本对 sda 和 sde 设置 BFQ、关闭 iostats 和 add_random。须确认实际数据盘及运行中的队列。 |
 | TCP | 默认 BBR，保留 CUBIC。使用发送节奏控制、交付速率采样和 fq_codel。真机须核查具体接口队列及 Wi-Fi 和移动网络的吞吐、时延、重传与休眠表现。 |
 | 日志 | [logd 补丁](../patches/phase3-platform/0001-logd-limit-debug-per-app.patch)限制普通应用 UID 的 MAIN 缓冲区 VERBOSE 和 DEBUG 消息。每秒 120 条，最多积累两秒额度，按用户区分，最多记录 512 个 UID。超出预算的低等级消息将丢失。移除 `ro.logd.debug_rate` 或在构建时设为零可关闭。 |
