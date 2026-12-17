@@ -4,6 +4,8 @@
 
 **顺序不可跳过。** 在 WSL2 构建基线，把基线装到小米 6，亲自确认桌面、Wi-Fi、触控与声音正常，再回到同一 WSL2 工作区确认，最后构建调优版。构建不会自动操作手机。
 
+已完成 R8 验收且拿到优化版 `1797490666` 时，直接查看[本次升级与故障回退](#从-r8-升级与故障回退)。
+
 ## 1. 准备 Windows 和 WSL2
 
 管理员 PowerShell 先查环境。已有合格发行版就直接使用。
@@ -319,6 +321,58 @@ R8 中 `schedtune: disabled!` 已出现两次。优化版还要检查启动日�
 首次构建还需从 WSL2 访问 `raw.githubusercontent.com`。脚本在基线通过后按[固定清单](scripts/sagit_graphics.json)下载 16 个 Pixel 2 用户态库。下载缓存位于 `~/pixelos-17/tuned/gpu-cache/`，输入位于优化源码树的 `vendor/xiaomi/msm8998-common/sagit-gpu/`。`--resume` 要求已有完整输入。缺失或摘要异常时停止，排查网络和来源。保留基线 vendor 仓内 40 份原文件，勿复制其他机型的整包、固件或内核。
 
 签名前会核对输出文件和 EGL、Vulkan 属性。验证 OTA 签名后，脚本还会按传输表重建 vendor，使用构建机的 `debugfs_static` 独立核对双架构文件、驱动属性和旧 HAL 残留。安装后按[图形回归步骤](tools/gpu/README.md)检查真实加载版本、桌面、图形应用和温控。遇到黑屏或重复崩溃先保留日志，按完整发布包回退流程评估，禁止单刷图形库、盲目降级或清除数据。
+
+### 从 R8 升级与故障回退
+
+适用于已验收的 sagit R8，增量号 `1797460383`，升级目标 `1797490666`。本机为静态非 A/B 分区，vendor 位于 cust。**使用配套临时 Recovery 传完整 ZIP**。不修改分区表，不刷 super，不覆盖常驻 Recovery，不单刷 boot，不解锁或重新上锁。文件大小和完整哈希见[交付报告](DELIVERY_REPORT.md#优化版-1797490666)。
+
+**先离线复核。** 在负责 USB 连接的 Mac 上执行。不要直接从编译目录取镜像。
+
+```bash
+cd "$HOME/Desktop/Project/pixelos-sagit"
+CURRENT="$HOME/sagit-phase1-e616f14.iVUhd5Dp"
+NEXT="$HOME/sagit-tuned-b50b955.qaS9MyPu"
+CURRENT_SHA256=fb754e8c202360dd83deb9821e53ad3f7d2a2dcb7ac9fa2f86b0c0514b8ec678
+NEXT_SHA256=18a0fbdee69fd1721fe93cae331aa5b81b958d826121e495d5adceaea880a8c5
+(cd "$NEXT" && shasum -a 256 -c SHA256SUMS)
+python3 -B scripts/check_upgrade.py --current "$CURRENT" --target "$NEXT" \
+  --current-id "$CURRENT_SHA256" --target-id "$NEXT_SHA256" --profile tuned
+```
+
+Windows 导出目录为 `%USERPROFILE%\sagit-export\tuned-b50b955-18a0fbdee69f\`。如需重做预装包比对，在 WSL2 主控仓保留两版输出和发布目录，使用包含 [f01f1d7](https://github.com/XueHua-s/pixelos-sagit/commit/f01f1d7409448aa719d86b939e6f153d1a368ce7) 的检查脚本。此脚本仅用公开证书和已编出的工具，在 ext4 临时目录重建两套签名镜像，不操作手机。2026-12-17 已在 1,243 个工程的对应构建上复跑通过。
+
+```bash
+python3 -B scripts/check_package_upgrade.py \
+  --current-id fb754e8c202360dd83deb9821e53ad3f7d2a2dcb7ac9fa2f86b0c0514b8ec678 \
+  --target-id 18a0fbdee69fd1721fe93cae331aa5b81b958d826121e495d5adceaea880a8c5
+```
+
+**到场后分步安装。** 确认手机在手边，新数据已经备份或没有新增待备份数据。逐步核对，任一步不符就停止写入。用本机实际 USB 序列号替换 `SERIAL`。下列命令沿用前面 Mac 终端的变量。
+
+1. 保持 USB 调试已授权，核实当前版和用户数据已解锁，确认 F2FS、固件、启动控制块和实际分区与 R8 验收记录一致。先保存第一轮状态与数据保留标记。按第 3 节核验，不清空用户数据。
+2. 操作者在场时进入 Fastboot，核对产品和解锁状态。只临时引导本次配套的 Recovery。若无法进入，保留 Fastboot 输出，不进行其他写入。
+
+```bash
+python3 -B scripts/flash_sagit.py check --serial SERIAL
+python3 -B scripts/flash_sagit.py recovery --serial SERIAL --profile tuned --release "$NEXT"
+```
+
+3. 在 Recovery 打开 **Advanced → Enable ADB** 或对应的 ADB 开关，回主菜单。按[配套 Recovery 与传包](#配套-recovery-与传包)核验。等终端提示后再点 **Apply update → Apply from ADB**。清单确认值取自 `release.json`，前 12 位为 `18a0fbdee69f`。
+
+```bash
+python3 -B scripts/flash_sagit.py sideload --serial SERIAL --profile tuned --release "$NEXT"
+```
+
+4. 保持连接，确认 Recovery 显示成功和安装返回码为 0。先留在同一次临时 Recovery，恢复 ADB shell 后按分区读回。预期为 boot 3,998 块、system 941,866 块、cust 112,752 块，完整摘要见[升级写入范围](DELIVERY_REPORT.md#升级写入范围)。
+
+```bash
+python3 -B scripts/verify_sideload.py --serial SERIAL --profile tuned \
+  --release "$NEXT" --sha256 "$NEXT_SHA256"
+```
+
+5. 读回一致后重启至系统。记录启动 ID、完成标志、桌面、SELinux、应用与合成标记，核实用户数据和 Wi-Fi、触控、声音。连续观察内存回收与系统进程，复测再次启动。然后验证两种架构的 EGL/Vulkan、游戏档位和恢复、温控、待机与推送。内存扩展先确认默认关闭及 3 GiB ZRAM，经操作者同意后再按[扩展验收流程](docs/phase2.md#验收内存扩展)做启用、重启、关闭、释放复测。
+
+**失败时保留现场。** 传包尚未写入且可确认系统完整时，可退出临时 Recovery 返回 R8。安装已经开始或是否写入不明时，留在 Recovery，保存安装日志和分区读回结果。发生循环启动时用电源和音量下进入 Fastboot，临时引导已核验的配套 Recovery 采集 pstore、pmsg 和首个异常。需要 R8 救援环境时只临时启动 `$CURRENT/recovery.img`，可用上面的 recovery 命令配合 `--profile baseline --release "$CURRENT"`。临时启动本身不会回退系统。禁止重刷 R6、盲刷独立 boot 或格式化。R8 时间戳更早，直接降级可能被拒绝或不兼容新数据。先做机外备份，保留所有日志在本地，优先采用兼容当前数据且重新签名验证的完整修复包。任何需要清除数据的方案都须另行确认。
 
 ## 5. 排查与重试
 

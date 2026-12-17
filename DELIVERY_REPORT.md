@@ -1,14 +1,59 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-17 · Phase 5，R8 基线已安装并通过真机验收，优化版构建中
+2026-12-17 · Phase 5，R8 真机验收通过，优化版已签名，待安装与回归
 
-R7 的位图传输故障经 0018 修复。R8 通过签名、安装、分区读回、两次启动、桌面、联网、触控、声音及内存回收检查。用户确认数据保留，07:23:46 将验收记录绑定到 R8 签名清单。禁止清除数据或重装 R6。优化版尚未交付，勿使用未签名的中间产物。
+R7 的位图传输故障经 0018 修复。R8 通过签名、安装、分区读回、两次启动、桌面、联网、触控、声音及内存回收检查。用户确认数据保留，07:23:46 将验收记录绑定到 R8 签名清单。禁止清除数据或重装 R6。本次只完成优化版的离线交付，未在操作者离开后重启或刷写手机。
+
+## 优化版 1797490666
+
+**已签名并通过离线检查，等待真机安装。** 当前手机最后确认运行 R8（`1797460383`）。升级时请使用完整 ZIP，按保留数据流程操作，保留原 Recovery。操作步骤见[从 R8 升级与故障回退](WINDOWS_BUILD_GUIDE.md#从-r8-升级与故障回退)。
+
+| 位置 | 目录 |
+| --- | --- |
+| Mac | `~/sagit-tuned-b50b955.qaS9MyPu/` |
+| Windows | `%USERPROFILE%\sagit-export\tuned-b50b955-18a0fbdee69f\` |
+| WSL2 | `~/pixelos-17/releases/tuned/` |
+
+三个目录的六个发布文件摘要一致。Mac 和 Windows 另有 `SHA256SUMS`。证书是公钥证书，签名私钥仅在本地加密卷中。签名卷已核实关闭，两个临时构建交换设备已撤销。
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `PixelOS_sagit-17.0-tuned.zip` | 2,155,123,557 | `ff0b943f50a00fe04167d7d19eace7ac23397b4c1e28081bc6692737aebb35dc` |
+| `boot.img` | 16,375,808 | `85f501eb7cd7796a56cf05ad96095561a997dbef12cd9cb21dbd3f70737b4e38` |
+| `manifest.xml` | 295,789 | `408f46a793c04731f7023c5d0bb48c4ee557c7ed438ed1f921a1c064d1f44d7c` |
+| `recovery.img` | 30,466,048 | `481b0ed915e96c16a7063fc058ffcea2252f19281e6ce46e9564d307b39f349f` |
+| `releasekey.x509.pem` | 1,135 | `3fd82c055b4863953bc76cde7fb0ee486696bd0f2567f16abd8ff7138edbb231` |
+| `release.json` | 9,782 | `18a0fbdee69fd1721fe93cae331aa5b81b958d826121e495d5adceaea880a8c5` |
+
+### 编译与验签
+
+源码检查点为 [010b395](https://github.com/XueHua-s/pixelos-sagit/commit/010b395da720b32a61ed34187a5a3d0de5646a59)，发布控制仓为 [b50b955](https://github.com/XueHua-s/pixelos-sagit/commit/b50b9555aeb222dae7638edd43bfd41dd0ca2263)。设备、通用设备和内核分别为 [393b244](https://github.com/XueHua-s/android_device_xiaomi_sagit/commit/393b24467d6f59b09c8c68d30fc84176fb784ddd)、[bb6c98e](https://github.com/XueHua-s/android_device_xiaomi_msm8998-common/commit/bb6c98e2f1348c45efe3234f1d0caf1fd469d80e) 和 [dc94467e](https://github.com/XueHua-s/android_kernel_xiaomi_msm8998/commit/dc94467e3d73e8c1a2167da6846936dc5d1a6815)。1,243 个工程中其余版本与 R8 锁定清单一致。发布记录包含实际选择的 18 份公共补丁和 13 份优化补丁。清单指纹为 `47ca8e3bd9bd2146bcafd5f4f81e857e67b705c7fa1e427f990d11eb14373cf1`。
+
+- 最终一轮日志为 `~/pixelos-17/tuned/build-20261217-142116.log`。复用先前的编译输出，boot、系统、目标文件与打包工具三段耗时分别为 28:48、07:39、04:49。15:10:09（UTC+8）签名完成，15:10:57 独立检查完成，两者均返回 0。系统为 SDK 37、`userdebug`、`release-keys`，安全补丁标识为 2026-12-01。
+- 系统与 Recovery 证书匹配 R8。Windows WSL2 与 Mac 分别复验 CMS 整包签名、ZIP 完整性、升级脚本和内置 boot。独立 boot 与 ZIP 内的 boot 逐字节相同。boot、Recovery 的内核和编译输出 Image.gz-dtb 一致。
+- 依据传输表重建 system 与 vendor，完成文件系统检查。检查覆盖 525 个 64 位和 539 个 32 位 vendor/ODM ELF、BPF 过滤器、电源服务、ANT、GMS、VINTF 和策略文件。vendor 依赖清点不覆盖 `com.android.apex.cts.shim`、`com.android.resolv`、`com.google.android.extservices` 的内部载荷。
+- 确认 16 个 V490 库、双架构 Vulkan 版本符号、3 GiB ZRAM、内存扩展控制器、游戏权限、两档温控、LMKD、logd、ART 与 VSync 参数。原厂 thermal-engine 程序及配置、两种架构的 hwcomposer 与 R8 一致。尚待验证 GPU 的系统级加载、内存扩展读写、实际调频和游戏档位恢复。
+- 对照两套安装清单从签名镜像逐项读取。R8 原有 234 个 APK、12 个 APEX 和 27 个 CAPEX 的包名、声明版本、共享 UID、适用 SDK 的签名均匹配。APEX 公钥及压缩包内层签名相符。[独立复核工具](scripts/check_package_upgrade.py) 从两份签名 ZIP 重建镜像后于 15:21:30 再次验证通过。唯一新增应用为 `org.lineageos.sagit.gamemode`。结果只覆盖系统预装清单，无法据此判断用户私有数据或另行更新的应用状态。
+
+### 升级写入范围
+
+更新程序 SHA-256 与 R8 相同，为 `7494fb4ab8fd4ed16e560d00e747e39204210d5fa808f301efd8a0c3ebe1c7d0`。全量包只更新 boot、system 和 cust，另删除可重建的 `/data/system/package_cache`。两版 `/data` 挂载行完全相同，继续使用 F2FS 和文件加密。无清除或降级标志。仍须确认机外备份、真机分区和现场操作条件。
+
+下表为从签名包预计算的读回目标。每块 4,096 字节，仅计算传输表的 `new` 区段，不计擦除或置零范围。尚未从手机读回优化版。
+
+| 物理分区 | 区段 | 块数 | 预期 SHA-256 |
+| --- | ---: | ---: | --- |
+| boot | 1 | 3,998 | `85f501eb7cd7796a56cf05ad96095561a997dbef12cd9cb21dbd3f70737b4e38` |
+| system | 32 | 941,866 | `4dc3e204f10b5a6fd20d3bb8e9519eb9a4832d0f36b2815583ebef579a61a1d8` |
+| cust | 7 | 112,752 | `1efe5d567fb3ee12fa00a66bc07054409050022e65fbf2915fcf7d8c52cc0041` |
+
+### 构建修复记录
 
 07:23:59 在 WSL2 首次启动调优版，控制仓 [7025332](https://github.com/XueHua-s/pixelos-sagit/commit/7025332)，源码基于 `checkpoint-phase4-gamemode`。使用独立目录 `~/pixelos-17/tuned/source/`，构建并发 5，日志位于 `~/sagit-logs/tuned-20261217-072359-i1nV/`。已核对 1,243 个工程，仅三个设备相关工程切换到优化标签。首次同步时的补丁早于下述三项修复，此轮不能用于刷机。
 
 08:06:10 确认构建图已生成，主动停止初版 bootimage 任务。原构建返回 1，检查脚本因无签名成品退出 13。核实进程退出、工作区锁释放后，08:06:37 以 [352ccec](https://github.com/XueHua-s/pixelos-sagit/commit/352ccec) 在同一优化目录续建。日志在 `~/sagit-logs/tuned-20261217-080637-ACUc/` 和 `~/pixelos-17/tuned/build-20261217-080741.log`。本轮再核对 1,243 个工程和 16 个图形库，实际选中 30 份补丁。 本轮内核和 boot.img 编译耗时 08:55。产物内核与 Image.gz-dtb 的 SHA-256 均为 `c6c57d5308ad90f4a13fa38e89d1420791dcb0bfdbe5ccf4a438c7f38457f6a7`。14:13:45 在系统编译 97% 时因 Vulkan 接口版本检查失败而结束，构建返回 1，独立检查退出 13，无发布成品。
 
-14:19:30 使用 [b50b955](https://github.com/XueHua-s/pixelos-sagit/commit/b50b955) 离线续建，日志位于 `~/sagit-logs/tuned-20261217-141930-jRI6/`。WSL2 记录 352,472,838,144 字节可用空间和本次优化版已分配的 142,384,005,120 字节输出。签名卷重新挂载后已比对 R8 证书。
+14:19:30 使用 [b50b955](https://github.com/XueHua-s/pixelos-sagit/commit/b50b955) 离线续建，日志位于 `~/sagit-logs/tuned-20261217-141930-jRI6/`。WSL2 记录 352,472,838,144 字节可用空间和本次优化版已分配的 142,384,005,120 字节输出。签名卷重新挂载后已比对 R8 证书。14:53:24 和 14:54:13，64 位和 32 位 Vulkan 分别通过 Soong 的 ELF 检查。
 
 [刷机脚本 27d00a9](https://github.com/XueHua-s/pixelos-sagit/commit/27d00a9920b723e3716a2f5ad8b8833bf4007fd1) 的 SHA-256 为 `a1aab4a9d52bed1711a0c31e57b106ca3e5533e04094c2a3fc7c1e0b3cfefbc4`。已用第六套真实签名包验证，脚本会在连接手机前拒绝再次安装。已通过 69 项离线测试，保留只读检查和确认后的临时引导。
 
@@ -190,13 +235,13 @@ WSL2 的独立目录 `~/sagit-logs/r6check.q0Kvmdei` 保存本轮源码、配置
 
 最初六份补丁曾按固定基底叠加、撤销并比对 Git 树。四组策略静态检查通过，三个内核文件在三种开关组合下通过 ARM64 语法检查。后续 [75fb711](https://github.com/XueHua-s/pixelos-sagit/commit/75fb711) 修正状态写入失败后误报，增加游戏投票过期与用户隔离补丁。[352ccec](https://github.com/XueHua-s/pixelos-sagit/commit/352ccec) 更新 0106 并加入 0111 和 0112。加入 0113 后完整清单指纹为 `47ca8e3bd9bd2146bcafd5f4f81e857e67b705c7fa1e427f990d11eb14373cf1`，其中 18 份公共补丁和 0101 至 0113 共 13 份优化补丁适用于本机。
 
-完整静态入口已通过 104 项 Python 单元测试、91 个初始化模拟场景、四种语言的设置页、259 项内核源码与边界断言和 690 项读写模型断言。已复核启动完成时先执行 swapon_all 再启动调参脚本。0106 的状态属性缺失时显示无法确认。游戏测试覆盖服务重启、投票缩时、取消和重投失败、后台用户退出和当前用户清理。主机 json-c 的构建目标版本高于本机链接目标，测试正常退出。尚待优化版编译及[真机验收](docs/phase2.md#验收内存扩展)，未测量耗电、温升或帧率。
+完整静态入口已通过 108 项 Python 单元测试、91 个初始化模拟场景、四种语言的设置页、259 项内核源码与边界断言和 690 项读写模型断言。已复核启动完成时先执行 swapon_all 再启动调参脚本。0106 的状态属性缺失时显示无法确认。游戏测试覆盖服务重启、投票缩时、取消和重投失败、后台用户退出和当前用户清理。主机 json-c 的构建目标版本高于本机链接目标，测试正常退出。签名镜像已核对，尚待[真机验收](docs/phase2.md#验收内存扩展)，未测量耗电、温升或帧率。
 
 ## 调度生效检查
 
 R8 两次启动均记录 `schedtune: disabled!`。内核未发现可用的调度能耗模型，HMP 又筛除了本地无标志的 PELT 更新。优化版原先增加的分组数量无法单独解决这两处条件。[0111](patches/phase5-tuned/0111-sagit-schedtune-spc.patch) 在此机型和配置下为本地正在运行的普通任务提供利用率补偿。保留原调频与限频约束，未启用 EAS 或 `prefer_idle`。
 
-实际 arm64 配置下 5 个调度源文件通过 Clang 检查。主机回放覆盖 901,887 组采样，核对容量边界、多任务、退出和初始化条件。首次真机验证必须区分初始化日志、实际调速器、任务所属分组、频率轨迹及温控限制。尚无优化版真机频率与功耗结果。
+实际 arm64 配置下 5 个调度源文件通过 Clang 检查。主机回放覆盖 901,887 组采样，核对容量边界、多任务、退出和初始化条件。已在签名包内核里确认补偿路径的初始化消息，未取得优化版运行日志。首次真机验证必须区分初始化日志、实际调速器、任务所属分组、频率轨迹及温控限制。尚无优化版真机频率与功耗结果。
 
 ## 优化版图形驱动
 
@@ -210,7 +255,7 @@ R8 两次启动均记录 `schedtune: disabled!`。内核未发现可用的调度
 
 系统编译使用的 LLNDK 接口库原先省略了版本号。独立检查使用实际系统库，两者输入不同。V490 的两套 Vulkan HAL 都引用 5 个带 `LIBNATIVEWINDOW` 版本的 AHardwareBuffer 符号。分别用两个架构的编译期接口库重放，原检查器均返回 2。实际系统库则均返回 0。
 
-[0113](patches/phase5-tuned/0113-nativewindow-version-vendor-stubs.patch) 仅在优化树恢复 `libnativewindow` 的 LLNDK 版本脚本。用同一份 stub.o 和生成的 stub.map 重链接后，两个架构均保留原 55 个导出名称，两次检查均返回 0。未关闭 ELF 检查、改写驱动或增加系统 API。此修改影响优化树内依赖 libnativewindow 的 vendor 链接，须以完整构建和签名镜像复核。
+[0113](patches/phase5-tuned/0113-nativewindow-version-vendor-stubs.patch) 仅在优化树恢复 `libnativewindow` 的 LLNDK 版本脚本。用同一份 stub.o 和生成的 stub.map 重链接后，两个架构均保留原 55 个导出名称，两次检查均返回 0。未关闭 ELF 检查、改写驱动或增加系统 API。此修改影响优化树内依赖 libnativewindow 的 vendor 链接，已通过完整构建和签名镜像复核。两个架构各 5 个带版本的导入均与编译接口库及签名系统库匹配。
 
 ## 开机动画与电源服务
 
@@ -409,11 +454,11 @@ Windows x64 的 WSL2 于 2026-12-16 17:47:55（UTC+8）完成修复版构建和�
 
 ## 逐项验收
 
-左栏列出开发阶段的检查项目。右栏记录基线构建进度和后续真机验收条件。
+中栏为开发与离线检查，右栏区分真机结果与待测项。优化版的验收状态以本报告开头的签名版本记录为准。
 
 | 项目 | Stage A 已检查 | Stage B 结果和待验事项 |
 | --- | --- | --- |
-| 主清单与依赖 | 设备标签、平台 SHA、vendor 引用、HAL 路径、补丁可逆 | 已核对 1,243 个工程、LFS 和 40 个 GPU 文件，并保存发布记录 |
+| 主清单与依赖 | 设备标签、平台 SHA、vendor 引用、HAL 路径、补丁可逆 | 已核对 1,243 个工程、LFS、基线 40 个及优化版 16 个图形文件，并保存发布记录 |
 | 分区与 GMS | 固定分区预算、安装集合、签名脚本的拒绝条件 | R8 物理分区读回匹配，已确认设置完成、GMS 和商店包存在。商店下载流程待专项测试 |
 | 内核与 BPF | Kconfig、ARM64 语法、Binder、旧内核 BPF 分支 | 已链接，待检查 JIT、加载器、网络策略、VPN、跨用户回环限制 |
 | F2FS 与加密 | fstab、fs_mgr、vold、密钥生命周期模型 | R8 验证已有 F2FS、两次解锁、凭据加密存储可用和文件延续。未遍历应用私有数据 |
@@ -428,7 +473,7 @@ Windows x64 的 WSL2 于 2026-12-16 17:47:55（UTC+8）完成修复版构建和�
 | 可选编译参数 | 两份补丁独立、组合与撤销检查，默认未启用 | 对应 LLVM 工具链探测及目标链接 |
 | 游戏与免打扰 | 原生 GameManager、三档、加载期限、Wi-Fi、渲染、通知例外及退出模拟 | 设置入口、档位持久化、驱动响应、来电及异常退出 |
 | 游戏内存与维护 | AMS 白名单、LMKD 额外高水位判断、匿名页限制、JobScheduler 延期 | 微信/QQ、多用户、真实更新组件、dexopt 续跑、后台恢复 |
-| WSL2 与刷机 | 环境门槛、检查点隔离、签名和刷机负例测试 | R8 正式验收已记录。优化版需独立签名校验、刷机和回归 |
+| WSL2 与刷机 | 环境门槛、检查点隔离、签名和刷机负例测试 | R8 正式验收已记录。优化版签名、独立校验和升级预检通过，待安装、读回和回归 |
 
 ## 本机验证
 
@@ -450,4 +495,4 @@ python3 -B tools/verify_tuned.py
 
 ## 尚未关闭的问题
 
-硬件保护阈值、Android 框架温度上报和部分历史闭源组件仍需验证。未加入 767 MHz 或更高的 GPU 档。维持原有 GPU 表和厂商热保护。MGLRU、Uclamp 与全内核 LTO 未启用。GMS 更新按已知作业类别识别，不能保证覆盖所有厂商调度路径。Wi-Fi 低延迟和共享小核上的后台降频均需要实测。已完成 R8 基线验收，优化版尚无整机性能和续航成绩。
+硬件保护阈值、Android 框架温度上报和部分历史闭源组件仍需验证。未加入 767 MHz 或更高的 GPU 档。维持原有 GPU 表和厂商热保护。MGLRU、Uclamp 与全内核 LTO 未启用。GMS 更新按已知作业类别识别，不能保证覆盖所有厂商调度路径。Wi-Fi 低延迟和共享小核上的后台降频均需要实测。已完成 R8 基线验收，优化版尚无整机性能和续航成绩。 优化版尚未安装。下次需操作者在场，先重新核对 R8 的数据备份状态与 USB 授权。
