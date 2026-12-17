@@ -300,6 +300,7 @@ def kernel_regressions():
 def main():
     base.run_checks(CHECKPOINT, platform, "patches/phase4-kernel/check-kernel.sh")
     kernel_regressions()
+    run(sys.executable, "-B", ROOT / "tools/test-native-zygote.py")
     run(sys.executable, "-B", ROOT / "tools/test-game-boost.py")
     power()
     post_boot()

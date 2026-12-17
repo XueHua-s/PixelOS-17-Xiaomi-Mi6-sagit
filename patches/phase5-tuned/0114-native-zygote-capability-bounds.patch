@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sagit Build <sagit-build@localhost>
+Date: Thu, 17 Dec 2026 18:37:00 +0800
+Subject: [PATCH] zygote: handle unsupported bounding-set indices on older kernels
+
+Native app zygotes iterate the Android userspace capability mask. On sagit
+PR_CAPBSET_READ succeeds through CAP_AUDIT_READ (37), then returns EINVAL
+for 38..40. libcap reports 38 kernel capability bits. A panic before the
+native app zygote socket exists stalls other launches during connection
+retries. Ignore EINVAL only beyond the runtime limit. Retain all drops
+and fail on every other error, including EINVAL within that limit.
+---
+ zygote/src/child_process.rs | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/zygote/src/child_process.rs b/zygote/src/child_process.rs
+index f6ec7413f96526a0dc6dd2ade393b30aaea8abde..63e08ffd739aeb102e61d786fa864adcb20ab17a 100644
+--- a/zygote/src/child_process.rs
++++ b/zygote/src/child_process.rs
+@@ -81,10 +81,19 @@ pub(crate) fn re_initialize(
+ 
+     // Drop capabilities bounding set if requested
+     if let Some(cap_bound) = spawn_params.cap_bound {
++        let kernel_bits = cap::cap_max_bits() as u32;
+         for flag in cap_bound.complement().iter() {
+             let cap = Capability::try_from(flag.bits().trailing_zeros()).unwrap();
+-            if cap::cap_within_bound(cap).expect("Failed to check capability bound") {
+-                cap::cap_drop_bound(cap).expect("Failed to drop capability bound");
++            match cap::cap_within_bound(cap) {
++                Ok(true) => cap::cap_drop_bound(cap).expect("Failed to drop capability bound"),
++                Ok(false) => {}
++                // Newer userspace also enumerates capabilities absent on Linux 4.4.
++                // Require both an unsupported index and EINVAL from PR_CAPBSET_READ.
++                Err(cap::CapabilityError::GetCapBoundFailure(errno))
++                    if errno as i32 == libc::EINVAL
++                        && kernel_bits > 0
++                        && cap as u32 >= kernel_bits => {}
++                Err(err) => panic!("Failed to check capability bound: {err:?}"),
+             }
+         }
+     }
+
+base-commit: c24023080df0bdb5988c1e0c641d494574a97c40

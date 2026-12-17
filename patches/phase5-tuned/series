@@ -12,3 +12,4 @@ device/xiaomi/msm8998-common bb6c98e2f1348c45efe3234f1d0caf1fd469d80e 0110-sagit
 kernel/xiaomi/msm8998 dc94467e3d73e8c1a2167da6846936dc5d1a6815 0111-sagit-schedtune-spc.patch
 device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0112-sagit-game-no-replay.patch
 frameworks/native 3e11c2b9ced2443c1a3cfd9d839a6449318e85e6 0113-nativewindow-version-vendor-stubs.patch
+system/zygote c24023080df0bdb5988c1e0c641d494574a97c40 0114-native-zygote-capability-bounds.patch
