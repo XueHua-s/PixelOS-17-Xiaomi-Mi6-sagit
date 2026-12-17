@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Lossless packaging and independent comparison of the sagit 1797490666 OTA."""
+import argparse
+import os
+from pathlib import Path
+import shutil
+import struct
+import tempfile
+from zipfile import ZIP_STORED, ZipFile, ZipInfo
+
+from flash_sagit import digest, ota_name, require, verified_release
+from verify_sideload import expected_blocks
+from wsl_release import check_ota, verify_signature
+
+ROM = ota_name("tuned")
+ORIGINAL = "18a0fbdee69fd1721fe93cae331aa5b81b958d826121e495d5adceaea880a8c5"
+LIMIT = 1 << 31
+BLOCK_HASHES = {
+    "boot": "85f501eb7cd7796a56cf05ad96095561a997dbef12cd9cb21dbd3f70737b4e38",
+    "system": "4dc3e204f10b5a6fd20d3bb8e9519eb9a4832d0f36b2815583ebef579a61a1d8",
+    "vendor": "1efe5d567fb3ee12fa00a66bc07054409050022e65fbf2915fcf7d8c52cc0041",
+}
+
+
+def metadata_offsets(ota, fields):
+    for spec in fields["ota-property-files"].strip().split(","):
+        name, offset, length = spec.split(":")
+        require(name in ("metadata", "metadata.pb"), "未知的 OTA 偏移字段")
+        entry = ota.getinfo("META-INF/com/android/" + name)
+        with open(ota.filename, "rb") as raw:
+            raw.seek(entry.header_offset)
+            local = raw.read(30)
+            offset0 = raw.tell() + sum(struct.unpack("<HH", local[26:30]))
+            require(local[:4] == b"PK\x03\x04" and entry.compress_type == ZIP_STORED
+                    and int(offset) == offset0 and int(length) == entry.file_size,
+                    f"{name} 的实际偏移或长度不符")
+
+
+def check_entries(old, new, changed):
+    require(old.namelist() == new.namelist() and len(new.namelist()) == len(set(new.namelist())),
+            "条目、顺序或唯一性改变")
+    for item in old.infolist():
+        name = item.filename
+        current = new.getinfo(name)
+        require(current.compress_type == item.compress_type, f"{name} 的 ZIP 压缩方法改变")
+        if name == changed:
+            require(current.compress_type == ZIP_STORED and current.file_size < item.file_size,
+                    "需要更小且直接存储的 Brotli 数据")
+            continue
+        with old.open(item) as src, new.open(current) as dst:
+            while True:
+                block = src.read(1 << 20)
+                require(block == dst.read(1 << 20), f"{name} 内容改变")
+                if not block:
+                    break
+
+
+def prepare(source, output, part, packed):
+    name = part + ".new.dat.br"
+    require(packed.is_file() and not packed.is_symlink(), "需要已压缩的常规文件")
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(output)
+    with tempfile.TemporaryDirectory(dir=output.parent) as work:
+        tmp = Path(work) / "unsigned.zip"
+        with ZipFile(source) as old:
+            size = source.stat().st_size - old.getinfo(name).file_size + packed.stat().st_size
+            require(size < LIMIT, f"预计大小 {size} 仍超过单附件上限")
+            with ZipFile(tmp, "x", allowZip64=False, compresslevel=9) as new:
+                for entry in old.infolist():
+                    src = packed.open("rb") if entry.filename == name else old.open(entry)
+                    item = ZipInfo(entry.filename, entry.date_time)
+                    item.compress_type = entry.compress_type
+                    with src, new.open(item, "w") as dst:
+                        shutil.copyfileobj(src, dst, 1 << 20)
+        with ZipFile(tmp) as unsigned:
+            require(expected_blocks(unsigned, part, BLOCK_HASHES["boot"])[1] == BLOCK_HASHES[part],
+                    f"{part} 数据与实机不符，禁止签名")
+        os.link(tmp, output)
+
+
+def verify(source, candidate, part, release):
+    require(candidate.is_file() and not candidate.is_symlink() and candidate.stat().st_size < LIMIT,
+            "签名包缺失、为符号链接或超过上限")
+    with tempfile.TemporaryDirectory(dir=candidate.parent) as t:
+        # Existing signature checker writes signature.der one level above the ZIP directory.
+        path = Path(t) / "check" / ROM
+        path.parent.mkdir()
+        os.link(candidate, path)
+        verify_signature(path, release / "releasekey.x509.pem")
+    with ZipFile(source) as old, ZipFile(candidate) as new:
+        check_entries(old, new, part + ".new.dat.br")
+        metadata = check_ota(new, release)
+        metadata_offsets(new, metadata)
+        require(new.read("META-INF/com/android/otacert") == (release / "releasekey.x509.pem").read_bytes(),
+                "OTA 证书发生变化")
+        for name, expected in BLOCK_HASHES.items():
+            ranges, actual = expected_blocks(new, name, BLOCK_HASHES["boot"])
+            require(actual == expected, f"{name} 与实机读回结果不符")
+            print(name, len(ranges), sum(b - a for a, b in ranges), actual, flush=True)
+    print("SHA-256", digest(candidate), "bytes", candidate.stat().st_size)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("prepare", "verify"))
+    parser.add_argument("original", type=Path, help="Original private tuned release directory")
+    parser.add_argument("part", choices=("system", "vendor"))
+    parser.add_argument("zip", type=Path, help="Unsigned output for prepare, signed input for verify")
+    parser.add_argument("--packed", type=Path, help="Replacement .new.dat.br (prepare only)")
+    args = parser.parse_args()
+    os.umask(0o077)
+    require(verified_release(args.original, "tuned")[0] == ORIGINAL, "仅接受本次实机验收的签名包")
+    source = args.original / ROM
+    if args.mode == "prepare":
+        require(args.packed is not None, "缺少重新压缩的数据")
+        prepare(source, args.zip, args.part, args.packed)
+    else:
+        require(args.packed is None, "验证只读取签名 ZIP 本身")
+        verify(source, args.zip, args.part, args.original)
+
+
+if __name__ == "__main__":
+    main()
