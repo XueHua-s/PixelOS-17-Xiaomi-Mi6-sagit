@@ -1,0 +1,290 @@
+From c3f2e9a5f113d7a0bf29585d4e9534c0b48f25cd Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Fri, 18 Dec 2026 03:35:53 +0800
+Subject: [PATCH] sagit: add Plan B three-tier game profiles, blur/SkiaGL
+ props, and ART tuning
+
+Add enum property vendor.sagit.game.profile (daily/balanced/performance)
+applied by vendor_init with onrestart rollback to daily so games tune
+HMP, policy4 down_rate_limit_us, dual-cluster touch boost, GPU min_freq,
+and bus_split without expanding daemon sysfs privileges. Align daily
+baseline tests, disable A17 background blur, keep SkiaGL HWUI, and
+enable 8/6/4 dex2oat threads.
+---
+ configs/sagit-power/game.cpp       | 15 ++++++++---
+ configs/sagit-power/game.h         |  1 +
+ configs/sagit-power/game_test.cpp  | 19 ++++++++------
+ configs/sagit-power/powerhint.json |  6 ++---
+ configs/sagit-power/sagit-game.rc  | 40 ++++++++++++++++++++++++++++++
+ lineage_sagit.mk                   | 13 ++++++++--
+ sepolicy/property.te               |  1 +
+ sepolicy/property_contexts         |  1 +
+ sepolicy/vendor_sagit_game.te      |  2 ++
+ 9 files changed, 82 insertions(+), 16 deletions(-)
+
+diff --git a/configs/sagit-power/game.cpp b/configs/sagit-power/game.cpp
+index 2342c71dad31cdfff538e7f7bc0b30ad368f9a6a..a674768d594cb2006ca8628d76c177c95b9a22d8 100644
+--- a/configs/sagit-power/game.cpp
++++ b/configs/sagit-power/game.cpp
+@@ -146,10 +146,13 @@ bool nodes(Runtime& device, const Profile* p, bool loading) {
+     return ok;
+ }
+ 
+-bool update(Runtime& device, const char* key, uint64_t value) {
+-    std::string text = std::to_string(value);
++bool updateStr(Runtime& device, const char* key, const std::string& text) {
+     return device.property(key) == text || device.set(key, text);
+ }
++
++bool update(Runtime& device, const char* key, uint64_t value) {
++    return updateStr(device, key, std::to_string(value));
++}
+ }  // namespace
+ 
+ bool parseProfiles(const std::string& text, Profiles& profiles) {
+@@ -219,9 +222,15 @@ bool apply(Runtime& device, const Profiles* profiles, Hint hint, uint64_t now) {
+     bool pulse = device.limitUntil(ok && loading ? end : 0, now);
+     // Never extend the framework deadline. The thermal daemon validates it
+     // independently and automatically returns to daily settings on expiry.
++    const char* profileName = "daily";
++    if (ok && pulse && p) {
++        if (hint.profile == 1) profileName = "balanced";
++        else if (hint.profile == 2) profileName = "performance";
++    }
+     bool ufs = update(device, kUfs, ok && pulse && loading ? p->readAhead : 128);
+     bool thermal = update(device, kThermal, ok && pulse && p && p->gameThermal ? hint.expiry : 0);
+-    return ok && pulse && ufs && thermal;
++    bool sched = updateStr(device, kProfile, profileName);
++    return ok && pulse && ufs && thermal && sched;
+ }
+ 
+ }  // namespace sagit::game
+diff --git a/configs/sagit-power/game.h b/configs/sagit-power/game.h
+index caaf11db733777ca43dec90f314996c68b42fb95..e643accc8bb89bc9338e1f5560770430af444a3c 100644
+--- a/configs/sagit-power/game.h
++++ b/configs/sagit-power/game.h
+@@ -10,6 +10,7 @@ namespace sagit::game {
+ constexpr char kSnapshot[] = "vendor.sagit.game.snapshot";
+ constexpr char kThermal[] = "vendor.sagit.thermal.game_until_ms";
+ constexpr char kUfs[] = "vendor.sagit.game.ufs";
++constexpr char kProfile[] = "vendor.sagit.game.profile";
+ 
+ struct Profile {
+     int topBoost;
+diff --git a/configs/sagit-power/game_test.cpp b/configs/sagit-power/game_test.cpp
+index f73ae6ea1a0517cd3c9997273e8f556fdd98d92b..c004676ee2a4e664cce50aa34e9ad4b4cf5843cb 100644
+--- a/configs/sagit-power/game_test.cpp
++++ b/configs/sagit-power/game_test.cpp
+@@ -9,7 +9,7 @@
+ 
+ using namespace sagit::game;
+ 
+-constexpr Values daily{5, 0, 0, 3, 15, 15, 1};
++constexpr Values daily{10, 1, 0, 3, 15, 15, 0};
+ 
+ class Fake : public Runtime {
+   public:
+@@ -109,18 +109,21 @@ static void testProfiles(const Profiles& profiles) {
+         assert(d.votes == 1);
+         assert(d.values[TopBoost] == p.loadingBoost && d.values[PreferIdle] == 1);
+         assert(d.values[BackBoost] == p.backgroundBoost && d.values[BackCpus] == p.cpuMask);
+-        assert(d.values[Idler] == (id == 3));
++        const char* expectedProfile = id == 1 ? "balanced" : (id == 2 ? "performance" : "daily");
++        assert(d.values[Idler] == 0);
+         assert(d.property(kUfs) == std::to_string(p.readAhead));
+         assert(d.property(kThermal) == (id == 3 ? "0" : "40000"));
++        assert(d.property(kProfile) == expectedProfile);
+         h.expiry += 500;
+         assert(apply(d, &profiles, h, 10000 + p.loadingMs));
+         assert(d.votes == 2 && d.duration == 0);
+-        assert(d.values[TopBoost] == p.topBoost && d.values[PreferIdle] == 0);
++        assert(d.values[TopBoost] == p.topBoost && d.values[PreferIdle] == 1);
+         assert(d.property(kUfs) == "128");
+         assert(d.property(kThermal) == (id == 3 ? "0" : "40500"));
++        assert(d.property(kProfile) == expectedProfile);
+         assert(apply(d, &profiles, h, h.expiry));
+         assert(d.values == daily && d.property(kSnapshot) == "0");
+-        assert(d.property(kThermal) == "0");
++        assert(d.property(kThermal) == "0" && d.property(kProfile) == "daily");
+     }
+ }
+ 
+@@ -132,7 +135,7 @@ static void testRecovery(const Profiles& profiles) {
+     assert(apply(d, &profiles, game, 10000));
+     assert(d.values[BackBoost] == -70 && d.values[SystemCpus] == 7);
+     assert(apply(d, &profiles, {3, 40000, 0}, 11000));
+-    assert(d.values[Idler] == 0 && d.values[TopBoost] == 8);
++    assert(d.values[Idler] == 0 && d.values[TopBoost] == profiles[2].topBoost);
+     assert(apply(d, nullptr, game, 12000));  // missing config on restart
+     assert(d.values == original && d.property(kUfs) == "128" && d.property(kThermal) == "0");
+ 
+@@ -166,7 +169,7 @@ static void testRecovery(const Profiles& profiles) {
+     d.failSnapshot = false;
+     d.failNode = BackBoost;
+     assert(!apply(d, &profiles, game, 10100));
+-    assert(d.property(kUfs) == "128" && d.property(kThermal) == "0");
++    assert(d.property(kUfs) == "128" && d.property(kThermal) == "0" && d.property(kProfile) == "daily");
+     d.failNode = Count;
+     assert(apply(d, &profiles, {}, 11000));  // partial transition then HAL restart
+     assert(d.values == daily);
+@@ -177,7 +180,7 @@ static void testRecovery(const Profiles& profiles) {
+     assert(d.property(kSnapshot) != "0");
+     d.values[Idler] = 0;
+     assert(apply(d, &profiles, {}, 12000));
+-    assert(d.values[TopBoost] == 17 && d.values[Idler] == 1);
++    assert(d.values[TopBoost] == 17 && d.values[Idler] == 0);
+     assert(d.property(kSnapshot) == "0");
+     assert(parseNode(BackCpus, "0-3,6-7") == 207);
+     for (auto bad : {"", "8", "7-2", "2,", "-1", "9-9", "0,,"}) {
+@@ -238,7 +241,7 @@ static void testServiceRestart(const Profiles& profiles) {
+     assert(d.limitUntil(0, 10700));
+     assert(apply(d, &profiles, hal.current("2:40000", 10700), 10700));
+     assert(!d.duration && d.votes == 1 && !d.loadingRemaining(10700));
+-    assert(d.values[TopBoost] == profiles[1].topBoost && d.values[PreferIdle] == 0);
++    assert(d.values[TopBoost] == profiles[1].topBoost && d.values[PreferIdle] == 1);
+     assert(d.property(kUfs) == "128" && d.property(kThermal) == "40000");
+     assert(apply(d, &profiles, hal.current("2:41000", 11500), 11500));
+     assert(!d.duration && d.votes == 1 && d.property(kThermal) == "41000");
+diff --git a/configs/sagit-power/powerhint.json b/configs/sagit-power/powerhint.json
+index 5f05cc327fe5030470d4d1295801fbcb7f428236..6c31e00f9f1196a2bdb1a94e865775d71ce0bcf0 100644
+--- a/configs/sagit-power/powerhint.json
++++ b/configs/sagit-power/powerhint.json
+@@ -1,6 +1,6 @@
+ {
+   "balanced": {
+-    "topAppBoost": 12,
++    "topAppBoost": 15,
+     "backgroundBoost": -35,
+     "backgroundCpuMask": 3,
+     "gameThermal": true,
+@@ -10,7 +10,7 @@
+     "readAheadKb": 256
+   },
+   "performance": {
+-    "topAppBoost": 22,
++    "topAppBoost": 20,
+     "backgroundBoost": -55,
+     "backgroundCpuMask": 1,
+     "gameThermal": true,
+@@ -20,7 +20,7 @@
+     "readAheadKb": 512
+   },
+   "battery": {
+-    "topAppBoost": 6,
++    "topAppBoost": 10,
+     "backgroundBoost": -40,
+     "backgroundCpuMask": 3,
+     "gameThermal": false,
+diff --git a/configs/sagit-power/sagit-game.rc b/configs/sagit-power/sagit-game.rc
+index 443e6e752536cccb1a8b60f04acbcce4e94807fc..c20d2048e6079be08746ef159d8fd360995e3689 100644
+--- a/configs/sagit-power/sagit-game.rc
++++ b/configs/sagit-power/sagit-game.rc
+@@ -7,6 +7,14 @@ service vendor.sagit-game /vendor/bin/sagit-game
+     disabled
+     onrestart write /sys/block/sda/queue/read_ahead_kb 128
+     onrestart write /sys/block/sde/queue/read_ahead_kb 128
++    onrestart write /proc/sys/kernel/sched_upmigrate 65
++    onrestart write /proc/sys/kernel/sched_downmigrate 45
++    onrestart write /proc/sys/kernel/sched_group_upmigrate 85
++    onrestart write /proc/sys/kernel/sched_group_downmigrate 65
++    onrestart write /sys/devices/system/cpu/cpufreq/policy4/schedutil/down_rate_limit_us 30000
++    onrestart write /sys/module/cpu_boost/parameters/input_boost_freq "0:1401600 4:1574400"
++    onrestart write /sys/class/kgsl/kgsl-3d0/devfreq/min_freq 257000000
++    onrestart write /sys/class/kgsl/kgsl-3d0/bus_split 1
+ 
+ on property:sys.boot_completed=1
+     start vendor.sagit-game
+@@ -24,3 +32,35 @@ on property:vendor.sagit.game.ufs=256
+ on property:vendor.sagit.game.ufs=512
+     write /sys/block/sda/queue/read_ahead_kb 512
+     write /sys/block/sde/queue/read_ahead_kb 512
++
++# Plan B: three-tier dynamic scheduling / GPU profile owned by vendor_init.
++# All big-cluster frequencies use verified msm8998 policy4 OPPs.
++on property:vendor.sagit.game.profile=daily
++    write /proc/sys/kernel/sched_upmigrate 65
++    write /proc/sys/kernel/sched_downmigrate 45
++    write /proc/sys/kernel/sched_group_upmigrate 85
++    write /proc/sys/kernel/sched_group_downmigrate 65
++    write /sys/devices/system/cpu/cpufreq/policy4/schedutil/down_rate_limit_us 30000
++    write /sys/module/cpu_boost/parameters/input_boost_freq "0:1401600 4:1574400"
++    write /sys/class/kgsl/kgsl-3d0/devfreq/min_freq 257000000
++    write /sys/class/kgsl/kgsl-3d0/bus_split 1
++
++on property:vendor.sagit.game.profile=balanced
++    write /proc/sys/kernel/sched_upmigrate 55
++    write /proc/sys/kernel/sched_downmigrate 35
++    write /proc/sys/kernel/sched_group_upmigrate 75
++    write /proc/sys/kernel/sched_group_downmigrate 55
++    write /sys/devices/system/cpu/cpufreq/policy4/schedutil/down_rate_limit_us 40000
++    write /sys/module/cpu_boost/parameters/input_boost_freq "0:1401600 4:1728000"
++    write /sys/class/kgsl/kgsl-3d0/devfreq/min_freq 342000000
++    write /sys/class/kgsl/kgsl-3d0/bus_split 1
++
++on property:vendor.sagit.game.profile=performance
++    write /proc/sys/kernel/sched_upmigrate 45
++    write /proc/sys/kernel/sched_downmigrate 30
++    write /proc/sys/kernel/sched_group_upmigrate 65
++    write /proc/sys/kernel/sched_group_downmigrate 45
++    write /sys/devices/system/cpu/cpufreq/policy4/schedutil/down_rate_limit_us 50000
++    write /sys/module/cpu_boost/parameters/input_boost_freq "0:1555200 4:1881600"
++    write /sys/class/kgsl/kgsl-3d0/devfreq/min_freq 414000000
++    write /sys/class/kgsl/kgsl-3d0/bus_split 0
+diff --git a/lineage_sagit.mk b/lineage_sagit.mk
+index 73cff1a6f53193e26ac577aee02ba6f2e98ffb14..feacf6dd505eb646a15d454daab7f186c6c48694 100644
+--- a/lineage_sagit.mk
++++ b/lineage_sagit.mk
+@@ -34,9 +34,18 @@ PRODUCT_PRODUCT_PROPERTIES += \
+     dalvik.vm.systemuicompilerfilter=speed-profile \
+     dalvik.vm.systemservercompilerfilter=speed-profile
+ PRODUCT_SYSTEM_PROPERTIES += \
+-    pm.dexopt.first-boot=speed-profile \
++    pm.dexopt.first-boot=verify \
++    pm.dexopt.install=speed-profile \
++    pm.dexopt.bg-dexopt=speed-profile \
+     pm.dexopt.boot-after-ota=speed-profile \
+-    pm.dexopt.boot-after-mainline-update=speed-profile
++    pm.dexopt.boot-after-mainline-update=speed-profile \
++    dalvik.vm.boot-dex2oat-threads=8 \
++    dalvik.vm.dex2oat-threads=6 \
++    dalvik.vm.image-dex2oat-threads=4 \
++    ro.surface_flinger.supports_background_blur=0 \
++    persist.sys.sf.disable_blurs=1 \
++    debug.hwui.renderer=skiagl \
++    ro.hwui.use_vulkan=false
+ 
+ # The matching logd patch limits verbose/debug MAIN messages per app UID.
+ PRODUCT_SYSTEM_PROPERTIES += ro.logd.debug_rate=120
+diff --git a/sepolicy/property.te b/sepolicy/property.te
+index 9972da9383b3522fc53a3cb3d8a2bc1d5e3fa7a1..d63d4de687f7367934799c701930002e0fe400dc 100644
+--- a/sepolicy/property.te
++++ b/sepolicy/property.te
+@@ -2,3 +2,4 @@ vendor_internal_prop(vendor_sagit_thermal_prop)
+ vendor_internal_prop(vendor_sagit_game_prop)
+ vendor_internal_prop(vendor_sagit_game_snapshot_prop)
+ vendor_internal_prop(vendor_sagit_game_ufs_prop)
++vendor_internal_prop(vendor_sagit_game_profile_prop)
+diff --git a/sepolicy/property_contexts b/sepolicy/property_contexts
+index 5e588e3302c2b281781c2da3dd08ff76933bea96..bfe95046c18e560a1759ab905609c37e56af66f4 100644
+--- a/sepolicy/property_contexts
++++ b/sepolicy/property_contexts
+@@ -2,3 +2,4 @@ vendor.sagit.thermal.game_until_ms  u:object_r:vendor_sagit_thermal_prop:s0 exac
+ vendor.sagit.game.active            u:object_r:vendor_sagit_game_prop:s0 exact string
+ vendor.sagit.game.snapshot          u:object_r:vendor_sagit_game_snapshot_prop:s0 exact string
+ vendor.sagit.game.ufs               u:object_r:vendor_sagit_game_ufs_prop:s0 exact uint
++vendor.sagit.game.profile           u:object_r:vendor_sagit_game_profile_prop:s0 exact enum daily balanced performance
+diff --git a/sepolicy/vendor_sagit_game.te b/sepolicy/vendor_sagit_game.te
+index 593c2163ee5bcf247f147c0756c586c68a2b5280..d9c0dff7aef6eccc243369b9031b2d07af7a469d 100644
+--- a/sepolicy/vendor_sagit_game.te
++++ b/sepolicy/vendor_sagit_game.te
+@@ -13,6 +13,8 @@ set_prop(vendor_sagit_game, vendor_sagit_thermal_prop)
+ # init applies the enumerated UFS values. No block device access is needed.
+ set_prop(vendor_sagit_game, vendor_sagit_game_ufs_prop)
+ get_prop(vendor_init, vendor_sagit_game_ufs_prop)
++set_prop(vendor_sagit_game, vendor_sagit_game_profile_prop)
++get_prop(vendor_init, vendor_sagit_game_profile_prop)
+ 
+ # Keep the idler label specific to its enable switch. Android's domain.te
+ # already grants cgroup open/write. Read back cpusets and schedtune for exit.
+
+base-commit: 393b24467d6f59b09c8c68d30fc84176fb784ddd

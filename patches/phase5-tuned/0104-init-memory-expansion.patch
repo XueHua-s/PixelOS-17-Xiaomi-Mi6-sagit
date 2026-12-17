@@ -1,14 +1,19 @@
-From fc303d10665c5efe0b5d836d234750f45c2f5d6a Mon Sep 17 00:00:00 2001
-From: Sagit Build <sagit-build@localhost>
-Date: Thu, 17 Dec 2026 06:38:14 +0800
-Subject: [PATCH] init: back sagit ZRAM with a verified per-boot encrypted file
- on request
+From 85e99963151a8d0f606f673911eda29833043b1c Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Fri, 18 Dec 2026 03:29:06 +0800
+Subject: [PATCH] init: default to 0 swap on sagit with independent ZRAM and
+ encrypted flash swap
 
-Retry failed status publication on the next boot-completed action without rerunning swap setup or inferring the outcome from disksize.
+Leave ZRAM and flash swap disabled by default (SwapTotal=0) and raise
+extra_free_kbytes=81920 unconditionally. When opted in, independently
+enable pure-RAM LZ4 ZRAM (2/4/6 GiB, prio=100) and/or a verified
+per-boot fscrypt AES-256-XTS F2FS loop swap (2/4/6/8 GiB, prio=10,
+requiring requested + 4 GiB free, no discard), formatting Linux v1
+swap headers in-process and publishing status properties idempotently.
 ---
  init/builtins.cpp   |   3 +-
- init/sagit_memory.h | 181 ++++++++++++++++++++++++++++++++++++++++++++
- 2 files changed, 183 insertions(+), 1 deletion(-)
+ init/sagit_memory.h | 316 ++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 318 insertions(+), 1 deletion(-)
  create mode 100644 init/sagit_memory.h
 
 diff --git a/init/builtins.cpp b/init/builtins.cpp
@@ -34,12 +39,12 @@ index 2e4a3b4dc77c57b9edbc9ed5350aa4f546af409b..191876ee506c0cae6f1cb196f250cea5
  
 diff --git a/init/sagit_memory.h b/init/sagit_memory.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..90f1e6610ed715640ea153094e1bee4581098a29
+index 0000000000000000000000000000000000000000..aac52c2473dbd8eab9fe5346e654e19957361564
 --- /dev/null
 +++ b/init/sagit_memory.h
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,316 @@
 +/*
-+ * Sagit optional memory expansion
++ * Sagit optional memory compression (ZRAM) and encrypted flash swap
 + * SPDX-License-Identifier: Apache-2.0
 + */
 +#pragma once
@@ -52,6 +57,7 @@ index 0000000000000000000000000000000000000000..90f1e6610ed715640ea153094e1bee45
 +#include <sys/ioctl.h>
 +#include <sys/stat.h>
 +#include <sys/statvfs.h>
++#include <sys/swap.h>
 +#include <sys/sysmacros.h>
 +#include <sys/vfs.h>
 +#include <unistd.h>
@@ -71,12 +77,75 @@ index 0000000000000000000000000000000000000000..90f1e6610ed715640ea153094e1bee45
 +namespace android::init::sagit_memory {
 +
 +constexpr int64_t kGiB = INT64_C(1) << 30;
-+constexpr char kStatus[] = "sys.sagit.memory_expand";
-+constexpr char kBacking[] = "/sys/block/zram0/backing_dev";
-+enum class Result { Off, Ready, LowSpace, Error };
++constexpr int64_t kReserveBytes = 4 * kGiB;
++constexpr size_t kPageSize = 4096;
++constexpr int kZramPriority = 100;
++constexpr int kFlashPriority = 10;
++
++constexpr char kZramRequest[] = "persist.sys.sagit.zram_gb";
++constexpr char kZramStatus[] = "sys.sagit.zram_gb";
++constexpr char kFlashRequest[] = "persist.sys.sagit.flash_swap_gb";
++constexpr char kFlashStatus[] = "sys.sagit.flash_swap_state";
++constexpr char kLegacyStatus[] = "sys.sagit.memory_expand";
++constexpr char kExtraFreePath[] = "/proc/sys/vm/extra_free_kbytes";
++constexpr char kExtraFreeValue[] = "81920";
++
++enum class FlashResult { Off, Active, LowSpace, Error };
 +
 +inline bool HasRoom(const struct statvfs& space, uint64_t bytes) {
 +    return space.f_frsize && space.f_bavail >= (bytes - 1) / space.f_frsize + 1;
++}
++
++inline int ParseZramGb(const std::string& value) {
++    if (value == "2") return 2;
++    if (value == "4") return 4;
++    if (value == "6") return 6;
++    return 0;
++}
++
++inline int ParseFlashGb(const std::string& value) {
++    if (value == "2") return 2;
++    if (value == "4") return 4;
++    if (value == "6") return 6;
++    if (value == "8") return 8;
++    return 0;
++}
++
++inline const char* ZramStateString(int gb, bool ok) {
++    if (!ok) return "error";
++    switch (gb) {
++        case 2: return "2";
++        case 4: return "4";
++        case 6: return "6";
++        default: return "0";
++    }
++}
++
++inline const char* FlashStateString(FlashResult result, int gb) {
++    switch (result) {
++        case FlashResult::Off: return "off";
++        case FlashResult::LowSpace: return "low_space";
++        case FlashResult::Error: return "error";
++        case FlashResult::Active:
++            switch (gb) {
++                case 2: return "active_2g";
++                case 4: return "active_4g";
++                case 6: return "active_6g";
++                case 8: return "active_8g";
++                default: return "error";
++            }
++    }
++    return "error";
++}
++
++inline const char* LegacyStateString(FlashResult result) {
++    switch (result) {
++        case FlashResult::Off: return "off";
++        case FlashResult::Active: return "active";
++        case FlashResult::LowSpace: return "low_space";
++        case FlashResult::Error: return "error";
++    }
++    return "error";
 +}
 +
 +// Only allow a new, unlinked file under the directory that Android init
@@ -103,61 +172,127 @@ index 0000000000000000000000000000000000000000..90f1e6610ed715640ea153094e1bee45
 +    return fd.ok() && android::base::WriteStringToFd(value, fd.get());
 +}
 +
-+inline Result Prepare(const std::string& key_path) {
-+    using android::base::unique_fd;
-+    unique_fd dir(open("/data/per_boot", O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
-+    if (!dir.ok() || !CheckDirectory(dir.get(), key_path)) return Result::Error;
-+    struct statvfs space {};
-+    if (fstatvfs(dir.get(), &space) != 0) return Result::Error;
-+    if (!HasRoom(space, 5 * kGiB)) return Result::LowSpace;
++// Format a Linux v1 4 KiB swap header in-process so init neither execs mkswap
++// nor issues extra block ioctls outside init's loop_device allowxperm set.
++inline bool WriteSwapHeader(int fd, int64_t bytes) {
++    if (bytes < static_cast<int64_t>(2 * kPageSize) || (bytes % kPageSize) != 0) return false;
++    const uint64_t pages = static_cast<uint64_t>(bytes) / kPageSize;
++    if (pages - 1 > UINT32_MAX) return false;
++    uint8_t page[kPageSize]{};
++    const uint32_t version = 1;
++    const uint32_t last_page = static_cast<uint32_t>(pages - 1);
++    memcpy(page + 1024, &version, sizeof(version));
++    memcpy(page + 1028, &last_page, sizeof(last_page));
++    uint8_t uuid[16]{0x53, 0x41, 0x47, 0x49, 0x54, 0x53, 0x57, 0x41,
++                     0x50, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36};
++    android::base::unique_fd urandom(open("/dev/urandom", O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
++    if (urandom.ok()) {
++        size_t got = 0;
++        while (got < sizeof(uuid)) {
++            ssize_t n = read(urandom.get(), uuid + got, sizeof(uuid) - got);
++            if (n < 0 && errno == EINTR) continue;
++            if (n <= 0) break;
++            got += static_cast<size_t>(n);
++        }
++    }
++    uuid[6] = static_cast<uint8_t>((uuid[6] & 0x0f) | 0x40);
++    uuid[8] = static_cast<uint8_t>((uuid[8] & 0x3f) | 0x80);
++    memcpy(page + 1036, uuid, sizeof(uuid));
++    memcpy(page + kPageSize - 10, "SWAPSPACE2", 10);
 +
-+    constexpr char name[] = "sagit_zram";
++    size_t written = 0;
++    while (written < sizeof(page)) {
++        ssize_t n = pwrite(fd, page + written, sizeof(page) - written,
++                           static_cast<off_t>(written));
++        if (n < 0 && errno == EINTR) continue;
++        if (n <= 0) return false;
++        written += static_cast<size_t>(n);
++    }
++    return fsync(fd) == 0;
++}
++
++inline bool EnableZram(int gb) {
++    using android::base::unique_fd;
++    std::string size;
++    if (!android::base::ReadFileToString("/sys/block/zram0/disksize", &size) ||
++        (size != "0\n" && size != "0")) {
++        return false;
++    }
++    const int64_t bytes = static_cast<int64_t>(gb) * kGiB;
++    if (!Store("/sys/block/zram0/disksize", std::to_string(bytes))) return false;
++    bool ok = false;
++    {
++        unique_fd dev(open("/dev/block/zram0", O_RDWR | O_CLOEXEC | O_NOFOLLOW));
++        ok = dev.ok() && WriteSwapHeader(dev.get(), bytes);
++    }
++    if (ok) {
++        const int flags = SWAP_FLAG_PREFER | (kZramPriority & SWAP_FLAG_PRIO_MASK);
++        ok = swapon("/dev/block/zram0", flags) == 0;
++    }
++    if (!ok) {
++        if (!Store("/sys/block/zram0/reset", "1")) {
++            PLOG(ERROR) << "sagit zram reset cleanup";
++        }
++    }
++    return ok;
++}
++
++inline FlashResult EnableFlashSwap(const std::string& key_path, int gb) {
++    using android::base::unique_fd;
++    const int64_t bytes = static_cast<int64_t>(gb) * kGiB;
++    const uint64_t required_before = static_cast<uint64_t>(bytes + kReserveBytes);
++
++    unique_fd dir(open("/data/per_boot", O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
++    if (!dir.ok() || !CheckDirectory(dir.get(), key_path)) return FlashResult::Error;
++    struct statvfs space {};
++    if (fstatvfs(dir.get(), &space) != 0) return FlashResult::Error;
++    if (!HasRoom(space, required_before)) return FlashResult::LowSpace;
++
++    constexpr char name[] = "sagit_flash_swap";
 +    unique_fd file(openat(dir.get(), name, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
 +                          0600));
-+    if (!file.ok() || unlinkat(dir.get(), name, 0) != 0) return Result::Error;
-+    if (fallocate(file.get(), 0, 0, kGiB) != 0) {
-+        return errno == ENOSPC ? Result::LowSpace : Result::Error;
++    if (!file.ok() || unlinkat(dir.get(), name, 0) != 0) return FlashResult::Error;
++    if (fallocate(file.get(), 0, 0, bytes) != 0) {
++        return errno == ENOSPC ? FlashResult::LowSpace : FlashResult::Error;
 +    }
 +    struct stat st {};
 +    if (fstat(file.get(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink ||
-+        st.st_size != kGiB || st.st_blocks < kGiB / 512 ||
-+        fstatvfs(dir.get(), &space) != 0) return Result::Error;
-+    if (!HasRoom(space, 4 * kGiB)) return Result::LowSpace;
++        st.st_size != bytes || st.st_blocks < bytes / 512 ||
++        fstatvfs(dir.get(), &space) != 0) {
++        return FlashResult::Error;
++    }
++    if (!HasRoom(space, static_cast<uint64_t>(kReserveBytes))) return FlashResult::LowSpace;
++    if (!WriteSwapHeader(file.get(), bytes)) return FlashResult::Error;
 +
 +    // Linux 4.4 does not have LOOP_CONFIGURE. Never clear an occupied loop.
 +    unique_fd control(open("/dev/loop-control", O_RDWR | O_CLOEXEC | O_NOFOLLOW));
-+    if (!control.ok()) return Result::Error;
++    if (!control.ok()) return FlashResult::Error;
 +    const int id = ioctl(control.get(), LOOP_CTL_GET_FREE, 0);
-+    if (id < 0) return Result::Error;
++    if (id < 0) return FlashResult::Error;
 +    const std::string path = "/dev/block/loop" + std::to_string(id);
 +    unique_fd loop(open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW));
 +    if (!loop.ok() || fstat(loop.get(), &st) != 0 || !S_ISBLK(st.st_mode) ||
 +        major(st.st_rdev) != LOOP_MAJOR || minor(st.st_rdev) != static_cast<unsigned>(id) ||
-+        ioctl(loop.get(), LOOP_SET_FD, file.get()) != 0) return Result::Error;
++        ioctl(loop.get(), LOOP_SET_FD, file.get()) != 0) {
++        return FlashResult::Error;
++    }
 +
 +    struct loop_info64 info {};
 +    info.lo_flags = LO_FLAGS_AUTOCLEAR;
 +    if (ioctl(loop.get(), LOOP_SET_STATUS64, &info) != 0) {
 +        if (ioctl(loop.get(), LOOP_CLR_FD, 0) != 0) PLOG(ERROR) << "sagit loop cleanup";
-+        return Result::Error;
++        return FlashResult::Error;
 +    }
-+    // Closing loop from now on detaches the file unless zram holds it.
-+    if (ioctl(loop.get(), LOOP_SET_BLOCK_SIZE, 4096UL) != 0 ||
-+        ioctl(loop.get(), LOOP_SET_DIRECT_IO, 1UL) != 0 || !Store(kBacking, path)) {
-+        return Result::Error;
++    // Keep loop open across swapon() so LO_FLAGS_AUTOCLEAR holds the binding
++    // until swap claims the bdev, or auto-detaches immediately if swapon fails.
++    if (ioctl(loop.get(), LOOP_SET_BLOCK_SIZE, static_cast<unsigned long>(kPageSize)) != 0 ||
++        ioctl(loop.get(), LOOP_SET_DIRECT_IO, 1UL) != 0) {
++        return FlashResult::Error;
 +    }
-+    return Result::Ready;
-+}
-+
-+inline const char* Status(Result result, bool swapped) {
-+    if (!swapped) return "error";
-+    switch (result) {
-+        case Result::Off: return "off";
-+        case Result::Ready: return "active";
-+        case Result::LowSpace: return "low_space";
-+        case Result::Error: return "error";
-+    }
-+    return "error";
++    // Never pass SWAP_FLAG_DISCARD so preallocated F2FS blocks stay intact.
++    const int flags = SWAP_FLAG_PREFER | (kFlashPriority & SWAP_FLAG_PRIO_MASK);
++    if (swapon(path.c_str(), flags) != 0) return FlashResult::Error;
++    return FlashResult::Active;
 +}
 +
 +inline bool Swapon(android::fs_mgr::Fstab& entries, const std::string& key_ref) {
@@ -174,48 +309,53 @@ index 0000000000000000000000000000000000000000..90f1e6610ed715640ea153094e1bee45
 +        GetProperty("sys.boot_completed", "") != "1" ||
 +        access("/system/bin/recovery", F_OK) == 0) return fs_mgr_swapon_all(entries);
 +
-+    // sys.boot_completed may be published again after a system_server restart.
-+    // Never invoke mkswap on a running device, even if the user changed the switch.
-+    // Init serializes these actions. If publication failed, retry only the
-+    // property write, preserving both the original result and swap outcome.
++    // sys.boot_completed may fire again after a system_server restart. Never
++    // re-run swap setup on the same boot; only retry failed status publication.
 +    struct Pending {
-+        const char* state;
-+        bool swapped;
++        const char* zram;
++        const char* flash;
++        const char* legacy;
++        bool ok;
 +    };
 +    static Pending pending{};
-+    auto publish = [](const char* state, bool swapped) {
-+        if (android::base::SetProperty(kStatus, state)) {
++    auto publish = [](const char* zram, const char* flash, const char* legacy, bool ok) {
++        bool z_ok = !GetProperty(kZramStatus, "").empty() ||
++                    android::base::SetProperty(kZramStatus, zram);
++        bool f_ok = !GetProperty(kFlashStatus, "").empty() ||
++                    android::base::SetProperty(kFlashStatus, flash);
++        bool l_ok = !GetProperty(kLegacyStatus, "").empty() ||
++                    android::base::SetProperty(kLegacyStatus, legacy);
++        if (z_ok && f_ok && l_ok) {
 +            pending = {};
 +        } else {
-+            pending = {state, swapped};
-+            LOG(ERROR) << "Cannot publish sagit expansion state";
++            pending = {zram, flash, legacy, ok};
++            LOG(ERROR) << "Cannot publish sagit memory expansion status";
 +        }
-+        return swapped;
++        return ok;
 +    };
-+    if (!GetProperty(kStatus, "").empty()) {
++    if (!GetProperty(kZramStatus, "").empty() && !GetProperty(kFlashStatus, "").empty()) {
 +        pending = {};
 +        return true;
 +    }
-+    if (pending.state) return publish(pending.state, pending.swapped);
-+    std::string size;
-+    if (!android::base::ReadFileToString("/sys/block/zram0/disksize", &size) ||
-+        (size != "0\n" && size != "0")) {
-+        return publish("error", false);
-+    }
-+    Result result = Result::Off;
-+    if (GetProperty("persist.sys.sagit.memory_expand", "0") == "1") {
-+        result = Prepare("/data" + key_ref);
-+        if (result == Result::Ready) target->zram_size += kGiB;
-+    }
-+    bool swapped = fs_mgr_swapon_all(entries);
-+    target->zram_size = 3 * kGiB;
-+    // Only our freshly installed, inactive device can be reset. The kernel
-+    // refuses reset while in use. Never swapoff, even when the setting changes.
-+    if (!swapped && result == Result::Ready && Store("/sys/block/zram0/reset", "1")) {
-+        result = Result::Error;
-+        swapped = fs_mgr_swapon_all(entries);
-+    }
-+    return publish(Status(result, swapped), swapped);
++    if (pending.zram) return publish(pending.zram, pending.flash, pending.legacy, pending.ok);
++
++    // Raise extra_free_kbytes directly from init before LMKD sees load.
++    Store(kExtraFreePath, kExtraFreeValue);
++
++    const int zram_gb = ParseZramGb(GetProperty(kZramRequest, "0"));
++    const int flash_gb = ParseFlashGb(GetProperty(kFlashRequest, "0"));
++
++    bool zram_ok = true;
++    if (zram_gb > 0) zram_ok = EnableZram(zram_gb);
++
++    FlashResult flash_result = FlashResult::Off;
++    if (flash_gb > 0) flash_result = EnableFlashSwap("/data" + key_ref, flash_gb);
++
++    const char* zram_state = ZramStateString(zram_gb, zram_ok);
++    const char* flash_state = FlashStateString(flash_result, flash_gb);
++    const char* legacy_state = LegacyStateString(flash_result);
++    const bool ok = zram_ok && flash_result != FlashResult::Error;
++    return publish(zram_state, flash_state, legacy_state, ok);
 +}
 +
 +}  // namespace android::init::sagit_memory

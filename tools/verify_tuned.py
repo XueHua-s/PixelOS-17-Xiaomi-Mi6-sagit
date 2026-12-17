@@ -226,17 +226,42 @@ def memory_expansion(kernel, env):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         rc = "rootdir/etc/init.target.rc"
-        for path in (rc, "vendor.prop"):
+        pb = "rootdir/bin/init.qcom.post_boot.sh"
+        for path in (rc, "vendor.prop", pb):
             (root / path).parent.mkdir(exist_ok=True, parents=True)
             (root / path).write_bytes(subprocess.check_output(
                 ["git", "-C", COMMON, "show", common_head + ":" + path]))
-        run("git", "apply", "--whitespace=error-all", directory / name, cwd=root)
-        vulkan = directory / "0110-sagit-vulkan-adreno.patch"
-        run("git", "apply", "--whitespace=error-all", vulkan, cwd=root)
+        common_stack = [
+            directory / name,
+            directory / "0110-sagit-vulkan-adreno.patch",
+            directory / "0116-sagit-thermal-engine-isolation.patch",
+            directory / "0120-sagit-scheduling-io-and-render.patch",
+        ]
+        for p in common_stack:
+            run("git", "apply", "--whitespace=error-all", p, cwd=root)
         props = (root / "vendor.prop").read_text().splitlines()
-        require([s for s in props if s.startswith("ro.hardware.vulkan=")] ==
-                ["ro.hardware.vulkan=adreno"], "wrong Vulkan loader property")
-        lines = (root / rc).read_text().splitlines()
+        for key, value in (
+            ("ro.hardware.vulkan", "adreno"),
+            ("ro.vendor.qti.core_ctl_min_cpu", "4"),
+            ("ro.lmk.use_psi", "true"),
+            ("ro.lmk.use_minfree_levels", "false"),
+            ("ro.lmk.use_new_strategy", "true"),
+            ("ro.lmk.psi_partial_stall_ms", "70"),
+            ("ro.lmk.psi_complete_stall_ms", "400"),
+            ("ro.lmk.thrashing_limit", "50"),
+            ("ro.lmk.thrashing_limit_decay", "25"),
+            ("ro.lmk.thrashing_limit_critical", "150"),
+            ("ro.lmk.filecache_min_kb", "153600"),
+            ("ro.lmk.kill_heaviest_task", "true"),
+            ("ro.lmk.kill_timeout_ms", "100"),
+            ("ro.lmk.swap_free_low_percentage", "15"),
+            ("ro.lmk.swap_util_max", "85"),
+            ("mmd.zram.enabled", "false"),
+        ):
+            require([s for s in props if s.startswith(key + "=")] == [f"{key}={value}"],
+                    f"wrong tuned vendor.prop {key}")
+        rc_text = (root / rc).read_text()
+        lines = rc_text.splitlines()
         order, trigger = [], ""
         for line in lines:
             if not line.strip() or line.lstrip().startswith("#"):
@@ -251,8 +276,104 @@ def memory_expansion(kernel, env):
         completed = "on property:sys.boot_completed=1"
         require(order == [(completed, "swapon_all /vendor/etc/fstab.qcom"),
                           (completed, "start vendor.qcom-post-boot")], "wrong ZRAM init order")
-        run("git", "apply", "--reverse", vulkan, cwd=root)
-        run("git", "apply", "--reverse", "--check", directory / name, cwd=root)
+        # Module 1: thermal-engine disabled on Android boot, preserved on charger.
+        svc_te = rc_text.split("service vendor.thermal-engine ", 1)[1].split("\n\n", 1)[0]
+        require("\n    disabled" in svc_te and "start vendor.thermal-engine" in rc_text,
+                "thermal-engine must be disabled on Android boot and started on charger")
+        # Module 2: big cores brought online BEFORE core_ctl/enable 0, HMP & UFS deadline set.
+        require(rc_text.index("write /sys/devices/system/cpu/cpu7/online 1") <
+                rc_text.index("write /sys/devices/system/cpu/cpu4/core_ctl/enable 0"),
+                "core_ctl disable must follow CPU 4-7 online")
+        for token in (
+            "write /proc/sys/kernel/sched_upmigrate 65",
+            "write /proc/sys/kernel/sched_downmigrate 45",
+            "write /proc/sys/kernel/sched_group_upmigrate 85",
+            "write /proc/sys/kernel/sched_group_downmigrate 65",
+            "write /proc/sys/kernel/sched_init_task_load 30",
+            "write /proc/sys/kernel/sched_spill_load 85",
+            "write /proc/sys/kernel/sched_restrict_cluster_spill 0",
+            "write /dev/stune/top-app/schedtune.boost 10",
+            "write /dev/stune/top-app/schedtune.prefer_idle 1",
+            "write /dev/cpuset/foreground/cpus 0-7",
+            "write /sys/block/sdf/queue/scheduler deadline",
+            "write /sys/block/sda/queue/rq_affinity 2",
+            "write /sys/module/adreno_idler/parameters/adreno_idler_active N",
+        ):
+            require(token in rc_text, f"missing tuned init.target.rc line: {token}")
+        # Simulate tuned init.qcom.post_boot.sh VM profile across 0+0, ZRAM, flash, both, charger.
+        pb_text = (root / pb).read_text()
+        run("sh", "-n", root / pb)
+        vm_block = pb_text[pb_text.index("# The charger-only boot path"):pb_text.index("setprop vendor.post_boot.parsed")]
+        sim = vm_block.replace("/proc/sys/vm/", "./").replace("/proc/swaps", "./swaps")
+        for mode, bootmode, swaps_body, expected_vm in (
+            ("0+0", "normal", "", {"min_free_kbytes": "16384", "page-cluster": "0",
+                                   "swappiness": "0", "vfs_cache_pressure": "100"}),
+            ("zram", "normal", "/dev/block/zram0 partition 2097148 0 100\n",
+             {"min_free_kbytes": "16384", "page-cluster": "0",
+              "swappiness": "60", "vfs_cache_pressure": "50"}),
+            ("flash", "normal", "/dev/block/loop17 partition 4194300 0 10\n",
+             {"min_free_kbytes": "16384", "page-cluster": "0",
+              "swappiness": "35", "vfs_cache_pressure": "50"}),
+            ("both", "normal",
+             "/dev/block/zram0 partition 2097148 0 100\n/dev/block/loop17 partition 4194300 0 10\n",
+             {"min_free_kbytes": "16384", "page-cluster": "0",
+              "swappiness": "35", "vfs_cache_pressure": "50"}),
+            ("charger", "charger", "", {}),
+        ):
+            with tempfile.TemporaryDirectory() as vmtmp:
+                vt = Path(vmtmp)
+                (vt / "swaps").write_text("Filename Type Size Used Priority\n" + swaps_body)
+                stub = f"getprop() {{ printf '%s\\n' {bootmode}; }}\n" + sim
+                run("sh", "-eu", "-c", stub, cwd=vt)
+                got = {f.name: f.read_text().strip() for f in vt.iterdir() if f.name != "swaps"}
+                require(got == expected_vm, f"bad tuned VM profile for {mode}: {got} != {expected_vm}")
+        for p in reversed(common_stack):
+            run("git", "apply", "--reverse", p, cwd=root)
+    # Verify Module 1 + 2 kernel patches (0115, 0118) and vendor perf-hal patch (0119).
+    with tempfile.TemporaryDirectory() as ktmp:
+        kr = Path(ktmp)
+        khead = base.git(KERNEL, "rev-parse", CHECKPOINT + "^{commit}")
+        for rel in ("arch/arm64/configs/sagit_defconfig", "drivers/devfreq/adreno_idler.c",
+                    "arch/arm/boot/dts/qcom/msm8998.dtsi", "drivers/cpufreq/sagit_thermal_vote.c"):
+            (kr / rel).parent.mkdir(parents=True, exist_ok=True)
+            (kr / rel).write_bytes(subprocess.check_output(["git", "-C", KERNEL, "show", f"{khead}:{rel}"]))
+        for name_k in ("0115-sagit-thermal-no-early-hotplug.patch", "0118-sagit-kernel-io-and-idler.patch"):
+            run("git", "apply", "--whitespace=error-all", directory / name_k, cwd=kr)
+        dtsi = (kr / "arch/arm/boot/dts/qcom/msm8998.dtsi").read_text()
+        require("qcom,therm-reset-temp = <115>;" in dtsi and
+                "qcom,core-limit-temp = <105>;" in dtsi and
+                "qcom,hotplug-temp = <105>;" in dtsi, "wrong msm_thermal DTS thresholds")
+        require("module_param_cb(little_max_khz," in (kr / "drivers/cpufreq/sagit_thermal_vote.c").read_text(),
+                "missing little_max_khz vote")
+        require("static bool adreno_idler_active = false;" in (kr / "drivers/devfreq/adreno_idler.c").read_text(),
+                "adreno_idler must default off")
+        kcfg = (kr / "arch/arm64/configs/sagit_defconfig").read_text().splitlines()
+        require("CONFIG_IOSCHED_DEADLINE=y" in kcfg and "CONFIG_DEFAULT_DEADLINE=y" in kcfg and
+                "CONFIG_DEFAULT_BFQ=y" not in kcfg, "deadline must be default I/O scheduler")
+    # Verify patched SEPolicy (0117 + 0121) against all 4 neverallow matrices.
+    import check_policy
+    import shutil
+    with tempfile.TemporaryDirectory() as ptmp:
+        pr = Path(ptmp)
+        sagit_head = base.git(SAGIT, "rev-parse", CHECKPOINT + "^{commit}")
+        s_copy = pr / "sagit"
+        shutil.copytree(SAGIT / "sepolicy", s_copy / "sepolicy")
+        for p_name in ("0117-sagit-thermal-near-unthrottled.patch", "0121-sagit-game-plan-b-profiles.patch"):
+            run("git", "apply", "--whitespace=error-all", "--include=sepolicy/*",
+                directory / p_name, cwd=s_copy)
+        dev_root = pr / "devices"
+        shutil.copytree(COMMON / "sepolicy", dev_root / "msm8998-common/sepolicy")
+        shutil.copytree(s_copy / "sepolicy", dev_root / "sagit/sepolicy")
+        orig_devices = check_policy.DEVICES
+        try:
+            check_policy.DEVICES = dev_root
+            for variant in ("user", "userdebug"):
+                for flag in ("false", "true"):
+                    b_pol, d_pol = check_policy.expand(variant, flag)
+                    check_policy.screen(b_pol, d_pol)
+        finally:
+            check_policy.DEVICES = orig_devices
+    print("Tuned Phase 5 thermal, scheduling, VM, perf-hal, and SEPolicy overlays passed.")
     run(sys.executable, "-B", checks / "check.py")
     run(sys.executable, "-B", checks / "check_memory_settings.py")
     run(sys.executable, "-B", checks / "check-zram-writeback.py", kernel,

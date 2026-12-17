@@ -1,199 +1,495 @@
-From 6f22a6224a2a492a0b7bddc487510d51cfb9e407 Mon Sep 17 00:00:00 2001
-From: Sagit Build <sagit-build@localhost>
-Date: Thu, 17 Dec 2026 07:34:28 +0800
-Subject: [PATCH] Settings: expose memory expansion and distinguish a missing
- boot status
+From 993661a0e21b4f9083f251e2abf202e9e34f49cb Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Fri, 18 Dec 2026 03:29:07 +0800
+Subject: [PATCH] Settings: independent ZRAM compression and encrypted flash
+ swap controls
 
-Keep the primary user switch opt-in on both System dashboard layouts. Verify the property write and available space before enabling. Report an absent or pending boot status as unknown even when the persisted request is off.
+Replace the single toggle with one System entry opening
+SagitMemoryExpansionSettings, offering independent Memory compression
+(Off / 2 / 4 / 6 GB) and Flash expansion (Off / 2 / 4 / 6 / 8 GB)
+selectors with live/pending status, requested+4 GiB space validation,
+and full en/zh-rCN/zh-rHK/zh-rTW localization.
 ---
- res/values-zh-rCN/sagit_memory_expansion.xml  |  16 ++
- res/values-zh-rHK/sagit_memory_expansion.xml  |  16 ++
- res/values-zh-rTW/sagit_memory_expansion.xml  |  16 ++
- res/values/sagit_memory_expansion.xml         |  16 ++
+ res/values-zh-rCN/sagit_memory_expansion.xml  |  35 ++++
+ res/values-zh-rHK/sagit_memory_expansion.xml  |  35 ++++
+ res/values-zh-rTW/sagit_memory_expansion.xml  |  35 ++++
+ res/values/sagit_memory_expansion.xml         |  35 ++++
+ res/xml/sagit_memory_expansion_settings.xml   |  27 +++
  res/xml/system_dashboard_fragment.xml         |   7 +
  res/xml/system_dashboard_fragment_desktop.xml |   7 +
- ...itMemoryExpansionPreferenceController.java | 141 ++++++++++++++++++
- 7 files changed, 219 insertions(+)
+ .../core/gateway/SettingsGateway.java         |   2 +
+ .../SagitFlashSwapPreferenceController.java   | 157 ++++++++++++++++++
+ ...itMemoryExpansionPreferenceController.java | 121 ++++++++++++++
+ .../system/SagitMemoryExpansionSettings.java  |  32 ++++
+ .../system/SagitZramPreferenceController.java | 135 +++++++++++++++
+ 12 files changed, 628 insertions(+)
  create mode 100644 res/values-zh-rCN/sagit_memory_expansion.xml
  create mode 100644 res/values-zh-rHK/sagit_memory_expansion.xml
  create mode 100644 res/values-zh-rTW/sagit_memory_expansion.xml
  create mode 100644 res/values/sagit_memory_expansion.xml
+ create mode 100644 res/xml/sagit_memory_expansion_settings.xml
+ create mode 100644 src/com/android/settings/system/SagitFlashSwapPreferenceController.java
  create mode 100644 src/com/android/settings/system/SagitMemoryExpansionPreferenceController.java
+ create mode 100644 src/com/android/settings/system/SagitMemoryExpansionSettings.java
+ create mode 100644 src/com/android/settings/system/SagitZramPreferenceController.java
 
 diff --git a/res/values-zh-rCN/sagit_memory_expansion.xml b/res/values-zh-rCN/sagit_memory_expansion.xml
 new file mode 100644
-index 0000000000000000000000000000000000000000..fd4974688cfed1fb731dd78e189d568791c932b1
+index 0000000000000000000000000000000000000000..3d264ff4e66741c2118ace247e39281b393f9e39
 --- /dev/null
 +++ b/res/values-zh-rCN/sagit_memory_expansion.xml
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,35 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!-- SPDX-License-Identifier: Apache-2.0 -->
 +<resources>
 +    <string name="sagit_memory_expansion_title">内存扩展</string>
-+    <string name="sagit_memory_expansion_off">至少需要 5 GiB 可用空间。开启并重启后，将使用 1 GiB 存储空间扩展内存。速度低于物理内存，且会增加闪存写入。</string>
-+    <string name="sagit_memory_expansion_starting">重启后开启内存扩展。请保留至少 5 GiB 可用空间。</string>
-+    <string name="sagit_memory_expansion_active">正在使用 1 GiB 存储空间。关闭并重启后可释放这部分空间。</string>
-+    <string name="sagit_memory_expansion_stopping">内存扩展仍在运行。重启后将关闭并释放 1 GiB 空间。</string>
-+    <string name="sagit_memory_expansion_low_space">启动时空间不足，内存扩展未生效。请确保至少有 5 GiB 可用空间，然后重启重试。</string>
-+    <string name="sagit_memory_expansion_failed">内存扩展启动失败。可重启重试，或关闭并重启以释放预留空间。</string>
-+    <string name="sagit_memory_expansion_cleanup">已选择关闭内存扩展。存储出现错误，请重启以释放预留空间。</string>
-+    <string name="sagit_memory_expansion_unknown">无法确认当前状态。重启后将应用所选设置。</string>
-+    <string name="sagit_memory_expansion_need_space">至少需要 5 GiB 可用的内部存储空间才能开启内存扩展。</string>
++    <string name="sagit_memory_expansion_option_off">关闭</string>
++    <string name="sagit_memory_expansion_option_gb">%1$d GB</string>
++    <string name="sagit_memory_expansion_summary_off">已关闭</string>
++    <string name="sagit_memory_expansion_summary_zram">内存压缩 %1$d GB</string>
++    <string name="sagit_memory_expansion_summary_flash">闪存扩展 %1$d GB</string>
++    <string name="sagit_memory_expansion_summary_both">内存压缩 %1$d GB + 闪存扩展 %2$d GB</string>
++    <string name="sagit_memory_expansion_summary_pending">%1$s（重启后生效）</string>
++    <string name="sagit_memory_expansion_summary_unknown">无法确认当前状态，重启后将应用所选设置</string>
++    <string name="sagit_memory_expansion_zram_title">内存压缩（ZRAM）</string>
++    <string name="sagit_memory_expansion_zram_off">已关闭。纯内存 LZ4 压缩，不写入 UFS 闪存；更改后需重启生效。</string>
++    <string name="sagit_memory_expansion_zram_active">已生效：%1$d GB（纯内存 LZ4 压缩，无闪存写入）。</string>
++    <string name="sagit_memory_expansion_zram_starting">当前未开启。重启后将启用 %1$d GB 内存压缩。</string>
++    <string name="sagit_memory_expansion_zram_changing">当前已生效：%1$d GB。重启后将切换为 %2$d GB。</string>
++    <string name="sagit_memory_expansion_zram_stopping">当前已生效：%1$d GB。重启后将关闭内存压缩。</string>
++    <string name="sagit_memory_expansion_zram_failed">内存压缩启动失败。可重启重试，或选择关闭后重启。</string>
++    <string name="sagit_memory_expansion_zram_unknown">无法确认当前状态。重启后将应用所选设置。</string>
++    <string name="sagit_memory_expansion_flash_title">闪存扩展</string>
++    <string name="sagit_memory_expansion_flash_off">已关闭。使用每启动独立加密的 UFS 存储扩展内存（需保留所选容量 + 4 GiB 可用空间）。速度低于物理内存，且会增加闪存写入。</string>
++    <string name="sagit_memory_expansion_flash_active">已生效：%1$d GB 加密闪存扩展。关闭并重启后空间会自动彻底回收。</string>
++    <string name="sagit_memory_expansion_flash_starting">当前未开启。重启后将启用 %1$d GB 闪存扩展（请保留至少 %2$d GiB 可用空间）。</string>
++    <string name="sagit_memory_expansion_flash_changing">当前已生效：%1$d GB。重启后将切换为 %2$d GB（请保留至少 %3$d GiB 可用空间）。</string>
++    <string name="sagit_memory_expansion_flash_stopping">当前已生效：%1$d GB。重启后将关闭并自动回收 %1$d GB 存储空间。</string>
++    <string name="sagit_memory_expansion_flash_low_space">启动时空间不足，闪存扩展未生效。请至少保留 %1$d GiB 可用空间，然后重启重试。</string>
++    <string name="sagit_memory_expansion_flash_failed">闪存扩展启动失败。可重启重试，或关闭并重启以释放空间。</string>
++    <string name="sagit_memory_expansion_flash_cleanup">已选择关闭闪存扩展。存储出现错误，请重启以释放预留空间。</string>
++    <string name="sagit_memory_expansion_flash_unknown">无法确认当前状态。重启后将应用所选设置。</string>
++    <string name="sagit_memory_expansion_need_space">开启 %2$d GB 闪存扩展至少需要 %1$d GiB 可用内部存储空间。</string>
 +    <string name="sagit_memory_expansion_save_failed">无法保存内存扩展设置，请重试。</string>
 +    <string name="sagit_memory_expansion_unavailable">无法读取内存扩展设置，请重新打开“设置”后重试。</string>
++    <string name="sagit_memory_expansion_footer">两项开关默认均关闭，修改后需重启生效。内存压缩（ZRAM）仅使用物理内存进行 LZ4 压缩，不写入闪存；闪存扩展会在每次开机创建独立加密的 UFS 交换文件，速度低于物理内存且会增加闪存写入，要求剩余空间不少于“所选容量 + 4 GiB”，关闭重启后自动回收全部空间。两项可独立或同时开启。</string>
 +</resources>
 diff --git a/res/values-zh-rHK/sagit_memory_expansion.xml b/res/values-zh-rHK/sagit_memory_expansion.xml
 new file mode 100644
-index 0000000000000000000000000000000000000000..dda5aa95ff078e058d96c370f4029de3144790f5
+index 0000000000000000000000000000000000000000..76321c70ad41bf64cde92c1838e93c6865d46696
 --- /dev/null
 +++ b/res/values-zh-rHK/sagit_memory_expansion.xml
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,35 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!-- SPDX-License-Identifier: Apache-2.0 -->
 +<resources>
 +    <string name="sagit_memory_expansion_title">記憶體擴充</string>
-+    <string name="sagit_memory_expansion_off">至少需要 5 GiB 可用空間。開啟並重新啟動後，會使用 1 GiB 儲存空間擴充記憶體。速度較實體記憶體慢，亦會增加快閃記憶體的寫入量。</string>
-+    <string name="sagit_memory_expansion_starting">重新啟動後便會開啟記憶體擴充。請保留至少 5 GiB 可用空間。</string>
-+    <string name="sagit_memory_expansion_active">正在使用 1 GiB 儲存空間。關閉並重新啟動後即可釋放空間。</string>
-+    <string name="sagit_memory_expansion_stopping">記憶體擴充仍在運作。重新啟動後便會關閉並釋放 1 GiB 空間。</string>
-+    <string name="sagit_memory_expansion_low_space">啟動時空間不足，記憶體擴充未生效。請確保至少有 5 GiB 可用空間，然後重新啟動再試。</string>
-+    <string name="sagit_memory_expansion_failed">記憶體擴充啟動失敗。請重新啟動再試，或關閉並重新啟動以釋放預留空間。</string>
-+    <string name="sagit_memory_expansion_cleanup">已選擇關閉記憶體擴充。儲存空間發生錯誤，請重新啟動以釋放預留空間。</string>
-+    <string name="sagit_memory_expansion_unknown">無法確認目前狀態。重新啟動後便會套用所選設定。</string>
-+    <string name="sagit_memory_expansion_need_space">至少需要 5 GiB 可用的內部儲存空間，才可開啟記憶體擴充。</string>
++    <string name="sagit_memory_expansion_option_off">關閉</string>
++    <string name="sagit_memory_expansion_option_gb">%1$d GB</string>
++    <string name="sagit_memory_expansion_summary_off">已關閉</string>
++    <string name="sagit_memory_expansion_summary_zram">記憶體壓縮 %1$d GB</string>
++    <string name="sagit_memory_expansion_summary_flash">快閃記憶體擴充 %1$d GB</string>
++    <string name="sagit_memory_expansion_summary_both">記憶體壓縮 %1$d GB + 快閃記憶體擴充 %2$d GB</string>
++    <string name="sagit_memory_expansion_summary_pending">%1$s（重新啟動後生效）</string>
++    <string name="sagit_memory_expansion_summary_unknown">無法確認目前狀態，重新啟動後套用所選設定</string>
++    <string name="sagit_memory_expansion_zram_title">記憶體壓縮（ZRAM）</string>
++    <string name="sagit_memory_expansion_zram_off">已關閉。純記憶體 LZ4 壓縮，不會寫入快閃記憶體；更改後須重新啟動生效。</string>
++    <string name="sagit_memory_expansion_zram_active">已生效：%1$d GB（純記憶體 LZ4 壓縮，無快閃記憶體寫入）。</string>
++    <string name="sagit_memory_expansion_zram_starting">目前未開啟。重新啟動後會啟用 %1$d GB 記憶體壓縮。</string>
++    <string name="sagit_memory_expansion_zram_changing">目前已生效：%1$d GB。重新啟動後會切換為 %2$d GB。</string>
++    <string name="sagit_memory_expansion_zram_stopping">目前已生效：%1$d GB。重新啟動後會關閉記憶體壓縮。</string>
++    <string name="sagit_memory_expansion_zram_failed">記憶體壓縮啟動失敗。請重新啟動再試，或關閉後重新啟動。</string>
++    <string name="sagit_memory_expansion_zram_unknown">無法確認目前狀態。重新啟動後會套用所選設定。</string>
++    <string name="sagit_memory_expansion_flash_title">快閃記憶體擴充</string>
++    <string name="sagit_memory_expansion_flash_off">已關閉。使用每次開機獨立加密的 UFS 儲存空間擴充記憶體（須保留所選容量 + 4 GiB 可用空間）。速度較實體記憶體慢，亦會增加快閃記憶體寫入量。</string>
++    <string name="sagit_memory_expansion_flash_active">已生效：%1$d GB 加密快閃記憶體擴充。關閉並重新啟動後會自動釋放空間。</string>
++    <string name="sagit_memory_expansion_flash_starting">目前未開啟。重新啟動後會啟用 %1$d GB 快閃記憶體擴充（請保留至少 %2$d GiB 可用空間）。</string>
++    <string name="sagit_memory_expansion_flash_changing">目前已生效：%1$d GB。重新啟動後會切換為 %2$d GB（請保留至少 %3$d GiB 可用空間）。</string>
++    <string name="sagit_memory_expansion_flash_stopping">目前已生效：%1$d GB。重新啟動後會關閉並自動釋放 %1$d GB 空間。</string>
++    <string name="sagit_memory_expansion_flash_low_space">啟動時空間不足，快閃記憶體擴充未生效。請確保至少有 %1$d GiB 可用空間，然後重新啟動再試。</string>
++    <string name="sagit_memory_expansion_flash_failed">快閃記憶體擴充啟動失敗。請重新啟動再試，或關閉並重新啟動以釋放預留空間。</string>
++    <string name="sagit_memory_expansion_flash_cleanup">已選擇關閉快閃記憶體擴充。儲存空間發生錯誤，請重新啟動以釋放預留空間。</string>
++    <string name="sagit_memory_expansion_flash_unknown">無法確認目前狀態。重新啟動後會套用所選設定。</string>
++    <string name="sagit_memory_expansion_need_space">開啟 %2$d GB 快閃記憶體擴充至少需要 %1$d GiB 可用內部儲存空間。</string>
 +    <string name="sagit_memory_expansion_save_failed">無法儲存記憶體擴充設定，請再試。</string>
-+    <string name="sagit_memory_expansion_unavailable">無法讀取記憶體擴充設定。請重新開啟「設定」後再試。</string>
++    <string name="sagit_memory_expansion_unavailable">無法讀取記憶體擴充設定，請重新開啟「設定」後再試。</string>
++    <string name="sagit_memory_expansion_footer">兩項選項預設均關閉，更改後須重新啟動生效。記憶體壓縮（ZRAM）僅於實體記憶體進行 LZ4 壓縮，不會寫入快閃記憶體；快閃記憶體擴充會於每次開機建立獨立加密的 UFS 交換檔案，速度較實體記憶體慢且會增加寫入量，要求至少保留「所選容量 + 4 GiB」可用空間，關閉並重新啟動後自動釋放空間。</string>
 +</resources>
 diff --git a/res/values-zh-rTW/sagit_memory_expansion.xml b/res/values-zh-rTW/sagit_memory_expansion.xml
 new file mode 100644
-index 0000000000000000000000000000000000000000..0c54085d2e49540d15663047dada62e428e31bf7
+index 0000000000000000000000000000000000000000..b2e6e5d5fff6e31f3d9b9cf0090d72bcc8885453
 --- /dev/null
 +++ b/res/values-zh-rTW/sagit_memory_expansion.xml
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,35 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!-- SPDX-License-Identifier: Apache-2.0 -->
 +<resources>
 +    <string name="sagit_memory_expansion_title">記憶體擴充</string>
-+    <string name="sagit_memory_expansion_off">至少需要 5 GiB 可用空間。開啟並重新啟動後，會使用 1 GiB 儲存空間擴充記憶體。速度比實體記憶體慢，也會增加快閃記憶體的寫入量。</string>
-+    <string name="sagit_memory_expansion_starting">重新啟動後即會開啟記憶體擴充。請保留至少 5 GiB 可用空間。</string>
-+    <string name="sagit_memory_expansion_active">正在使用 1 GiB 儲存空間。關閉並重新啟動後即可釋出這些空間。</string>
-+    <string name="sagit_memory_expansion_stopping">記憶體擴充仍在運作。重新啟動後即會關閉並釋出 1 GiB 空間。</string>
-+    <string name="sagit_memory_expansion_low_space">啟動時空間不足，記憶體擴充未生效。請確保至少有 5 GiB 可用空間，然後重新啟動再試一次。</string>
-+    <string name="sagit_memory_expansion_failed">記憶體擴充啟動失敗。請重新啟動再試一次，或關閉並重新啟動以釋出預留空間。</string>
-+    <string name="sagit_memory_expansion_cleanup">已選擇關閉記憶體擴充。儲存空間發生錯誤，請重新啟動以釋出預留空間。</string>
-+    <string name="sagit_memory_expansion_unknown">無法確認目前狀態。重新啟動後即會套用所選設定。</string>
-+    <string name="sagit_memory_expansion_need_space">至少需要 5 GiB 可用的內部儲存空間，才能開啟記憶體擴充。</string>
++    <string name="sagit_memory_expansion_option_off">關閉</string>
++    <string name="sagit_memory_expansion_option_gb">%1$d GB</string>
++    <string name="sagit_memory_expansion_summary_off">已關閉</string>
++    <string name="sagit_memory_expansion_summary_zram">記憶體壓縮 %1$d GB</string>
++    <string name="sagit_memory_expansion_summary_flash">快閃記憶體擴充 %1$d GB</string>
++    <string name="sagit_memory_expansion_summary_both">記憶體壓縮 %1$d GB + 快閃記憶體擴充 %2$d GB</string>
++    <string name="sagit_memory_expansion_summary_pending">%1$s（重新啟動後生效）</string>
++    <string name="sagit_memory_expansion_summary_unknown">無法確認目前狀態，重新啟動後將套用所選設定</string>
++    <string name="sagit_memory_expansion_zram_title">記憶體壓縮（ZRAM）</string>
++    <string name="sagit_memory_expansion_zram_off">已關閉。純記憶體 LZ4 壓縮，不寫入快閃記憶體；變更後需重新啟動生效。</string>
++    <string name="sagit_memory_expansion_zram_active">已生效：%1$d GB（純記憶體 LZ4 壓縮，無快閃記憶體寫入）。</string>
++    <string name="sagit_memory_expansion_zram_starting">目前未開啟。重新啟動後將啟用 %1$d GB 記憶體壓縮。</string>
++    <string name="sagit_memory_expansion_zram_changing">目前已生效：%1$d GB。重新啟動後將切換為 %2$d GB。</string>
++    <string name="sagit_memory_expansion_zram_stopping">目前已生效：%1$d GB。重新啟動後將關閉記憶體壓縮。</string>
++    <string name="sagit_memory_expansion_zram_failed">記憶體壓縮啟動失敗。請重新啟動再試一次，或關閉後重新啟動。</string>
++    <string name="sagit_memory_expansion_zram_unknown">無法確認目前狀態。重新啟動後將套用所選設定。</string>
++    <string name="sagit_memory_expansion_flash_title">快閃記憶體擴充</string>
++    <string name="sagit_memory_expansion_flash_off">已關閉。使用每次開機獨立加密的 UFS 儲存空間擴充記憶體（需保留所選容量 + 4 GiB 可用空間）。速度比實體記憶體慢，也會增加快閃記憶體寫入量。</string>
++    <string name="sagit_memory_expansion_flash_active">已生效：%1$d GB 加密快閃記憶體擴充。關閉並重新啟動後會自動釋出空間。</string>
++    <string name="sagit_memory_expansion_flash_starting">目前未開啟。重新啟動後將啟用 %1$d GB 快閃記憶體擴充（請保留至少 %2$d GiB 可用空間）。</string>
++    <string name="sagit_memory_expansion_flash_changing">目前已生效：%1$d GB。重新啟動後將切換為 %2$d GB（請保留至少 %3$d GiB 可用空間）。</string>
++    <string name="sagit_memory_expansion_flash_stopping">目前已生效：%1$d GB。重新啟動後將關閉並自動釋出 %1$d GB 空間。</string>
++    <string name="sagit_memory_expansion_flash_low_space">啟動時空間不足，快閃記憶體擴充未生效。請確保至少有 %1$d GiB 可用空間，然後重新啟動再試一次。</string>
++    <string name="sagit_memory_expansion_flash_failed">快閃記憶體擴充啟動失敗。請重新啟動再試一次，或關閉並重新啟動以釋出預留空間。</string>
++    <string name="sagit_memory_expansion_flash_cleanup">已選擇關閉快閃記憶體擴充。儲存空間發生錯誤，請重新啟動以釋出預留空間。</string>
++    <string name="sagit_memory_expansion_flash_unknown">無法確認目前狀態。重新啟動後將套用所選設定。</string>
++    <string name="sagit_memory_expansion_need_space">開啟 %2$d GB 快閃記憶體擴充至少需要 %1$d GiB 可用內部儲存空間。</string>
 +    <string name="sagit_memory_expansion_save_failed">無法儲存記憶體擴充設定，請再試一次。</string>
-+    <string name="sagit_memory_expansion_unavailable">無法讀取記憶體擴充設定。請重新開啟「設定」後再試一次。</string>
++    <string name="sagit_memory_expansion_unavailable">無法讀取記憶體擴充設定，請重新開啟「設定」後再試一次。</string>
++    <string name="sagit_memory_expansion_footer">兩項選項預設皆關閉，變更後需重新啟動生效。記憶體壓縮（ZRAM）僅使用實體記憶體進行 LZ4 壓縮，不寫入快閃記憶體；快閃記憶體擴充會在每次開機建立獨立加密的 UFS 交換檔案，速度比實體記憶體慢且會增加寫入量，要求至少保留「所選容量 + 4 GiB」可用空間，關閉並重新啟動後自動釋出空間。</string>
 +</resources>
 diff --git a/res/values/sagit_memory_expansion.xml b/res/values/sagit_memory_expansion.xml
 new file mode 100644
-index 0000000000000000000000000000000000000000..0f24388894704be99b4c131aec1712199cb632c3
+index 0000000000000000000000000000000000000000..7936340621f5437b43885279faada660671ad7af
 --- /dev/null
 +++ b/res/values/sagit_memory_expansion.xml
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,35 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!-- SPDX-License-Identifier: Apache-2.0 -->
 +<resources>
 +    <string name="sagit_memory_expansion_title">Memory expansion</string>
-+    <string name="sagit_memory_expansion_off">Requires 5 GiB free. After restart, this uses 1 GiB of storage as extra memory. It is slower than RAM and increases storage writes.</string>
-+    <string name="sagit_memory_expansion_starting">Restart to turn on memory expansion. Keep at least 5 GiB free until then.</string>
-+    <string name="sagit_memory_expansion_active">Using 1 GiB of storage. Turn off and restart to free this space.</string>
-+    <string name="sagit_memory_expansion_stopping">Still active. Restart to turn off memory expansion and free 1 GiB.</string>
-+    <string name="sagit_memory_expansion_low_space">Inactive because storage was low at startup. Make at least 5 GiB available and restart to retry.</string>
-+    <string name="sagit_memory_expansion_failed">Memory expansion failed to start. Restart to retry, or turn it off and restart to release any reserved space.</string>
-+    <string name="sagit_memory_expansion_cleanup">Memory expansion is set to off. A storage error occurred. Restart to release any reserved space.</string>
-+    <string name="sagit_memory_expansion_unknown">Current status unavailable. Restart to apply your choice.</string>
-+    <string name="sagit_memory_expansion_need_space">At least 5 GiB of free internal storage is required to turn on memory expansion.</string>
++    <string name="sagit_memory_expansion_option_off">Off</string>
++    <string name="sagit_memory_expansion_option_gb">%1$d GB</string>
++    <string name="sagit_memory_expansion_summary_off">Off</string>
++    <string name="sagit_memory_expansion_summary_zram">Memory compression: %1$d GB</string>
++    <string name="sagit_memory_expansion_summary_flash">Flash expansion: %1$d GB</string>
++    <string name="sagit_memory_expansion_summary_both">Memory compression: %1$d GB + Flash expansion: %2$d GB</string>
++    <string name="sagit_memory_expansion_summary_pending">%1$s (restart to apply)</string>
++    <string name="sagit_memory_expansion_summary_unknown">Current status unavailable. Restart to apply.</string>
++    <string name="sagit_memory_expansion_zram_title">Memory compression (ZRAM)</string>
++    <string name="sagit_memory_expansion_zram_off">Off. Pure RAM LZ4 compression with no flash writes. Changes apply after restart.</string>
++    <string name="sagit_memory_expansion_zram_active">Active: %1$d GB (RAM LZ4 compression, no flash writes).</string>
++    <string name="sagit_memory_expansion_zram_starting">Off now. Restart to enable %1$d GB RAM compression.</string>
++    <string name="sagit_memory_expansion_zram_changing">Active: %1$d GB. Restart to change to %2$d GB.</string>
++    <string name="sagit_memory_expansion_zram_stopping">Active: %1$d GB. Restart to turn off RAM compression.</string>
++    <string name="sagit_memory_expansion_zram_failed">RAM compression failed to start. Restart to retry or turn off.</string>
++    <string name="sagit_memory_expansion_zram_unknown">Current status unavailable. Restart to apply your selection.</string>
++    <string name="sagit_memory_expansion_flash_title">Flash expansion</string>
++    <string name="sagit_memory_expansion_flash_off">Off. Uses encrypted UFS storage as extra swap (requires size + 4 GiB free). Slower than RAM and increases storage writes.</string>
++    <string name="sagit_memory_expansion_flash_active">Active: %1$d GB encrypted storage swap. Space is freed automatically after turning off and restarting.</string>
++    <string name="sagit_memory_expansion_flash_starting">Off now. Restart to enable %1$d GB flash expansion (keep at least %2$d GiB free).</string>
++    <string name="sagit_memory_expansion_flash_changing">Active: %1$d GB. Restart to change to %2$d GB (keep at least %3$d GiB free).</string>
++    <string name="sagit_memory_expansion_flash_stopping">Active: %1$d GB. Restart to turn off and reclaim %1$d GB of storage.</string>
++    <string name="sagit_memory_expansion_flash_low_space">Inactive because storage was low at startup. Free at least %1$d GiB and restart to retry.</string>
++    <string name="sagit_memory_expansion_flash_failed">Flash expansion failed to start. Restart to retry, or turn off and restart to release reserved space.</string>
++    <string name="sagit_memory_expansion_flash_cleanup">Set to off. A storage error occurred; restart to release any reserved space.</string>
++    <string name="sagit_memory_expansion_flash_unknown">Current status unavailable. Restart to apply your selection.</string>
++    <string name="sagit_memory_expansion_need_space">At least %1$d GiB of free internal storage is required for %2$d GB flash expansion.</string>
 +    <string name="sagit_memory_expansion_save_failed">Could not save the memory expansion setting. Try again.</string>
 +    <string name="sagit_memory_expansion_unavailable">Could not read this setting. Reopen Settings to try again.</string>
++    <string name="sagit_memory_expansion_footer">Both options are off by default and take effect after a restart. Memory compression (ZRAM) uses RAM only with no flash writes. Flash expansion uses a per-boot encrypted swap file on UFS storage, which is slower than RAM, increases storage writes, requires requested size plus 4 GiB free space, and is automatically reclaimed on restart.</string>
 +</resources>
+diff --git a/res/xml/sagit_memory_expansion_settings.xml b/res/xml/sagit_memory_expansion_settings.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..50fe1b7bf41459704ce40dca698ef4b5a3b80c44
+--- /dev/null
++++ b/res/xml/sagit_memory_expansion_settings.xml
+@@ -0,0 +1,27 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- SPDX-License-Identifier: Apache-2.0 -->
++<PreferenceScreen
++    xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:settings="http://schemas.android.com/apk/res-auto"
++    android:title="@string/sagit_memory_expansion_title">
++
++    <ListPreference
++        android:key="sagit_zram_size"
++        android:title="@string/sagit_memory_expansion_zram_title"
++        android:dialogTitle="@string/sagit_memory_expansion_zram_title"
++        android:persistent="false"
++        settings:controller="com.android.settings.system.SagitZramPreferenceController"/>
++
++    <ListPreference
++        android:key="sagit_flash_swap_size"
++        android:title="@string/sagit_memory_expansion_flash_title"
++        android:dialogTitle="@string/sagit_memory_expansion_flash_title"
++        android:persistent="false"
++        settings:controller="com.android.settings.system.SagitFlashSwapPreferenceController"/>
++
++    <com.android.settingslib.widget.FooterPreference
++        android:key="sagit_memory_expansion_footer"
++        android:title="@string/sagit_memory_expansion_footer"
++        android:selectable="false"
++        settings:searchable="false"/>
++</PreferenceScreen>
 diff --git a/res/xml/system_dashboard_fragment.xml b/res/xml/system_dashboard_fragment.xml
-index 17000c15cc2b245ab52243aa2fb46865038f1184..21f306ab1b5b98c1642014546f0ad92f8d611176 100644
+index 17000c15cc2b245ab52243aa2fb46865038f1184..291ef210610b303ac02ee945f21895fde8702f9f 100644
 --- a/res/xml/system_dashboard_fragment.xml
 +++ b/res/xml/system_dashboard_fragment.xml
 @@ -162,6 +162,13 @@
              android:fragment="com.android.settings.datetime.DateTimeSettings"
              settings:controller="com.android.settings.datetime.DateTimePreferenceController"/>
  
-+        <SwitchPreferenceCompat
++        <Preference
 +            android:key="sagit_memory_expansion"
 +            android:title="@string/sagit_memory_expansion_title"
 +            android:icon="@drawable/ic_settings_memory"
-+            android:persistent="false"
-+            settings:controller="com.android.settings.system.SagitMemoryExpansionPreferenceController" />
++            android:fragment="com.android.settings.system.SagitMemoryExpansionSettings"
++            settings:controller="com.android.settings.system.SagitMemoryExpansionPreferenceController"/>
 +
          <Preference
              android:key="system_multiuser"
              android:title="@string/user_settings_title"
 diff --git a/res/xml/system_dashboard_fragment_desktop.xml b/res/xml/system_dashboard_fragment_desktop.xml
-index e0cb8cf38135608304d450d706ee5eac62e28043..7347d1f749778dbd6319a9b9e7acc61e68a02444 100644
+index e0cb8cf38135608304d450d706ee5eac62e28043..d63f0f19146b43a7912c0f4fbabc08f3416c1f65 100644
 --- a/res/xml/system_dashboard_fragment_desktop.xml
 +++ b/res/xml/system_dashboard_fragment_desktop.xml
 @@ -107,6 +107,13 @@
              android:fragment="com.android.settings.datetime.DateTimeSettings"
              settings:controller="com.android.settings.datetime.DateTimePreferenceController"/>
  
-+        <SwitchPreferenceCompat
++        <Preference
 +            android:key="sagit_memory_expansion"
 +            android:title="@string/sagit_memory_expansion_title"
 +            android:icon="@drawable/ic_settings_memory"
-+            android:persistent="false"
-+            settings:controller="com.android.settings.system.SagitMemoryExpansionPreferenceController" />
++            android:fragment="com.android.settings.system.SagitMemoryExpansionSettings"
++            settings:controller="com.android.settings.system.SagitMemoryExpansionPreferenceController"/>
 +
          <Preference
              android:key="system_multiuser"
              android:title="@string/user_settings_title"
-diff --git a/src/com/android/settings/system/SagitMemoryExpansionPreferenceController.java b/src/com/android/settings/system/SagitMemoryExpansionPreferenceController.java
+diff --git a/src/com/android/settings/core/gateway/SettingsGateway.java b/src/com/android/settings/core/gateway/SettingsGateway.java
+index 110fb3988abd67a63618a7bfbc7975bd4efdb674..326f73106f1eae27f6a645d72be3bd56bd0c8420 100644
+--- a/src/com/android/settings/core/gateway/SettingsGateway.java
++++ b/src/com/android/settings/core/gateway/SettingsGateway.java
+@@ -205,6 +205,7 @@ import com.android.settings.sound.MediaControlsSettings;
+ import com.android.settings.supervision.SupervisionDashboardFragment;
+ import com.android.settings.support.SupportDashboardActivity;
+ import com.android.settings.system.ResetDashboardFragment;
++import com.android.settings.system.SagitMemoryExpansionSettings;
+ import com.android.settings.system.ShadePanelsFragment;
+ import com.android.settings.system.SystemDashboardFragment;
+ import com.android.settings.tts.TextToSpeechSettings;
+@@ -363,6 +364,7 @@ public class SettingsGateway {
+             MainClear.class.getName(),
+             MainClearConfirm.class.getName(),
+             ResetDashboardFragment.class.getName(),
++            SagitMemoryExpansionSettings.class.getName(),
+             NightDisplaySettings.class.getName(),
+             RefreshRateSettings.class.getName(),
+             ManageDomainUrls.class.getName(),
+diff --git a/src/com/android/settings/system/SagitFlashSwapPreferenceController.java b/src/com/android/settings/system/SagitFlashSwapPreferenceController.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..0d9536ae4af75ab854f342873730fa298fd95f38
+index 0000000000000000000000000000000000000000..63bec07d2bf7b8b024a298ec8f13b1f15aea9deb
 --- /dev/null
-+++ b/src/com/android/settings/system/SagitMemoryExpansionPreferenceController.java
-@@ -0,0 +1,141 @@
++++ b/src/com/android/settings/system/SagitFlashSwapPreferenceController.java
+@@ -0,0 +1,157 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package com.android.settings.system;
 +
 +import android.content.Context;
-+import android.os.Build;
 +import android.os.Environment;
 +import android.os.StatFs;
 +import android.os.SystemProperties;
-+import android.os.UserHandle;
-+import android.os.UserManager;
 +import android.util.Log;
 +import android.widget.Toast;
 +
 +import androidx.annotation.NonNull;
-+import androidx.annotation.StringRes;
++import androidx.preference.ListPreference;
 +import androidx.preference.Preference;
-+import androidx.preference.TwoStatePreference;
 +
 +import com.android.settings.R;
 +import com.android.settings.core.BasePreferenceController;
 +import com.android.settingslib.utils.ThreadUtils;
 +
-+/** The switch controls the next boot. The summary reports the current boot separately. */
-+public final class SagitMemoryExpansionPreferenceController extends BasePreferenceController
++/** Independent encrypted UFS flash swap selector (Off / 2 / 4 / 6 / 8 GB, restart to apply). */
++public final class SagitFlashSwapPreferenceController extends BasePreferenceController
 +        implements Preference.OnPreferenceChangeListener {
-+    private static final String TAG = "SagitMemoryExpansion";
-+    private static final String SUPPORTED = "ro.sagit.memory_expand.supported";
-+    private static final String REQUEST = "persist.sys.sagit.memory_expand";
-+    private static final String STATUS = "sys.sagit.memory_expand";
-+    private static final long MIN_FREE_BYTES = 5L << 30;
-+
++    private static final String TAG = "SagitFlashSwap";
++    private static final String[] VALUES = {"0", "2", "4", "6", "8"};
++    private static final int RESERVE_GIB = 4;
 +    private boolean mSaving;
 +
-+    public SagitMemoryExpansionPreferenceController(@NonNull Context context, @NonNull String key) {
++    public SagitFlashSwapPreferenceController(@NonNull Context context, @NonNull String key) {
 +        super(context, key);
 +    }
 +
 +    @Override
 +    public int getAvailabilityStatus() {
++        return SagitMemoryExpansionPreferenceController.checkAvailability(mContext);
++    }
++
++    private CharSequence[] buildEntries() {
++        return new CharSequence[] {
++            mContext.getString(R.string.sagit_memory_expansion_option_off),
++            mContext.getString(R.string.sagit_memory_expansion_option_gb, 2),
++            mContext.getString(R.string.sagit_memory_expansion_option_gb, 4),
++            mContext.getString(R.string.sagit_memory_expansion_option_gb, 6),
++            mContext.getString(R.string.sagit_memory_expansion_option_gb, 8),
++        };
++    }
++
++    @Override
++    public void updateState(Preference preference) {
++        final boolean available = isAvailable();
++        preference.setVisible(available);
++        if (!available || !(preference instanceof ListPreference list)) {
++            return;
++        }
++        list.setEntries(buildEntries());
++        list.setEntryValues(VALUES);
++        try {
++            final String raw = SystemProperties.get(
++                    SagitMemoryExpansionPreferenceController.FLASH_REQUEST, "0");
++            final int requested = SagitMemoryExpansionPreferenceController.parseFlashGb(raw);
++            if (requested < 0) {
++                throw new IllegalStateException("Invalid flash swap request");
++            }
++            list.setValue(String.valueOf(requested));
++            list.setEnabled(!mSaving);
++            final String status = SystemProperties.get(
++                    SagitMemoryExpansionPreferenceController.FLASH_STATUS, "");
++            list.setSummary(buildSummary(requested, status));
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Cannot read flash swap state", e);
++            list.setEnabled(false);
++            list.setSummary(R.string.sagit_memory_expansion_unavailable);
++        }
++    }
++
++    private CharSequence buildSummary(int requested, String status) {
++        final int active = SagitMemoryExpansionPreferenceController.activeFlashGb(status);
++        if (active > 0) {
++            if (requested == 0) {
++                return mContext.getString(R.string.sagit_memory_expansion_flash_stopping, active);
++            }
++            if (requested == active) {
++                return mContext.getString(R.string.sagit_memory_expansion_flash_active, active);
++            }
++            return mContext.getString(R.string.sagit_memory_expansion_flash_changing,
++                    active, requested, requested + RESERVE_GIB);
++        }
++        switch (status) {
++            case "off":
++                return requested == 0
++                        ? mContext.getString(R.string.sagit_memory_expansion_flash_off)
++                        : mContext.getString(R.string.sagit_memory_expansion_flash_starting,
++                                requested, requested + RESERVE_GIB);
++            case "low_space":
++                return requested == 0
++                        ? mContext.getString(R.string.sagit_memory_expansion_flash_off)
++                        : mContext.getString(R.string.sagit_memory_expansion_flash_low_space,
++                                requested + RESERVE_GIB);
++            case "error":
++                return requested == 0
++                        ? mContext.getString(R.string.sagit_memory_expansion_flash_cleanup)
++                        : mContext.getString(R.string.sagit_memory_expansion_flash_failed);
++            default:
++                return mContext.getString(R.string.sagit_memory_expansion_flash_unknown);
++        }
++    }
++
++    @Override
++    public boolean onPreferenceChange(Preference preference, Object newValue) {
++        if (mSaving || !preference.isEnabled() || !preference.isVisible()
++                || !(newValue instanceof String raw) || !isAvailable()) {
++            return false;
++        }
++        final int requested = SagitMemoryExpansionPreferenceController.parseFlashGb(raw);
++        if (requested < 0) {
++            return false;
++        }
++        mSaving = true;
++        preference.setEnabled(false);
++        ThreadUtils.getBackgroundExecutor().execute(() -> {
++            final CharSequence error = saveRequest(requested);
++            mContext.getMainExecutor().execute(() -> {
++                mSaving = false;
++                updateState(preference);
++                if (error != null && preference.isVisible()) {
++                    Toast.makeText(mContext, error, Toast.LENGTH_LONG).show();
++                }
++            });
++        });
++        return false;
++    }
++
++    private CharSequence saveRequest(int requested) {
++        try {
++            if (requested > 0) {
++                final int requiredGiB = requested + RESERVE_GIB;
++                final long requiredBytes = ((long) requiredGiB) << 30;
++                if (new StatFs(Environment.getDataDirectory().getPath())
++                        .getAvailableBytes() < requiredBytes) {
++                    return mContext.getString(R.string.sagit_memory_expansion_need_space,
++                            requiredGiB, requested);
++                }
++            }
++            if (!isAvailable()) {
++                return mContext.getString(R.string.sagit_memory_expansion_save_failed);
++            }
++            final String value = String.valueOf(requested);
++            SystemProperties.set(SagitMemoryExpansionPreferenceController.FLASH_REQUEST, value);
++            if (value.equals(SystemProperties.get(
++                    SagitMemoryExpansionPreferenceController.FLASH_REQUEST))) {
++                return null;
++            }
++            Log.w(TAG, "Flash swap request did not persist");
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Cannot save flash swap request", e);
++        }
++        return mContext.getString(R.string.sagit_memory_expansion_save_failed);
++    }
++}
+diff --git a/src/com/android/settings/system/SagitMemoryExpansionPreferenceController.java b/src/com/android/settings/system/SagitMemoryExpansionPreferenceController.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..3d4be2da1d87345654675e520e994e54f8ec9b11
+--- /dev/null
++++ b/src/com/android/settings/system/SagitMemoryExpansionPreferenceController.java
+@@ -0,0 +1,121 @@
++// SPDX-License-Identifier: Apache-2.0
++package com.android.settings.system;
++
++import android.content.Context;
++import android.os.Build;
++import android.os.SystemProperties;
++import android.os.UserHandle;
++import android.os.UserManager;
++import android.util.Log;
++
++import androidx.annotation.NonNull;
++import androidx.preference.Preference;
++
++import com.android.settings.R;
++import com.android.settings.core.BasePreferenceController;
++
++/** Single System dashboard entry opening SagitMemoryExpansionSettings. */
++public final class SagitMemoryExpansionPreferenceController extends BasePreferenceController {
++    private static final String TAG = "SagitMemoryExpansion";
++    static final String SUPPORTED = "ro.sagit.memory_expand.supported";
++    static final String ZRAM_REQUEST = "persist.sys.sagit.zram_gb";
++    static final String ZRAM_STATUS = "sys.sagit.zram_gb";
++    static final String FLASH_REQUEST = "persist.sys.sagit.flash_swap_gb";
++    static final String FLASH_STATUS = "sys.sagit.flash_swap_state";
++
++    public SagitMemoryExpansionPreferenceController(@NonNull Context context, @NonNull String key) {
++        super(context, key);
++    }
++
++    static int checkAvailability(@NonNull Context context) {
 +        try {
 +            if (!"sagit".equals(Build.DEVICE) || !"true".equals(SystemProperties.get(SUPPORTED))) {
 +                return UNSUPPORTED_ON_DEVICE;
 +            }
-+            final UserManager users = mContext.getSystemService(UserManager.class);
++            final UserManager users = context.getSystemService(UserManager.class);
 +            return UserHandle.myUserId() == UserHandle.USER_SYSTEM && users != null
 +                    && users.isSystemUser() && users.isMainUser() && users.isUserForeground()
 +                    ? AVAILABLE : DISABLED_FOR_USER;
@@ -203,60 +499,234 @@ index 0000000000000000000000000000000000000000..0d9536ae4af75ab854f342873730fa29
 +        }
 +    }
 +
++    static int parseZramGb(String value) {
++        if (value == null || value.isEmpty() || "0".equals(value)) return 0;
++        if ("2".equals(value)) return 2;
++        if ("4".equals(value)) return 4;
++        if ("6".equals(value)) return 6;
++        return -1;
++    }
++
++    static int parseFlashGb(String value) {
++        if (value == null || value.isEmpty() || "0".equals(value)) return 0;
++        if ("2".equals(value)) return 2;
++        if ("4".equals(value)) return 4;
++        if ("6".equals(value)) return 6;
++        if ("8".equals(value)) return 8;
++        return -1;
++    }
++
++    static int activeFlashGb(String status) {
++        if ("active_2g".equals(status)) return 2;
++        if ("active_4g".equals(status)) return 4;
++        if ("active_6g".equals(status)) return 6;
++        if ("active_8g".equals(status)) return 8;
++        return 0;
++    }
++
++    @Override
++    public int getAvailabilityStatus() {
++        return checkAvailability(mContext);
++    }
++
 +    @Override
 +    public void updateState(Preference preference) {
 +        final boolean available = isAvailable();
 +        preference.setVisible(available);
-+        if (!available || !(preference instanceof TwoStatePreference toggle)) {
++        if (!available) {
 +            return;
 +        }
 +        try {
-+            final String value = SystemProperties.get(REQUEST, "0");
-+            if (!"0".equals(value) && !"1".equals(value)) {
++            final int reqZram = parseZramGb(SystemProperties.get(ZRAM_REQUEST, "0"));
++            final int reqFlash = parseFlashGb(SystemProperties.get(FLASH_REQUEST, "0"));
++            if (reqZram < 0 || reqFlash < 0) {
 +                throw new IllegalStateException("Invalid memory expansion request");
 +            }
-+            final boolean requested = "1".equals(value);
-+            toggle.setChecked(requested);
-+            toggle.setEnabled(!mSaving);
-+            final String status = SystemProperties.get(STATUS, "");
-+            toggle.setSummary(summary(requested, status));
++            final String zStatus = SystemProperties.get(ZRAM_STATUS, "");
++            final String fStatus = SystemProperties.get(FLASH_STATUS, "");
++            final int actZram = "error".equals(zStatus) ? -1 : parseZramGb(zStatus);
++            final boolean zKnown = "0".equals(zStatus) || "2".equals(zStatus)
++                    || "4".equals(zStatus) || "6".equals(zStatus) || "error".equals(zStatus);
++            final boolean fKnown = "off".equals(fStatus) || activeFlashGb(fStatus) > 0
++                    || "low_space".equals(fStatus) || "error".equals(fStatus);
++            if (!zKnown || !fKnown) {
++                preference.setSummary(R.string.sagit_memory_expansion_summary_unknown);
++                return;
++            }
++            final int actFlash = activeFlashGb(fStatus);
++            final int liveZram = Math.max(0, actZram);
++            final String base;
++            if (liveZram > 0 && actFlash > 0) {
++                base = mContext.getString(R.string.sagit_memory_expansion_summary_both,
++                        liveZram, actFlash);
++            } else if (liveZram > 0) {
++                base = mContext.getString(R.string.sagit_memory_expansion_summary_zram, liveZram);
++            } else if (actFlash > 0) {
++                base = mContext.getString(R.string.sagit_memory_expansion_summary_flash, actFlash);
++            } else {
++                base = mContext.getString(R.string.sagit_memory_expansion_summary_off);
++            }
++            final boolean pending = reqZram != liveZram || reqFlash != actFlash;
++            preference.setSummary(pending
++                    ? mContext.getString(R.string.sagit_memory_expansion_summary_pending, base)
++                    : base);
 +        } catch (RuntimeException e) {
 +            Log.w(TAG, "Cannot read memory expansion state", e);
-+            toggle.setEnabled(false);
-+            toggle.setSummary(R.string.sagit_memory_expansion_unavailable);
++            preference.setSummary(R.string.sagit_memory_expansion_unavailable);
++        }
++    }
++}
+diff --git a/src/com/android/settings/system/SagitMemoryExpansionSettings.java b/src/com/android/settings/system/SagitMemoryExpansionSettings.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..99f2a3561e029791a61ad9df61b0f36e32a394cc
+--- /dev/null
++++ b/src/com/android/settings/system/SagitMemoryExpansionSettings.java
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: Apache-2.0
++package com.android.settings.system;
++
++import android.app.settings.SettingsEnums;
++
++import com.android.settings.R;
++import com.android.settings.dashboard.DashboardFragment;
++
++/** Subpage housing independent ZRAM compression and encrypted flash swap controls. */
++public final class SagitMemoryExpansionSettings extends DashboardFragment {
++    private static final String TAG = "SagitMemoryExpansion";
++
++    @Override
++    public int getMetricsCategory() {
++        return SettingsEnums.SETTINGS_SYSTEM_CATEGORY;
++    }
++
++    @Override
++    protected String getLogTag() {
++        return TAG;
++    }
++
++    @Override
++    protected int getPreferenceScreenResId() {
++        return R.xml.sagit_memory_expansion_settings;
++    }
++
++    @Override
++    protected boolean shouldSkipForInitialSUW() {
++        return true;
++    }
++}
+diff --git a/src/com/android/settings/system/SagitZramPreferenceController.java b/src/com/android/settings/system/SagitZramPreferenceController.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..df55112d2f65e902e1f14feaf3c0df3c307074a1
+--- /dev/null
++++ b/src/com/android/settings/system/SagitZramPreferenceController.java
+@@ -0,0 +1,135 @@
++// SPDX-License-Identifier: Apache-2.0
++package com.android.settings.system;
++
++import android.content.Context;
++import android.os.SystemProperties;
++import android.util.Log;
++import android.widget.Toast;
++
++import androidx.annotation.NonNull;
++import androidx.preference.ListPreference;
++import androidx.preference.Preference;
++
++import com.android.settings.R;
++import com.android.settings.core.BasePreferenceController;
++import com.android.settingslib.utils.ThreadUtils;
++
++/** Independent pure-RAM LZ4 ZRAM selector (Off / 2 / 4 / 6 GB, takes effect on restart). */
++public final class SagitZramPreferenceController extends BasePreferenceController
++        implements Preference.OnPreferenceChangeListener {
++    private static final String TAG = "SagitZram";
++    private static final String[] VALUES = {"0", "2", "4", "6"};
++    private boolean mSaving;
++
++    public SagitZramPreferenceController(@NonNull Context context, @NonNull String key) {
++        super(context, key);
++    }
++
++    @Override
++    public int getAvailabilityStatus() {
++        return SagitMemoryExpansionPreferenceController.checkAvailability(mContext);
++    }
++
++    private CharSequence[] buildEntries() {
++        return new CharSequence[] {
++            mContext.getString(R.string.sagit_memory_expansion_option_off),
++            mContext.getString(R.string.sagit_memory_expansion_option_gb, 2),
++            mContext.getString(R.string.sagit_memory_expansion_option_gb, 4),
++            mContext.getString(R.string.sagit_memory_expansion_option_gb, 6),
++        };
++    }
++
++    @Override
++    public void updateState(Preference preference) {
++        final boolean available = isAvailable();
++        preference.setVisible(available);
++        if (!available || !(preference instanceof ListPreference list)) {
++            return;
++        }
++        list.setEntries(buildEntries());
++        list.setEntryValues(VALUES);
++        try {
++            final String raw = SystemProperties.get(
++                    SagitMemoryExpansionPreferenceController.ZRAM_REQUEST, "0");
++            final int requested = SagitMemoryExpansionPreferenceController.parseZramGb(raw);
++            if (requested < 0) {
++                throw new IllegalStateException("Invalid ZRAM request");
++            }
++            list.setValue(String.valueOf(requested));
++            list.setEnabled(!mSaving);
++            final String status = SystemProperties.get(
++                    SagitMemoryExpansionPreferenceController.ZRAM_STATUS, "");
++            list.setSummary(buildSummary(requested, status));
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Cannot read ZRAM state", e);
++            list.setEnabled(false);
++            list.setSummary(R.string.sagit_memory_expansion_unavailable);
 +        }
 +    }
 +
-+    @StringRes
-+    private static int summary(boolean requested, String status) {
-+        switch (status) {
-+            case "active":
-+                return requested ? R.string.sagit_memory_expansion_active
-+                        : R.string.sagit_memory_expansion_stopping;
-+            case "low_space":
-+                return requested ? R.string.sagit_memory_expansion_low_space
-+                        : R.string.sagit_memory_expansion_off;
-+            case "error":
-+                return requested ? R.string.sagit_memory_expansion_failed
-+                        : R.string.sagit_memory_expansion_cleanup;
-+            case "off":
-+                return requested ? R.string.sagit_memory_expansion_starting
-+                        : R.string.sagit_memory_expansion_off;
-+            default:
-+                return R.string.sagit_memory_expansion_unknown;
++    private CharSequence buildSummary(int requested, String status) {
++        if ("error".equals(status)) {
++            return mContext.getString(R.string.sagit_memory_expansion_zram_failed);
 +        }
++        if (!"0".equals(status) && !"2".equals(status)
++                && !"4".equals(status) && !"6".equals(status)) {
++            return mContext.getString(R.string.sagit_memory_expansion_zram_unknown);
++        }
++        final int active = SagitMemoryExpansionPreferenceController.parseZramGb(status);
++        if (active == 0) {
++            return requested == 0
++                    ? mContext.getString(R.string.sagit_memory_expansion_zram_off)
++                    : mContext.getString(R.string.sagit_memory_expansion_zram_starting, requested);
++        }
++        if (requested == 0) {
++            return mContext.getString(R.string.sagit_memory_expansion_zram_stopping, active);
++        }
++        if (requested == active) {
++            return mContext.getString(R.string.sagit_memory_expansion_zram_active, active);
++        }
++        return mContext.getString(R.string.sagit_memory_expansion_zram_changing, active, requested);
 +    }
 +
 +    @Override
 +    public boolean onPreferenceChange(Preference preference, Object newValue) {
 +        if (mSaving || !preference.isEnabled() || !preference.isVisible()
-+                || !(newValue instanceof Boolean requested) || !isAvailable()) {
++                || !(newValue instanceof String raw) || !isAvailable()) {
++            return false;
++        }
++        final int requested = SagitMemoryExpansionPreferenceController.parseZramGb(raw);
++        if (requested < 0) {
 +            return false;
 +        }
 +        mSaving = true;
 +        preference.setEnabled(false);
++        final String normalized = String.valueOf(requested);
 +        ThreadUtils.getBackgroundExecutor().execute(() -> {
-+            final int error = saveRequest(requested);
++            final int error = saveRequest(normalized);
 +            mContext.getMainExecutor().execute(() -> {
 +                mSaving = false;
 +                updateState(preference);
@@ -265,28 +735,22 @@ index 0000000000000000000000000000000000000000..0d9536ae4af75ab854f342873730fa29
 +                }
 +            });
 +        });
-+        // Display only the value read back from the system property.
 +        return false;
 +    }
 +
-+    private int saveRequest(boolean requested) {
++    private int saveRequest(String value) {
 +        try {
-+            if (requested && new StatFs(Environment.getDataDirectory().getPath())
-+                    .getAvailableBytes() < MIN_FREE_BYTES) {
-+                return R.string.sagit_memory_expansion_need_space;
-+            }
-+            // The foreground user can change while the storage check is queued.
 +            if (!isAvailable()) {
 +                return R.string.sagit_memory_expansion_save_failed;
 +            }
-+            final String value = requested ? "1" : "0";
-+            SystemProperties.set(REQUEST, value);
-+            if (value.equals(SystemProperties.get(REQUEST))) {
++            SystemProperties.set(SagitMemoryExpansionPreferenceController.ZRAM_REQUEST, value);
++            if (value.equals(SystemProperties.get(
++                    SagitMemoryExpansionPreferenceController.ZRAM_REQUEST))) {
 +                return 0;
 +            }
-+            Log.w(TAG, "Memory expansion request did not persist");
++            Log.w(TAG, "ZRAM request did not persist");
 +        } catch (RuntimeException e) {
-+            Log.w(TAG, "Cannot save memory expansion request", e);
++            Log.w(TAG, "Cannot save ZRAM request", e);
 +        }
 +        return R.string.sagit_memory_expansion_save_failed;
 +    }

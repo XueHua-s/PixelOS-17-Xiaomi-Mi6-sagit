@@ -1,0 +1,45 @@
+From e219834da64c18577010216f31fef315f5eaddc2 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Fri, 18 Dec 2026 03:35:53 +0800
+Subject: [PATCH] sagit: default I/O scheduler to deadline and adreno_idler to
+ off
+
+Switch default block I/O scheduler from BFQ to deadline to reduce lock
+contention on UFS 2.1, and default adreno_idler_active to false while
+preserving its sysfs parameter.
+---
+ arch/arm64/configs/sagit_defconfig | 4 +++-
+ drivers/devfreq/adreno_idler.c     | 2 +-
+ 2 files changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/configs/sagit_defconfig b/arch/arm64/configs/sagit_defconfig
+index a730b8c0232b79151db708ef18f1e73dfa00c021..7e51e4992f14193d053afdee5ed49c8c8ff05e2c 100644
+--- a/arch/arm64/configs/sagit_defconfig
++++ b/arch/arm64/configs/sagit_defconfig
+@@ -59,8 +59,10 @@ CONFIG_MODULE_UNLOAD=y
+ CONFIG_MODVERSIONS=y
+ CONFIG_PARTITION_ADVANCED=y
+ # CONFIG_IOSCHED_TEST is not set
++CONFIG_IOSCHED_DEADLINE=y
+ CONFIG_IOSCHED_BFQ=y
+-CONFIG_DEFAULT_BFQ=y
++CONFIG_DEFAULT_DEADLINE=y
++# CONFIG_DEFAULT_BFQ is not set
+ CONFIG_ARCH_QCOM=y
+ CONFIG_ARCH_MSM8998=y
+ CONFIG_PCI=y
+diff --git a/drivers/devfreq/adreno_idler.c b/drivers/devfreq/adreno_idler.c
+index 814bce2e0252ebd50ba7c20dfdbcb3fd9ab20941..950d8146e49b3c166c3f944d32c55c8823a32610 100644
+--- a/drivers/devfreq/adreno_idler.c
++++ b/drivers/devfreq/adreno_idler.c
+@@ -7,7 +7,7 @@
+ #define ADRENO_IDLE_WINDOW_US 100000U
+ #define ADRENO_MAX_SAMPLE_US 50000U
+ 
+-static bool adreno_idler_active = true;
++static bool adreno_idler_active = false;
+ module_param(adreno_idler_active, bool, 0600);
+ MODULE_PARM_DESC(adreno_idler_active, "Prefer the lowest active GPU level on sustained idle");
+ 
+
+base-commit: dc94467e3d73e8c1a2167da6846936dc5d1a6815

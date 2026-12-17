@@ -1,72 +1,81 @@
-From 1bc46bbe248f81400c89ef2315f5e832e7a6adf3 Mon Sep 17 00:00:00 2001
+From 638a8e6411edf00ba2970d65bca4ddcf7e958517 Mon Sep 17 00:00:00 2001
 From: litlesnow <xuehualjx@gmail.com>
-Date: Thu, 17 Dec 2026 00:44:09 +0800
-Subject: [PATCH] sagit: verify encrypted loop writeback before retiring zram
- pages
+Date: Fri, 18 Dec 2026 03:12:39 +0800
+Subject: [PATCH] sagit: support encrypted per-boot F2FS flash swap loop up to
+ 8 GiB
 
-Build the optional backend on tuned sagit. Userspace must provide a
-private, preallocated, per-boot encrypted F2FS file. Restrict the
-backend to a keyed, auto-clearing whole loop up to 1 GiB. Keep direct
-I/O requested to retain the wait-for-writeback semantics of the F2FS
-buffered fallback. Refuse short transfers and mutating loop ioctls
-while bound. Leave ordinary loops on the existing implementation.
-
-Retain the RAM page while the bounded worker writes and reads back the
-full page. Publish the entry only on a content match and if no discard
-or replacement canceled it. Pin disk slots across reads, validate CRC32
-on swap-in, propagate read errors and stop new writes after failures.
-Mark single-page backing bios nonmergeable. Drain work before reset
-and keep the block-device reference until the final mutex use.
-Expose bd_stat in 4 KiB pages on sagit.
-
-Allow a rescuer for the existing fscrypt read queue in this build,
-since swap-ins can depend on its workers. Without a backing_dev no
-zram writeback workers, reads or writes to storage are activated.
-Leave the logical swap size and F2FS encryption algorithms unchanged.
+Replace zram backing-device writeback with a dedicated deadlock-free
+encrypted loop swap path so ZRAM and flash swap operate independently.
+Validate an unlinked, preallocated, autoclearing direct-I/O F2FS loop
+with a live fscrypt key up to 8 GiB during swapon, lock mutating loop
+ioctls while bound, run multi-segment bios under memalloc_noio_save(),
+drop redundant F2FS page-cache copies immediately, and keep
+WQ_MEM_RECLAIM on fscrypt_read_workqueue.
 ---
- arch/arm64/configs/sagit_defconfig |   2 +
- drivers/block/loop.c               | 129 ++++++
- drivers/block/loop.h               |   6 +
- drivers/block/zram/Kconfig         |  32 +-
- drivers/block/zram/zram_drv.c      | 710 ++++++++++++++++++-----------
- drivers/block/zram/zram_drv.h      |   5 +-
+ arch/arm64/configs/sagit_defconfig |   1 +
+ drivers/block/Kconfig              |  10 ++
+ drivers/block/loop.c               | 176 +++++++++++++++++++++++++++++
+ drivers/block/loop.h               |   3 +
  fs/crypto/crypto.c                 |   9 +-
- 7 files changed, 608 insertions(+), 285 deletions(-)
+ include/linux/swap.h               |   6 +
+ mm/swapfile.c                      |  19 ++++
+ 7 files changed, 222 insertions(+), 2 deletions(-)
 
 diff --git a/arch/arm64/configs/sagit_defconfig b/arch/arm64/configs/sagit_defconfig
-index 43092d6a366cafa2e03f6169967597d941d5a6d5..704a89f6020544625689513ae20f42af62d68fac 100644
+index 43092d6a366cafa2e03f6169967597d941d5a6d5..a730b8c0232b79151db708ef18f1e73dfa00c021 100644
 --- a/arch/arm64/configs/sagit_defconfig
 +++ b/arch/arm64/configs/sagit_defconfig
-@@ -277,6 +277,8 @@ CONFIG_DMA_CMA=y
- # CONFIG_PNP_DEBUG_MESSAGES is not set
- CONFIG_ZRAM=y
+@@ -279,6 +279,7 @@ CONFIG_ZRAM=y
  CONFIG_ZRAM_DEF_COMP_LZ4=y
-+CONFIG_ZRAM_WRITEBACK=y
-+CONFIG_ZRAM_SAGIT_WRITEBACK=y
  CONFIG_BLK_DEV_LOOP=y
  CONFIG_BLK_DEV_LOOP_MIN_COUNT=16
++CONFIG_SAGIT_FLASH_SWAP=y
  CONFIG_BLK_DEV_RAM=y
+ CONFIG_BLK_DEV_RAM_SIZE=8192
+ CONFIG_QSEECOM=y
+diff --git a/drivers/block/Kconfig b/drivers/block/Kconfig
+index 324abc8d53fa90c3fd799652843807c3847cda53..e0c4fc0cf96f685e1da1c5a5acb59df5c78682d7 100644
+--- a/drivers/block/Kconfig
++++ b/drivers/block/Kconfig
+@@ -266,6 +266,16 @@ config BLK_DEV_LOOP_MIN_COUNT
+ 	  is used, it can be set to 0, since needed loop devices can be
+ 	  dynamically allocated with the /dev/loop-control interface.
+ 
++config SAGIT_FLASH_SWAP
++	bool "Require encrypted F2FS loop backing for swap on sagit"
++	depends on SWAP && BLK_DEV_LOOP=y && ARM64_4K_PAGES && F2FS_FS=y && F2FS_FS_ENCRYPTION
++	help
++	  Restrict swap-on-loop devices on sagit to an unlinked, preallocated,
++	  autoclearing direct-I/O loop backed by an encrypted F2FS file with a
++	  live per-boot key, up to 8 GiB. Locks mutating loop ioctls while
++	  bound, runs multi-segment swap I/O under memalloc_noio_save(), and
++	  drops redundant F2FS page-cache copies after each transfer.
++
+ config BLK_DEV_CRYPTOLOOP
+ 	tristate "Cryptoloop Support (DEPRECATED)"
+ 	select CRYPTO
 diff --git a/drivers/block/loop.c b/drivers/block/loop.c
-index aa7895f2cf95084eea051e2d4499e3fbd1c2169b..4aef1606a3f70df5cffa5769670c3adf407637a0 100644
+index aa7895f2cf95084eea051e2d4499e3fbd1c2169b..00a9ce1a2802ea830eaa407d54bb04d561586c07 100644
 --- a/drivers/block/loop.c
 +++ b/drivers/block/loop.c
-@@ -76,6 +76,10 @@
+@@ -76,6 +76,11 @@
  #include <linux/miscdevice.h>
  #include <linux/falloc.h>
  #include <linux/uio.h>
-+#ifdef CONFIG_ZRAM_SAGIT_WRITEBACK
++#ifdef CONFIG_SAGIT_FLASH_SWAP
 +#include <linux/fscrypt_legacy_keyring.h>
 +#include <linux/magic.h>
++#include <linux/sizes.h>
 +#endif
  #include "loop.h"
  
  #include <asm/uaccess.h>
-@@ -1413,6 +1417,13 @@ static int lo_ioctl(struct block_device *bdev, fmode_t mode,
+@@ -1413,6 +1418,13 @@ static int lo_ioctl(struct block_device *bdev, fmode_t mode,
  	int err;
  
  	mutex_lock_nested(&lo->lo_ctl_mutex, 1);
-+#ifdef CONFIG_ZRAM_SAGIT_WRITEBACK
-+	if (lo->zram_backing && cmd != LOOP_GET_STATUS &&
++#ifdef CONFIG_SAGIT_FLASH_SWAP
++	if (lo->swap_backing && cmd != LOOP_GET_STATUS &&
 +	    cmd != LOOP_GET_STATUS64) {
 +		mutex_unlock(&lo->lo_ctl_mutex);
 +		return -EBUSY;
@@ -75,12 +84,12 @@ index aa7895f2cf95084eea051e2d4499e3fbd1c2169b..4aef1606a3f70df5cffa5769670c3adf
  	switch (cmd) {
  	case LOOP_SET_FD:
  		err = loop_set_fd(lo, mode, bdev, arg);
-@@ -1596,6 +1607,12 @@ static int lo_compat_ioctl(struct block_device *bdev, fmode_t mode,
+@@ -1596,6 +1608,12 @@ static int lo_compat_ioctl(struct block_device *bdev, fmode_t mode,
  	switch(cmd) {
  	case LOOP_SET_STATUS:
  		mutex_lock(&lo->lo_ctl_mutex);
-+#ifdef CONFIG_ZRAM_SAGIT_WRITEBACK
-+		if (lo->zram_backing) {
++#ifdef CONFIG_SAGIT_FLASH_SWAP
++		if (lo->swap_backing) {
 +			mutex_unlock(&lo->lo_ctl_mutex);
 +			return -EBUSY;
 +		}
@@ -88,35 +97,40 @@ index aa7895f2cf95084eea051e2d4499e3fbd1c2169b..4aef1606a3f70df5cffa5769670c3adf
  		err = loop_set_status_compat(
  			lo, (const struct compat_loop_info __user *) arg);
  		mutex_unlock(&lo->lo_ctl_mutex);
-@@ -1758,6 +1775,111 @@ static int loop_queue_rq(struct blk_mq_hw_ctx *hctx,
+@@ -1758,6 +1776,157 @@ static int loop_queue_rq(struct blk_mq_hw_ctx *hctx,
  	return BLK_MQ_RQ_QUEUE_OK;
  }
  
-+#ifdef CONFIG_ZRAM_SAGIT_WRITEBACK
-+static bool loop_zram_key_live(struct inode *inode)
++#ifdef CONFIG_SAGIT_FLASH_SWAP
++#define SAGIT_FLASH_SWAP_MAX_BYTES (8ULL * SZ_1G)
++
++static bool loop_swap_key_live(struct inode *inode)
 +{
 +	return IS_ENCRYPTED(inode) && READ_ONCE(inode->i_crypt_info) &&
 +	       !fscrypt_legacy_revoked(inode);
 +}
 +
-+/* The zram owner holds an exclusive reference to the whole device. */
-+int loop_set_zram_backing(struct block_device *bdev, bool enable)
++/* The swap subsystem holds an exclusive reference to the whole loop device. */
++int loop_set_swap_backing(struct block_device *bdev, bool enable)
 +{
 +	struct loop_device *lo;
 +	struct inode *inode;
 +	struct file *file;
++	loff_t size;
 +	int ret = -EINVAL;
 +
-+	if (bdev->bd_disk->fops != &lo_fops || bdev->bd_contains != bdev)
++	if (!bdev || !bdev->bd_disk || bdev->bd_disk->fops != &lo_fops ||
++	    bdev->bd_contains != bdev)
 +		return -EINVAL;
 +
 +	lo = bdev->bd_disk->private_data;
 +	mutex_lock(&lo->lo_ctl_mutex);
-+	if (lo->lo_state != Lo_bound || lo->zram_backing == enable)
++	if (lo->lo_state != Lo_bound || lo->swap_backing == enable)
 +		goto out;
 +	if (enable) {
 +		file = lo->lo_backing_file;
 +		inode = file_inode(file);
++		size = i_size_read(inode);
 +		if (!(file->f_mode & FMODE_READ) ||
 +		    !(file->f_mode & FMODE_WRITE) ||
 +		    (file->f_flags & O_APPEND) || !file->f_op->read_iter ||
@@ -125,14 +139,22 @@ index aa7895f2cf95084eea051e2d4499e3fbd1c2169b..4aef1606a3f70df5cffa5769670c3adf
 +		    (lo->lo_flags & LO_FLAGS_READ_ONLY) || !lo->use_dio ||
 +		    !(lo->lo_flags & LO_FLAGS_AUTOCLEAR) ||
 +		    bdev_logical_block_size(bdev) != PAGE_SIZE ||
-+		    !S_ISREG(inode->i_mode) ||
++		    !S_ISREG(inode->i_mode) || inode->i_nlink != 0 ||
 +		    inode->i_sb->s_magic != F2FS_SUPER_MAGIC ||
-+		    i_size_read(inode) != i_size_read(bdev->bd_inode) ||
-+		    !loop_zram_key_live(inode))
++		    size < (loff_t)(2 * PAGE_SIZE) ||
++		    size > (loff_t)SAGIT_FLASH_SWAP_MAX_BYTES ||
++		    !IS_ALIGNED(size, PAGE_SIZE) ||
++		    size != i_size_read(bdev->bd_inode) ||
++		    !loop_swap_key_live(inode))
 +			goto out;
 +	}
 +	blk_mq_freeze_queue(lo->lo_queue);
-+	lo->zram_backing = enable;
++	lo->swap_backing = enable;
++	if (enable) {
++		/* Never punch holes into the preallocated encrypted swap file. */
++		queue_flag_clear_unlocked(QUEUE_FLAG_DISCARD, lo->lo_queue);
++		queue_flag_set_unlocked(QUEUE_FLAG_NONROT, lo->lo_queue);
++	}
 +	blk_mq_unfreeze_queue(lo->lo_queue);
 +	ret = 0;
 +out:
@@ -141,72 +163,105 @@ index aa7895f2cf95084eea051e2d4499e3fbd1c2169b..4aef1606a3f70df5cffa5769670c3adf
 +}
 +
 +/*
-+ * Encrypted F2FS returns zero from ->direct_IO to request the generic
-+ * buffered fallback. Keep IOCB_DIRECT so the generic write waits for
-+ * writeback and reports its errors. Never turn a short transfer into a
-+ * successful write or a zero-filled swap read. This runs on the loop thread.
++ * Encrypted F2FS returns zero from ->direct_IO to trigger the generic buffered
++ * fallback. Keep IOCB_DIRECT so writes wait for encrypted writeback and report
++ * errors, run under memalloc_noio_save() to prevent recursive reclaim deadlock,
++ * support multi-segment swap bios up to 8 GiB, and invalidate redundant F2FS
++ * page-cache copies immediately after each segment.
 + */
-+static int loop_zram_io(struct loop_device *lo, struct request *rq)
++static int loop_swap_io(struct loop_device *lo, struct request *rq)
 +{
 +	struct file *file = lo->lo_backing_file;
 +	struct inode *inode = file_inode(file);
++	struct bio_vec bvec;
++	struct req_iterator rq_iter;
 +	struct iov_iter iter;
-+	struct bio_vec bv;
 +	struct kiocb iocb;
 +	unsigned int noio;
 +	loff_t size = i_size_read(inode);
-+	pgoff_t index;
++	loff_t pos;
++	unsigned int total;
 +	bool write = rq_data_dir(rq) == WRITE;
-+	ssize_t done;
++	int ret = 0;
 +
-+	if (rq->cmd_flags & (REQ_DISCARD | REQ_FLUSH | REQ_WRITE_SAME))
++	if (rq->cmd_flags & (REQ_DISCARD | REQ_WRITE_SAME))
 +		return -EIO;
-+	if (!rq->bio || rq->bio != rq->biotail ||
-+	    blk_rq_bytes(rq) != PAGE_SIZE ||
-+	    !loop_zram_key_live(inode))
++	if (!loop_swap_key_live(inode))
 +		return -EIO;
-+	bv = bio_iovec(rq->bio);
-+	if (bv.bv_offset || bv.bv_len != PAGE_SIZE)
-+		return -EIO;
-+
-+	init_sync_kiocb(&iocb, file);
-+	iocb.ki_pos = (loff_t)blk_rq_pos(rq) << SECTOR_SHIFT;
-+	iocb.ki_flags |= IOCB_DIRECT;
-+	if ((file->f_flags & O_APPEND) || size < (loff_t)PAGE_SIZE ||
++	if ((rq->cmd_flags & REQ_FLUSH) && !blk_rq_bytes(rq)) {
++		noio = memalloc_noio_save();
++		ret = vfs_fsync(file, 0) ? -EIO : 0;
++		memalloc_noio_restore(noio);
++		return ret;
++	}
++	total = blk_rq_bytes(rq);
++	pos = (loff_t)blk_rq_pos(rq) << SECTOR_SHIFT;
++	if (!rq->bio || !total || (file->f_flags & O_APPEND) ||
++	    size < (loff_t)(2 * PAGE_SIZE) ||
++	    size > (loff_t)SAGIT_FLASH_SWAP_MAX_BYTES ||
++	    !IS_ALIGNED(size, PAGE_SIZE) ||
 +	    size != i_size_read(lo->lo_device->bd_inode) ||
-+	    !IS_ALIGNED(iocb.ki_pos, PAGE_SIZE) || iocb.ki_pos < 0 ||
-+	    iocb.ki_pos > size - (loff_t)PAGE_SIZE)
++	    !IS_ALIGNED(pos, PAGE_SIZE) || !IS_ALIGNED(total, PAGE_SIZE) ||
++	    pos < 0 || pos > size - (loff_t)total)
 +		return -EIO;
-+	index = iocb.ki_pos >> PAGE_SHIFT;
 +
-+	iov_iter_bvec(&iter, ITER_BVEC | rq_data_dir(rq), &bv, 1, PAGE_SIZE);
 +	noio = memalloc_noio_save();
-+	if (write) {
-+		done = file->f_op->write_iter(&iocb, &iter);
-+		/* Force the verification read through F2FS. */
-+		if (done == PAGE_SIZE &&
-+		    invalidate_inode_pages2_range(file->f_mapping,
-+					      index, index))
-+			done = -EIO;
-+	} else {
-+		done = file->f_op->read_iter(&iocb, &iter);
-+		invalidate_mapping_pages(file->f_mapping, index, index);
++	rq_for_each_segment(bvec, rq, rq_iter) {
++		pgoff_t start_idx, end_idx;
++		ssize_t done;
++
++		if (bvec.bv_offset || !bvec.bv_len ||
++		    !IS_ALIGNED(bvec.bv_len, PAGE_SIZE) ||
++		    !loop_swap_key_live(inode)) {
++			ret = -EIO;
++			break;
++		}
++		init_sync_kiocb(&iocb, file);
++		iocb.ki_pos = pos;
++		iocb.ki_flags |= IOCB_DIRECT;
++		iov_iter_bvec(&iter, ITER_BVEC | rq_data_dir(rq), &bvec, 1,
++			      bvec.bv_len);
++		start_idx = pos >> PAGE_SHIFT;
++		end_idx = (pos + bvec.bv_len - 1) >> PAGE_SHIFT;
++		if (write) {
++			done = file->f_op->write_iter(&iocb, &iter);
++			invalidate_mapping_pages(file->f_mapping, start_idx,
++						 end_idx);
++		} else {
++			done = file->f_op->read_iter(&iocb, &iter);
++			if (done == bvec.bv_len) {
++				unsigned int off;
++
++				for (off = 0; off < bvec.bv_len;
++				     off += PAGE_SIZE)
++					flush_dcache_page(bvec.bv_page +
++							  (off >> PAGE_SHIFT));
++			}
++			invalidate_mapping_pages(file->f_mapping, start_idx,
++						 end_idx);
++		}
++		if (done != bvec.bv_len) {
++			ret = -EIO;
++			break;
++		}
++		pos += bvec.bv_len;
++		cond_resched();
 +	}
 +	memalloc_noio_restore(noio);
-+	return done == PAGE_SIZE ? 0 : -EIO;
++	return ret;
 +}
 +#endif
 +
  static void loop_handle_cmd(struct loop_cmd *cmd)
  {
  	const bool write = cmd->rq->cmd_flags & REQ_WRITE;
-@@ -1769,6 +1891,13 @@ static void loop_handle_cmd(struct loop_cmd *cmd)
+@@ -1769,6 +1938,13 @@ static void loop_handle_cmd(struct loop_cmd *cmd)
  		goto failed;
  	}
  
-+#ifdef CONFIG_ZRAM_SAGIT_WRITEBACK
-+	if (lo->zram_backing) {
-+		ret = loop_zram_io(lo, cmd->rq);
++#ifdef CONFIG_SAGIT_FLASH_SWAP
++	if (lo->swap_backing) {
++		ret = loop_swap_io(lo, cmd->rq);
 +		blk_mq_complete_request(cmd->rq, ret);
 +		return;
 +	}
@@ -215,1066 +270,21 @@ index aa7895f2cf95084eea051e2d4499e3fbd1c2169b..4aef1606a3f70df5cffa5769670c3adf
   failed:
  	/* complete non-aio request */
 diff --git a/drivers/block/loop.h b/drivers/block/loop.h
-index 60f0fd2c0c6527cc8e1bdda469d7042aa74a1172..93fdbaca36c7b2afeb298ec9948b0e2503b2741f 100644
+index 60f0fd2c0c6527cc8e1bdda469d7042aa74a1172..18b16f4e00c562abc3b46b91822ce08ede2add61 100644
 --- a/drivers/block/loop.h
 +++ b/drivers/block/loop.h
 @@ -59,6 +59,9 @@ struct loop_device {
  	struct kthread_worker	worker;
  	struct task_struct	*worker_task;
  	bool			use_dio;
-+#ifdef CONFIG_ZRAM_SAGIT_WRITEBACK
-+	bool			zram_backing;
++#ifdef CONFIG_SAGIT_FLASH_SWAP
++	bool			swap_backing;
 +#endif
  	bool			sysfs_inited;
  
  	struct request_queue	*lo_queue;
-@@ -88,6 +91,9 @@ struct loop_func_table {
- 	struct module *owner;
- }; 
- 
-+#ifdef CONFIG_ZRAM_SAGIT_WRITEBACK
-+int loop_set_zram_backing(struct block_device *bdev, bool enable);
-+#endif
- int loop_register_transfer(struct loop_func_table *funcs);
- int loop_unregister_transfer(int number); 
- 
-diff --git a/drivers/block/zram/Kconfig b/drivers/block/zram/Kconfig
-index d7294241e697125798a9defcb5b9f0d4c5711267..247e3216f51aefa2c94b258f088ebef6f4937865 100644
---- a/drivers/block/zram/Kconfig
-+++ b/drivers/block/zram/Kconfig
-@@ -22,16 +22,28 @@ config ZRAM_DEF_COMP_LZ4
- 	  can be selected via comp_algorithm before setting the disk size.
- 
- config ZRAM_WRITEBACK
--       bool "Write back incompressible page to backing device"
--       depends on ZRAM
--       default n
--       help
--	 With incompressible page, there is no memory saving to keep it
--	 in memory. Instead, write it out to backing device.
--	 For this feature, admin should set up backing device via
--	 /sys/block/zramX/backing_dev.
--
--	 See Documentation/blockdev/zram.txt for more information.
-+	bool "Write back incompressible pages to a backing device"
-+	depends on ZRAM
-+	select CRC32
-+	default n
-+	help
-+	  Enable bounded writeback for incompressible pages. Before setting
-+	  the disk size, an administrator must configure backing storage via
-+	  /sys/block/zramX/backing_dev. Without it all pages stay in RAM.
-+
-+	  See Documentation/blockdev/zram.txt for more information.
-+
-+config ZRAM_SAGIT_WRITEBACK
-+	bool "Require encrypted F2FS loop backing on sagit"
-+	depends on ZRAM_WRITEBACK && ZRAM=y && BLK_DEV_LOOP=y
-+	depends on ARM64_4K_PAGES && F2FS_FS=y && F2FS_FS_ENCRYPTION
-+	help
-+	  Only accept a writable, autoclearing loop on encrypted F2FS with
-+	  a live key, aligned direct I/O requests and no transforms. This
-+	  does not enable disk writes until userspace binds backing_dev.
-+	  Reject short transfers, retain RAM pages until verified and
-+	  prevent reconfiguration of a bound loop until zram is reset.
-+	  The backing file must be private to the current boot.
- 
- config ZRAM_MEMORY_TRACKING
- 	bool "Track zRam block status"
-diff --git a/drivers/block/zram/zram_drv.c b/drivers/block/zram/zram_drv.c
-index a02c412e85026fd8b3ff93ee4e935c6ce3642f4f..123a618fe30d30e26e3c26fa02bdf99b4432e111 100644
---- a/drivers/block/zram/zram_drv.c
-+++ b/drivers/block/zram/zram_drv.c
-@@ -33,6 +33,17 @@
- #include <linux/sysfs.h>
- #include <linux/debugfs.h>
- 
-+#ifdef CONFIG_ZRAM_WRITEBACK
-+#include <linux/crc32.h>
-+#include <linux/mempool.h>
-+#include <linux/sched.h>
-+#include <linux/workqueue.h>
-+#endif
-+#ifdef CONFIG_ZRAM_SAGIT_WRITEBACK
-+#include <linux/major.h>
-+#include <linux/sizes.h>
-+#include "../loop.h"
-+#endif
- #include "zram_drv.h"
- 
- static DEFINE_IDR(zram_index_idr);
-@@ -286,9 +297,307 @@ static ssize_t mem_used_max_store(struct device *dev,
- }
- 
- #ifdef CONFIG_ZRAM_WRITEBACK
-+/*
-+ * Only the single writer reserves backing slots. Each committed slot
-+ * holds one reference until a discard or replacement. Readers take a
-+ * reference under the zram slot lock before dropping it for I/O.
-+ */
-+#define ZRAM_WB_QUEUE_SIZE 512
-+struct zram_wb_entry {
-+	atomic_t refs;
-+	u32 checksum;
-+};
-+
-+struct zram_wb {
-+	struct zram *zram;
-+	struct zram_wb_entry *entries;
-+	unsigned long *bitmap;
-+	unsigned long nr_pages;
-+	unsigned long next;
-+	struct page *scratch;
-+	struct workqueue_struct *wq;
-+	mempool_t *reads;
-+	struct work_struct writer;
-+	spinlock_t lock;
-+	unsigned int head, tail;
-+	u32 candidate[ZRAM_WB_QUEUE_SIZE];
-+	bool stopped;
-+	atomic64_t used, read, written;
-+};
-+
-+struct zram_read_work {
-+	struct work_struct work;
-+	struct zram *zram;
-+	struct bio *bio;
-+};
-+
-+static void __zram_make_request(struct zram *zram, struct bio *bio);
-+
- static bool zram_wb_enabled(struct zram *zram)
- {
--	return zram->backing_dev;
-+	return zram->backing_dev != NULL;
-+}
-+
-+static void put_entry_bdev(struct zram_wb *wb, unsigned long entry)
-+{
-+	if (atomic_dec_and_test(&wb->entries[entry].refs)) {
-+		atomic64_dec(&wb->used);
-+		clear_bit(entry, wb->bitmap);
-+	}
-+}
-+
-+static void zram_wb_clear(struct zram *zram, u32 index)
-+{
-+	put_entry_bdev(zram->wb, zram_get_element(zram, index));
-+	zram_clear_flag(zram, index, ZRAM_WB);
-+	zram_set_element(zram, index, 0);
-+}
-+
-+/* Only called from dedicated workers, never inside ->make_request_fn. */
-+static int zram_wb_io(struct zram_wb *wb, unsigned long entry,
-+		      struct page *page, int rw)
-+{
-+	struct bio *bio;
-+	int ret = -EIO;
-+
-+	bio = bio_alloc(GFP_NOIO, 1);
-+	if (!bio)
-+		return -ENOMEM;
-+	bio->bi_bdev = wb->zram->bdev;
-+	/* Keep one loop transfer per page even if nomerges is changed. */
-+	bio->bi_rw |= REQ_NOMERGE;
-+	bio->bi_iter.bi_sector = (sector_t)entry << SECTORS_PER_PAGE_SHIFT;
-+	if (bio_add_page(bio, page, PAGE_SIZE, 0) == PAGE_SIZE)
-+		ret = submit_bio_wait(rw, bio);
-+	bio_put(bio);
-+	return ret;
-+}
-+
-+static u32 zram_wb_checksum(struct page *page)
-+{
-+	void *p = kmap_atomic(page);
-+	u32 sum = crc32_le(~0U, p, PAGE_SIZE);
-+
-+	kunmap_atomic(p);
-+	return sum;
-+}
-+
-+static int read_from_bdev(struct zram_wb *wb, unsigned long entry,
-+			  struct page *page)
-+{
-+	int ret = zram_wb_io(wb, entry, page, READ);
-+
-+	if (!ret && zram_wb_checksum(page) != wb->entries[entry].checksum)
-+		ret = -EIO;
-+	if (ret) {
-+		clear_highpage(page);
-+		WRITE_ONCE(wb->stopped, true);
-+		pr_err_ratelimited("backing read failed (%d), stopping writes\n",
-+				   ret);
-+	} else {
-+		atomic64_inc(&wb->read);
-+	}
-+	put_entry_bdev(wb, entry);
-+	return ret;
-+}
-+
-+static void zram_read_worker(struct work_struct *work)
-+{
-+	struct zram_read_work *r = container_of(work, struct zram_read_work,
-+						work);
-+	struct zram *zram = r->zram;
-+	struct bio *bio = r->bio;
-+	unsigned int noio = memalloc_noio_save();
-+
-+	mempool_free(r, zram->wb->reads);
-+	__zram_make_request(zram, bio);
-+	memalloc_noio_restore(noio);
-+}
-+
-+/*
-+ * Run a whole bio on a worker, including any read-modify-write on large
-+ * page kernels. Its original completion reports the first failed segment.
-+ */
-+static void zram_queue_read(struct zram *zram, struct bio *bio)
-+{
-+	struct zram_wb *wb = zram->wb;
-+	struct zram_read_work *r = mempool_alloc(wb->reads, GFP_NOIO);
-+
-+	if (!r) {
-+		bio_io_error(bio);
-+		return;
-+	}
-+	INIT_WORK(&r->work, zram_read_worker);
-+	r->zram = zram;
-+	r->bio = bio;
-+	queue_work(wb->wq, &r->work);
-+}
-+
-+static void zram_wb_one(struct zram_wb *wb, u32 index)
-+{
-+	struct zram *zram = wb->zram;
-+	unsigned long entry;
-+	void *src;
-+	int ret;
-+
-+	if (atomic64_read(&wb->used) >= wb->nr_pages)
-+		return;
-+	entry = find_next_zero_bit(wb->bitmap, wb->nr_pages, wb->next);
-+	if (entry == wb->nr_pages)
-+		entry = find_first_zero_bit(wb->bitmap, wb->nr_pages);
-+	if (entry == wb->nr_pages)
-+		return;
-+
-+	zram_slot_lock(zram, index);
-+	if (!zram_test_flag(zram, index, ZRAM_HUGE) ||
-+	    zram_test_flag(zram, index, ZRAM_WB)) {
-+		zram_slot_unlock(zram, index);
-+		return;
-+	}
-+	src = zs_map_object(zram->mem_pool, zram_get_handle(zram, index),
-+			    ZS_MM_RO);
-+	memcpy(page_address(wb->scratch), src, PAGE_SIZE);
-+	zs_unmap_object(zram->mem_pool, zram_get_handle(zram, index));
-+	zram_set_flag(zram, index, ZRAM_WB_PENDING);
-+	zram_slot_unlock(zram, index);
-+
-+	set_bit(entry, wb->bitmap);
-+	wb->next = entry + 1 == wb->nr_pages ? 0 : entry + 1;
-+	atomic_set(&wb->entries[entry].refs, 1);
-+	atomic64_inc(&wb->used);
-+	wb->entries[entry].checksum = zram_wb_checksum(wb->scratch);
-+	ret = zram_wb_io(wb, entry, wb->scratch, WRITE);
-+	clear_highpage(wb->scratch);
-+	if (!ret)
-+		ret = zram_wb_io(wb, entry, wb->scratch, READ);
-+
-+	/* Verify the decrypted data against the still-resident RAM copy. */
-+	zram_slot_lock(zram, index);
-+	if (!ret && zram_test_flag(zram, index, ZRAM_WB_PENDING)) {
-+		unsigned long handle = zram_get_handle(zram, index);
-+
-+		src = zs_map_object(zram->mem_pool, handle, ZS_MM_RO);
-+		if (memcmp(page_address(wb->scratch), src, PAGE_SIZE))
-+			ret = -EIO;
-+		zs_unmap_object(zram->mem_pool, handle);
-+	}
-+	clear_highpage(wb->scratch);
-+	if (ret) {
-+		atomic64_inc(&zram->stats.failed_writes);
-+		WRITE_ONCE(wb->stopped, true);
-+	}
-+
-+	/* Free or replacement clears PENDING even across handle reuse. */
-+	if (!ret && !READ_ONCE(wb->stopped) &&
-+	    zram_test_flag(zram, index, ZRAM_WB_PENDING)) {
-+		zram_free_page(zram, index);
-+		zram_set_element(zram, index, entry);
-+		zram_set_flag(zram, index, ZRAM_WB);
-+		atomic64_inc(&wb->written);
-+		atomic64_inc(&zram->stats.pages_stored);
-+	} else {
-+		zram_clear_flag(zram, index, ZRAM_WB_PENDING);
-+		put_entry_bdev(wb, entry);
-+	}
-+	zram_slot_unlock(zram, index);
-+	if (ret)
-+		pr_err_ratelimited("backing write or verification failed (%d), keeping RAM pages\n",
-+				   ret);
-+}
-+
-+/* One work item is never run in parallel with itself on the same queue. */
-+static void zram_write_worker(struct work_struct *work)
-+{
-+	struct zram_wb *wb = container_of(work, struct zram_wb, writer);
-+	unsigned int noio = memalloc_noio_save();
-+	unsigned long flags;
-+	u32 index;
-+
-+	for (;;) {
-+		spin_lock_irqsave(&wb->lock, flags);
-+		if (wb->head == wb->tail || READ_ONCE(wb->stopped)) {
-+			spin_unlock_irqrestore(&wb->lock, flags);
-+			break;
-+		}
-+		index = wb->candidate[wb->tail];
-+		wb->tail = (wb->tail + 1) % ZRAM_WB_QUEUE_SIZE;
-+		spin_unlock_irqrestore(&wb->lock, flags);
-+		zram_wb_one(wb, index);
-+		cond_resched();
-+	}
-+	memalloc_noio_restore(noio);
-+}
-+
-+static void zram_queue_write(struct zram *zram, u32 index)
-+{
-+	struct zram_wb *wb = zram->wb;
-+	unsigned long flags;
-+	unsigned int next;
-+
-+	if (!wb || READ_ONCE(wb->stopped))
-+		return;
-+	/* Never allocate or wait in swap-out. Excess pages stay in RAM. */
-+	spin_lock_irqsave(&wb->lock, flags);
-+	next = (wb->head + 1) % ZRAM_WB_QUEUE_SIZE;
-+	if (next != wb->tail) {
-+		wb->candidate[wb->head] = index;
-+		wb->head = next;
-+		queue_work(wb->wq, &wb->writer);
-+	}
-+	spin_unlock_irqrestore(&wb->lock, flags);
-+}
-+
-+static void zram_wb_destroy(struct zram_wb *wb)
-+{
-+	if (wb->wq)
-+		destroy_workqueue(wb->wq);
-+	mempool_destroy(wb->reads);
-+	if (wb->scratch) {
-+		clear_highpage(wb->scratch);
-+		__free_page(wb->scratch);
-+	}
-+	vfree(wb->bitmap);
-+	vfree(wb->entries);
-+	kfree(wb);
-+}
-+
-+static struct zram_wb *zram_wb_create(struct zram *zram, unsigned long pages)
-+{
-+	struct zram_wb *wb;
-+
-+	if (!pages || pages > SIZE_MAX / sizeof(struct zram_wb_entry))
-+		return ERR_PTR(-EINVAL);
-+	wb = kzalloc(sizeof(*wb), GFP_KERNEL);
-+	if (!wb)
-+		return ERR_PTR(-ENOMEM);
-+	wb->zram = zram;
-+	wb->nr_pages = pages;
-+	wb->entries = vzalloc(pages * sizeof(*wb->entries));
-+	wb->bitmap = vzalloc(BITS_TO_LONGS(pages) * sizeof(long));
-+	wb->scratch = alloc_page(GFP_KERNEL | __GFP_ZERO);
-+	wb->reads = mempool_create_kmalloc_pool(16,
-+					sizeof(struct zram_read_work));
-+	wb->wq = alloc_workqueue("zram-wb-%s", WQ_UNBOUND | WQ_MEM_RECLAIM, 4,
-+				 zram->disk->disk_name);
-+	if (!wb->wq || !wb->reads || !wb->scratch ||
-+	    !wb->entries || !wb->bitmap) {
-+		zram_wb_destroy(wb);
-+		return ERR_PTR(-ENOMEM);
-+	}
-+	spin_lock_init(&wb->lock);
-+	INIT_WORK(&wb->writer, zram_write_worker);
-+	return wb;
-+}
-+
-+static void zram_wb_stop(struct zram *zram)
-+{
-+	struct zram_wb *wb = zram->wb;
-+
-+	if (wb) {
-+		WRITE_ONCE(wb->stopped, true);
-+		cancel_work_sync(&wb->writer);
-+		flush_workqueue(wb->wq);
-+	}
- }
- 
- static void reset_bdev(struct zram *zram)
-@@ -299,24 +608,41 @@ static void reset_bdev(struct zram *zram)
- 		return;
- 
- 	bdev = zram->bdev;
-+	zram_wb_destroy(zram->wb);
-+	zram->wb = NULL;
-+#ifdef CONFIG_ZRAM_SAGIT_WRITEBACK
-+	loop_set_zram_backing(bdev, false);
-+#endif
- 	if (zram->old_block_size)
- 		set_blocksize(bdev, zram->old_block_size);
--	blkdev_put(bdev, FMODE_READ|FMODE_WRITE|FMODE_EXCL);
--	/* hope filp_close flush all of IO */
-+	blkdev_put(bdev, FMODE_READ | FMODE_WRITE | FMODE_EXCL);
- 	filp_close(zram->backing_dev, NULL);
- 	zram->backing_dev = NULL;
- 	zram->old_block_size = 0;
- 	zram->bdev = NULL;
-+}
-+
-+static ssize_t bd_stat_show(struct device *dev, struct device_attribute *attr,
-+			    char *buf)
-+{
-+	struct zram *zram = dev_to_zram(dev);
-+	struct zram_wb *wb;
-+	ssize_t ret;
- 
--	kvfree(zram->bitmap);
--	zram->bitmap = NULL;
-+	down_read(&zram->init_lock);
-+	wb = zram->wb;
-+	ret = scnprintf(buf, PAGE_SIZE, "%llu %llu %llu\n",
-+			wb ? (u64)atomic64_read(&wb->used) : 0ULL,
-+			wb ? (u64)atomic64_read(&wb->read) : 0ULL,
-+			wb ? (u64)atomic64_read(&wb->written) : 0ULL);
-+	up_read(&zram->init_lock);
-+	return ret;
- }
- 
- static ssize_t backing_dev_show(struct device *dev,
- 		struct device_attribute *attr, char *buf)
- {
- 	struct zram *zram = dev_to_zram(dev);
--	struct file *file = zram->backing_dev;
- 	char *p;
- 	ssize_t ret;
- 
-@@ -327,7 +653,7 @@ static ssize_t backing_dev_show(struct device *dev,
- 		return 5;
- 	}
- 
--	p = file_path(file, buf, PAGE_SIZE - 1);
-+	p = file_path(zram->backing_dev, buf, PAGE_SIZE - 1);
- 	if (IS_ERR(p)) {
- 		ret = PTR_ERR(p);
- 		goto out;
-@@ -349,20 +675,22 @@ static ssize_t backing_dev_store(struct device *dev,
- 	struct file *backing_dev = NULL;
- 	struct inode *inode;
- 	struct address_space *mapping;
--	unsigned int bitmap_sz, old_block_size = 0;
--	unsigned long nr_pages, *bitmap = NULL;
-+	unsigned int old_block_size;
-+	unsigned long nr_pages;
-+	loff_t bytes;
- 	struct block_device *bdev = NULL;
-+	struct zram_wb *wb;
- 	int err;
- 	struct zram *zram = dev_to_zram(dev);
--	gfp_t kmalloc_flags;
- 
- 	file_name = kmalloc(PATH_MAX, GFP_KERNEL);
- 	if (!file_name)
- 		return -ENOMEM;
- 
- 	down_write(&zram->init_lock);
--	if (init_done(zram)) {
--		pr_info("Can't setup backing device for initialized device\n");
-+	if (READ_ONCE(zram->claim) || init_done(zram) ||
-+	    zram_wb_enabled(zram)) {
-+		pr_info("Device busy or already has backing storage\n");
- 		err = -EBUSY;
- 		goto out;
- 	}
-@@ -389,48 +717,70 @@ static ssize_t backing_dev_store(struct device *dev,
- 		goto out;
- 	}
- 
-+#ifdef CONFIG_ZRAM_SAGIT_WRITEBACK
-+	if (I_BDEV(inode)->bd_disk->major != LOOP_MAJOR) {
-+		err = -EINVAL;
-+		goto out;
-+	}
-+#endif
-+	if (I_BDEV(inode)->bd_disk->major == zram_major) {
-+		err = -EINVAL;
-+		goto out;
-+	}
- 	bdev = bdgrab(I_BDEV(inode));
- 	err = blkdev_get(bdev, FMODE_READ | FMODE_WRITE | FMODE_EXCL, zram);
--	if (err < 0)
-+	if (err < 0) {
-+		/* blkdev_get() already dropped the reference on failure. */
-+		bdev = NULL;
- 		goto out;
-+	}
- 
--	nr_pages = i_size_read(inode) >> PAGE_SHIFT;
--	bitmap_sz = BITS_TO_LONGS(nr_pages) * sizeof(long);
--	kmalloc_flags = GFP_KERNEL | __GFP_ZERO;
--	if (bitmap_sz > PAGE_SIZE)
--		kmalloc_flags |= __GFP_NOWARN | __GFP_NORETRY;
--
--	bitmap = kmalloc_node(bitmap_sz, kmalloc_flags, NUMA_NO_NODE);
--	if (!bitmap && bitmap_sz > PAGE_SIZE)
--		bitmap = vzalloc(bitmap_sz);
--
--	if (!bitmap) {
--		err = -ENOMEM;
-+	bytes = i_size_read(inode);
-+#ifdef CONFIG_ZRAM_SAGIT_WRITEBACK
-+	if (bytes > SZ_1G) {
-+		err = -EINVAL;
-+		goto out;
-+	}
-+#endif
-+	nr_pages = bytes >> PAGE_SHIFT;
-+	if (bytes <= 0 || !IS_ALIGNED(bytes, PAGE_SIZE) ||
-+	    nr_pages != ((u64)bytes >> PAGE_SHIFT)) {
-+		err = -EINVAL;
- 		goto out;
- 	}
--
- 	old_block_size = block_size(bdev);
- 	err = set_blocksize(bdev, PAGE_SIZE);
- 	if (err)
- 		goto out;
--
--	reset_bdev(zram);
--	spin_lock_init(&zram->bitmap_lock);
--
-+	wb = zram_wb_create(zram, nr_pages);
-+	if (IS_ERR(wb)) {
-+		err = PTR_ERR(wb);
-+		goto restore;
-+	}
-+#ifdef CONFIG_ZRAM_SAGIT_WRITEBACK
-+	err = loop_set_zram_backing(bdev, true);
-+	if (!err && i_size_read(inode) != bytes) {
-+		loop_set_zram_backing(bdev, false);
-+		err = -EINVAL;
-+	}
-+	if (err) {
-+		zram_wb_destroy(wb);
-+		goto restore;
-+	}
-+#endif
-+	zram->wb = wb;
- 	zram->old_block_size = old_block_size;
- 	zram->bdev = bdev;
- 	zram->backing_dev = backing_dev;
--	zram->bitmap = bitmap;
--	zram->nr_pages = nr_pages;
- 	up_write(&zram->init_lock);
- 
- 	pr_info("setup backing device %s\n", file_name);
- 	kfree(file_name);
- 
- 	return len;
-+restore:
-+	set_blocksize(bdev, old_block_size);
- out:
--	if (bitmap)
--		kvfree(bitmap);
- 
- 	if (bdev)
- 		blkdev_put(bdev, FMODE_READ | FMODE_WRITE | FMODE_EXCL);
-@@ -445,198 +795,10 @@ out:
- 	return err;
- }
- 
--static unsigned long get_entry_bdev(struct zram *zram)
--{
--	unsigned long entry;
--
--	spin_lock(&zram->bitmap_lock);
--	/* skip 0 bit to confuse zram.handle = 0 */
--	entry = find_next_zero_bit(zram->bitmap, zram->nr_pages, 1);
--	if (entry == zram->nr_pages) {
--		spin_unlock(&zram->bitmap_lock);
--		return 0;
--	}
--
--	set_bit(entry, zram->bitmap);
--	spin_unlock(&zram->bitmap_lock);
--
--	return entry;
--}
--
--static void put_entry_bdev(struct zram *zram, unsigned long entry)
--{
--	int was_set;
--
--	spin_lock(&zram->bitmap_lock);
--	was_set = test_and_clear_bit(entry, zram->bitmap);
--	spin_unlock(&zram->bitmap_lock);
--	WARN_ON_ONCE(!was_set);
--}
--
--static void zram_page_end_io(struct bio *bio)
--{
--	struct page *page = bio->bi_io_vec[0].bv_page;
--
--	page_endio(page, bio_data_dir(bio), bio->bi_error);
--	bio_put(bio);
--}
--
--/*
-- * Returns 1 if the submission is successful.
-- */
--static int read_from_bdev_async(struct zram *zram, struct bio_vec *bvec,
--			unsigned long entry, struct bio *parent)
--{
--	struct bio *bio;
--
--	bio = bio_alloc(GFP_ATOMIC, 1);
--	if (!bio)
--		return -ENOMEM;
--
--	bio->bi_iter.bi_sector = entry * (PAGE_SIZE >> 9);
--	bio->bi_bdev = zram->bdev;
--	if (!bio_add_page(bio, bvec->bv_page, bvec->bv_len, bvec->bv_offset)) {
--		bio_put(bio);
--		return -EIO;
--	}
--
--	if (!parent) {
--		bio->bi_rw = 0;
--		bio->bi_end_io = zram_page_end_io;
--	} else {
--		bio->bi_rw = parent->bi_rw;
--		bio_chain(bio, parent);
--	}
--
--	submit_bio(READ, bio);
--	return 1;
--}
--
--struct zram_work {
--	struct work_struct work;
--	struct zram *zram;
--	unsigned long entry;
--	struct bio *bio;
--};
--
--#if PAGE_SIZE != 4096
--static void zram_sync_read(struct work_struct *work)
--{
--	struct bio_vec bvec;
--	struct zram_work *zw = container_of(work, struct zram_work, work);
--	struct zram *zram = zw->zram;
--	unsigned long entry = zw->entry;
--	struct bio *bio = zw->bio;
--
--	read_from_bdev_async(zram, &bvec, entry, bio);
--}
--
--/*
-- * Block layer want one ->make_request_fn to be active at a time
-- * so if we use chained IO with parent IO in same context,
-- * it's a deadlock. To avoid, it, it uses worker thread context.
-- */
--static int read_from_bdev_sync(struct zram *zram, struct bio_vec *bvec,
--				unsigned long entry, struct bio *bio)
--{
--	struct zram_work work;
--
--	work.zram = zram;
--	work.entry = entry;
--	work.bio = bio;
--
--	INIT_WORK_ONSTACK(&work.work, zram_sync_read);
--	queue_work(system_unbound_wq, &work.work);
--	flush_work(&work.work);
--	destroy_work_on_stack(&work.work);
--
--	return 1;
--}
--#else
--static int read_from_bdev_sync(struct zram *zram, struct bio_vec *bvec,
--				unsigned long entry, struct bio *bio)
--{
--	WARN_ON(1);
--	return -EIO;
--}
--#endif
--
--static int read_from_bdev(struct zram *zram, struct bio_vec *bvec,
--			unsigned long entry, struct bio *parent, bool sync)
--{
--	if (sync)
--		return read_from_bdev_sync(zram, bvec, entry, parent);
--	else
--		return read_from_bdev_async(zram, bvec, entry, parent);
--}
--
--static int write_to_bdev(struct zram *zram, struct bio_vec *bvec,
--					u32 index, struct bio *parent,
--					unsigned long *pentry)
--{
--	struct bio *bio;
--	unsigned long entry;
--
--	bio = bio_alloc(GFP_ATOMIC, 1);
--	if (!bio)
--		return -ENOMEM;
--
--	entry = get_entry_bdev(zram);
--	if (!entry) {
--		bio_put(bio);
--		return -ENOSPC;
--	}
--
--	bio->bi_iter.bi_sector = entry * (PAGE_SIZE >> 9);
--	bio->bi_bdev = zram->bdev;
--	if (!bio_add_page(bio, bvec->bv_page, bvec->bv_len,
--					bvec->bv_offset)) {
--		bio_put(bio);
--		put_entry_bdev(zram, entry);
--		return -EIO;
--	}
--
--	if (!parent) {
--		bio->bi_rw = REQ_WRITE | REQ_SYNC;
--		bio->bi_end_io = zram_page_end_io;
--	} else {
--		bio->bi_rw = parent->bi_rw;
--		bio_chain(bio, parent);
--	}
--
--	submit_bio(WRITE, bio);
--	*pentry = entry;
--
--	return 0;
--}
--
--static void zram_wb_clear(struct zram *zram, u32 index)
--{
--	unsigned long entry;
--
--	zram_clear_flag(zram, index, ZRAM_WB);
--	entry = zram_get_element(zram, index);
--	zram_set_element(zram, index, 0);
--	put_entry_bdev(zram, entry);
--}
--
- #else
--static bool zram_wb_enabled(struct zram *zram) { return false; }
--static inline void reset_bdev(struct zram *zram) {};
--static int write_to_bdev(struct zram *zram, struct bio_vec *bvec,
--					u32 index, struct bio *parent,
--					unsigned long *pentry)
--
--{
--	return -EIO;
--}
--
--static int read_from_bdev(struct zram *zram, struct bio_vec *bvec,
--			unsigned long entry, struct bio *parent, bool sync)
--{
--	return -EIO;
--}
--static void zram_wb_clear(struct zram *zram, u32 index) {}
-+static inline void zram_wb_stop(struct zram *zram) {}
-+static inline void reset_bdev(struct zram *zram) {}
-+static inline void zram_queue_write(struct zram *zram, u32 index) {}
- #endif
- 
- #ifdef CONFIG_ZRAM_MEMORY_TRACKING
-@@ -958,11 +1120,16 @@ static void zram_free_page(struct zram *zram, size_t index)
- 		atomic64_dec(&zram->stats.huge_pages);
- 	}
- 
--	if (zram_wb_enabled(zram) && zram_test_flag(zram, index, ZRAM_WB)) {
--		zram_wb_clear(zram, index);
--		atomic64_dec(&zram->stats.pages_stored);
--		return;
-+#ifdef CONFIG_ZRAM_WRITEBACK
-+	if (zram_wb_enabled(zram)) {
-+		zram_clear_flag(zram, index, ZRAM_WB_PENDING);
-+		if (zram_test_flag(zram, index, ZRAM_WB)) {
-+			zram_wb_clear(zram, index);
-+			atomic64_dec(&zram->stats.pages_stored);
-+			return;
-+		}
- 	}
-+#endif
- 
- 	/*
- 	 * No memory is allocated for same element filled pages.
-@@ -991,31 +1158,28 @@ static void zram_free_page(struct zram *zram, size_t index)
- }
- 
- static int __zram_bvec_read(struct zram *zram, struct page *page, u32 index,
--				struct bio *bio, bool partial_io)
-+				struct bio *bio)
- {
- 	int ret;
- 	unsigned long handle;
- 	unsigned int size;
- 	void *src, *dst;
- 
--	if (zram_wb_enabled(zram)) {
--		zram_slot_lock(zram, index);
--		if (zram_test_flag(zram, index, ZRAM_WB)) {
--			struct bio_vec bvec;
-+	zram_slot_lock(zram, index);
-+#ifdef CONFIG_ZRAM_WRITEBACK
-+	if (zram_test_flag(zram, index, ZRAM_WB)) {
-+		unsigned long entry = zram_get_element(zram, index);
- 
-+		/* ->rw_page retries through a bio on a disk-backed swap-in. */
-+		if (!bio) {
- 			zram_slot_unlock(zram, index);
--
--			bvec.bv_page = page;
--			bvec.bv_len = PAGE_SIZE;
--			bvec.bv_offset = 0;
--			return read_from_bdev(zram, &bvec,
--					zram_get_element(zram, index),
--					bio, partial_io);
-+			return -EAGAIN;
- 		}
-+		atomic_inc(&zram->wb->entries[entry].refs);
- 		zram_slot_unlock(zram, index);
-+		return read_from_bdev(zram->wb, entry, page);
- 	}
--
--	zram_slot_lock(zram, index);
-+#endif
- 	handle = zram_get_handle(zram, index);
- 	if (!handle || zram_test_flag(zram, index, ZRAM_SAME)) {
- 		unsigned long value;
-@@ -1069,7 +1233,7 @@ static int zram_bvec_read(struct zram *zram, struct bio_vec *bvec,
- 			return -ENOMEM;
- 	}
- 
--	ret = __zram_bvec_read(zram, page, index, bio, is_partial_io(bvec));
-+	ret = __zram_bvec_read(zram, page, index, bio);
- 	if (unlikely(ret))
- 		goto out;
- 
-@@ -1089,7 +1253,7 @@ out:
- }
- 
- static int __zram_bvec_write(struct zram *zram, struct bio_vec *bvec,
--				u32 index, struct bio *bio)
-+			     u32 index)
- {
- 	int ret = 0;
- 	unsigned long alloced_pages;
-@@ -1100,7 +1264,6 @@ static int __zram_bvec_write(struct zram *zram, struct bio_vec *bvec,
- 	struct page *page = bvec->bv_page;
- 	unsigned long element = 0;
- 	enum zram_pageflags flags = 0;
--	bool allow_wb = true;
- 
- 	mem = kmap_atomic(page);
- 	if (page_same_filled(mem, &element)) {
-@@ -1125,20 +1288,8 @@ compress_again:
- 		return ret;
- 	}
- 
--	if (unlikely(comp_len >= huge_class_size)) {
-+	if (unlikely(comp_len >= huge_class_size))
- 		comp_len = PAGE_SIZE;
--		if (zram_wb_enabled(zram) && allow_wb) {
--			zcomp_stream_put(zram->comp);
--			ret = write_to_bdev(zram, bvec, index, bio, &element);
--			if (!ret) {
--				flags = ZRAM_WB;
--				ret = 1;
--				goto out;
--			}
--			allow_wb = false;
--			goto compress_again;
--		}
--	}
- 
- 	/*
- 	 * handle allocation has 2 paths:
-@@ -1215,6 +1366,8 @@ out:
- 
- 	/* Update stats */
- 	atomic64_inc(&zram->stats.pages_stored);
-+	if (comp_len == PAGE_SIZE)
-+		zram_queue_write(zram, index);
- 	return ret;
- }
- 
-@@ -1237,7 +1390,7 @@ static int zram_bvec_write(struct zram *zram, struct bio_vec *bvec,
- 		if (!page)
- 			return -ENOMEM;
- 
--		ret = __zram_bvec_read(zram, page, index, bio, true);
-+		ret = __zram_bvec_read(zram, page, index, bio);
- 		if (ret)
- 			goto out;
- 
-@@ -1252,7 +1405,7 @@ static int zram_bvec_write(struct zram *zram, struct bio_vec *bvec,
- 		vec.bv_offset = 0;
- 	}
- 
--	ret = __zram_bvec_write(zram, &vec, index, bio);
-+	ret = __zram_bvec_write(zram, &vec, index);
- out:
- 	if (is_partial_io(bvec))
- 		__free_page(page);
-@@ -1326,7 +1479,7 @@ static int zram_bvec_rw(struct zram *zram, struct bio_vec *bvec, u32 index,
- 	zram_accessed(zram, index);
- 	zram_slot_unlock(zram, index);
- 
--	if (unlikely(ret < 0)) {
-+	if (unlikely(ret < 0) && !(ret == -EAGAIN && !bio && rw == READ)) {
- 		if (rw == READ)
- 			atomic64_inc(&zram->stats.failed_reads);
- 		else
-@@ -1358,6 +1511,11 @@ static void __zram_make_request(struct zram *zram, struct bio *bio)
- 		struct bio_vec bv = bvec;
- 		unsigned int unwritten = bvec.bv_len;
- 
-+#ifdef CONFIG_ZRAM_SAGIT_WRITEBACK
-+		if (zram_wb_enabled(zram) &&
-+		    (bvec.bv_offset || bvec.bv_len != PAGE_SIZE))
-+			goto out;
-+#endif
- 		do {
- 			bv.bv_len = min_t(unsigned int, PAGE_SIZE - offset,
- 							unwritten);
-@@ -1391,6 +1549,14 @@ static blk_qc_t zram_make_request(struct request_queue *queue, struct bio *bio)
- 		goto error;
- 	}
- 
-+#ifdef CONFIG_ZRAM_WRITEBACK
-+	if (zram_wb_enabled(zram) && !(bio->bi_rw & REQ_DISCARD) &&
-+	    (bio_data_dir(bio) == READ ||
-+	     PAGE_SIZE != ZRAM_LOGICAL_BLOCK_SIZE)) {
-+		zram_queue_read(zram, bio);
-+		return BLK_QC_T_NONE;
-+	}
-+#endif
- 	__zram_make_request(zram, bio);
- 	return BLK_QC_T_NONE;
- 
-@@ -1469,8 +1635,10 @@ static void zram_reset_device(struct zram *zram)
- 	down_write(&zram->init_lock);
- 
- 	zram->limit_pages = 0;
-+	zram_wb_stop(zram);
- 
- 	if (!init_done(zram)) {
-+		reset_bdev(zram);
- 		up_write(&zram->init_lock);
- 		return;
- 	}
-@@ -1482,12 +1650,12 @@ static void zram_reset_device(struct zram *zram)
- 	set_capacity(zram->disk, 0);
- 	part_stat_set_all(&zram->disk->part0, 0);
- 
--	up_write(&zram->init_lock);
--	/* I/O operation under all of CPU are done so let's free */
-+	/* All backing reads and the writer have drained. */
- 	zram_meta_free(zram, disksize);
- 	memset(&zram->stats, 0, sizeof(zram->stats));
- 	zcomp_destroy(comp);
- 	reset_bdev(zram);
-+	up_write(&zram->init_lock);
- }
- 
- static ssize_t disksize_store(struct device *dev,
-@@ -1503,8 +1671,8 @@ static ssize_t disksize_store(struct device *dev,
- 		return -EINVAL;
- 
- 	down_write(&zram->init_lock);
--	if (init_done(zram)) {
--		pr_info("Cannot change disksize for initialized device\n");
-+	if (READ_ONCE(zram->claim) || init_done(zram)) {
-+		pr_info("Cannot change disksize for busy device\n");
- 		err = -EBUSY;
- 		goto out_unlock;
- 	}
-@@ -1568,18 +1736,18 @@ static ssize_t reset_store(struct device *dev,
- 	}
- 
- 	/* From now on, anyone can't open /dev/zram[0-9] */
--	zram->claim = true;
-+	WRITE_ONCE(zram->claim, true);
- 	mutex_unlock(&bdev->bd_mutex);
- 
- 	/* Make sure all the pending I/O are finished */
- 	fsync_bdev(bdev);
- 	zram_reset_device(zram);
- 	revalidate_disk(zram->disk);
--	bdput(bdev);
- 
- 	mutex_lock(&bdev->bd_mutex);
--	zram->claim = false;
-+	WRITE_ONCE(zram->claim, false);
- 	mutex_unlock(&bdev->bd_mutex);
-+	bdput(bdev);
- 
- 	return len;
- }
-@@ -1616,6 +1784,7 @@ static DEVICE_ATTR_RW(max_comp_streams);
- static DEVICE_ATTR_RW(comp_algorithm);
- #ifdef CONFIG_ZRAM_WRITEBACK
- static DEVICE_ATTR_RW(backing_dev);
-+static DEVICE_ATTR_RO(bd_stat);
- #endif
- 
- static struct attribute *zram_disk_attrs[] = {
-@@ -1629,6 +1798,7 @@ static struct attribute *zram_disk_attrs[] = {
- 	&dev_attr_comp_algorithm.attr,
- #ifdef CONFIG_ZRAM_WRITEBACK
- 	&dev_attr_backing_dev.attr,
-+	&dev_attr_bd_stat.attr,
- #endif
- 	&dev_attr_io_stat.attr,
- 	&dev_attr_mm_stat.attr,
-@@ -1760,7 +1930,7 @@ static int zram_remove(struct zram *zram)
- 		return -EBUSY;
- 	}
- 
--	zram->claim = true;
-+	WRITE_ONCE(zram->claim, true);
- 	mutex_unlock(&bdev->bd_mutex);
- 
- 	zram_debugfs_unregister(zram);
-diff --git a/drivers/block/zram/zram_drv.h b/drivers/block/zram/zram_drv.h
-index 72c8584b6dfff46847a73dbc066ceeff3ecbcec1..a688960035c2cca00949e98a6a27fa4fee34c102 100644
---- a/drivers/block/zram/zram_drv.h
-+++ b/drivers/block/zram/zram_drv.h
-@@ -47,6 +47,7 @@ enum zram_pageflags {
- 	ZRAM_LOCK = ZRAM_FLAG_SHIFT,
- 	ZRAM_SAME,	/* Page consists the same element */
- 	ZRAM_WB,	/* page is stored on backing_device */
-+	ZRAM_WB_PENDING, /* discard or replacement cancels this snapshot */
- 	ZRAM_HUGE,	/* Incompressible page */
- 
- 	__NR_ZRAM_PAGEFLAGS,
-@@ -108,9 +109,7 @@ struct zram {
- 	struct file *backing_dev;
- 	struct block_device *bdev;
- 	unsigned int old_block_size;
--	unsigned long *bitmap;
--	unsigned long nr_pages;
--	spinlock_t bitmap_lock;
-+	struct zram_wb *wb;
- #endif
- #ifdef CONFIG_ZRAM_MEMORY_TRACKING
- 	struct dentry *debugfs_dir;
 diff --git a/fs/crypto/crypto.c b/fs/crypto/crypto.c
-index 6123f302587e12d1e8f03239ba2c04633349883b..b0c47d9ad77c70ca012785bd48899895cbeee230 100644
+index 6123f302587e12d1e8f03239ba2c04633349883b..9ee7c3a569300dd23e49afde9071eb8c1d79d0ce 100644
 --- a/fs/crypto/crypto.c
 +++ b/fs/crypto/crypto.c
 @@ -451,6 +451,12 @@ void fscrypt_msg(struct super_block *sb, const char *level,
@@ -1284,7 +294,7 @@ index 6123f302587e12d1e8f03239ba2c04633349883b..b0c47d9ad77c70ca012785bd48899895
 +	unsigned int wq_flags = WQ_UNBOUND | WQ_HIGHPRI;
 +
 +	/* Encrypted loop swap-ins can depend on this work under pressure. */
-+	if (IS_ENABLED(CONFIG_ZRAM_SAGIT_WRITEBACK))
++	if (IS_ENABLED(CONFIG_SAGIT_FLASH_SWAP))
 +		wq_flags |= WQ_MEM_RECLAIM;
 +
  	/*
@@ -1300,5 +310,80 @@ index 6123f302587e12d1e8f03239ba2c04633349883b..b0c47d9ad77c70ca012785bd48899895
  	if (!fscrypt_read_workqueue)
  		goto fail;
  
+diff --git a/include/linux/swap.h b/include/linux/swap.h
+index e20462dd3bd18faa3b2cf8bc1bc66822a620cac1..a52fbb6cec2bda74e94319bf1a8e251d991ae2a1 100644
+--- a/include/linux/swap.h
++++ b/include/linux/swap.h
+@@ -154,6 +154,9 @@ enum {
+ 					/* add others here before... */
+ 	SWP_FAST	= (1 << 11),	/* blkdev access is fast and cheap */
+ 	SWP_SCANNING	= (1 << 12),	/* refcount in scan_swap_map */
++#ifdef CONFIG_SAGIT_FLASH_SWAP
++	SWP_SAGIT_LOOP	= (1 << 13),	/* encrypted F2FS swap loop */
++#endif
+ };
+ 
+ #define SWAP_CLUSTER_MAX 32UL
+@@ -454,6 +457,9 @@ extern void swap_shmem_alloc(swp_entry_t);
+ extern int swap_duplicate(swp_entry_t);
+ extern int swapcache_prepare(swp_entry_t);
+ extern void swap_free(swp_entry_t);
++#ifdef CONFIG_SAGIT_FLASH_SWAP
++int loop_set_swap_backing(struct block_device *bdev, bool enable);
++#endif
+ extern void swapcache_free(swp_entry_t);
+ extern int free_swap_and_cache(swp_entry_t);
+ extern int swap_type_of(dev_t, sector_t, struct block_device **);
+diff --git a/mm/swapfile.c b/mm/swapfile.c
+index 0a2a9ee2be15a99d88efc278e6dd756814c9a83b..21792beea80894952dcd04449eaa7128f144e985 100644
+--- a/mm/swapfile.c
++++ b/mm/swapfile.c
+@@ -35,6 +35,9 @@
+ #include <linux/swapfile.h>
+ #include <linux/sizes.h>
+ #include <linux/export.h>
++#ifdef CONFIG_SAGIT_FLASH_SWAP
++#include <linux/major.h>
++#endif
+ 
+ #include <asm/pgtable.h>
+ #include <asm/tlbflush.h>
+@@ -2054,6 +2057,10 @@ SYSCALL_DEFINE1(swapoff, const char __user *, specialfile)
+ 	inode = mapping->host;
+ 	if (S_ISBLK(inode->i_mode)) {
+ 		struct block_device *bdev = I_BDEV(inode);
++#ifdef CONFIG_SAGIT_FLASH_SWAP
++		if (p->flags & SWP_SAGIT_LOOP)
++			loop_set_swap_backing(bdev, false);
++#endif
+ 		set_blocksize(bdev, old_block_size);
+ 		blkdev_put(bdev, FMODE_READ | FMODE_WRITE | FMODE_EXCL);
+ 	} else {
+@@ -2281,6 +2288,14 @@ static int claim_swapfile(struct swap_info_struct *p, struct inode *inode)
+ 		error = set_blocksize(p->bdev, PAGE_SIZE);
+ 		if (error < 0)
+ 			return error;
++#ifdef CONFIG_SAGIT_FLASH_SWAP
++		if (p->bdev->bd_disk && p->bdev->bd_disk->major == LOOP_MAJOR) {
++			error = loop_set_swap_backing(p->bdev, true);
++			if (error < 0)
++				return error;
++			p->flags |= SWP_SAGIT_LOOP;
++		}
++#endif
+ 		p->flags |= SWP_BLKDEV;
+ 	} else if (S_ISREG(inode->i_mode)) {
+ 		p->bdev = inode->i_sb->s_bdev;
+@@ -2677,6 +2692,10 @@ bad_swap:
+ 	free_percpu(p->percpu_cluster);
+ 	p->percpu_cluster = NULL;
+ 	if (inode && S_ISBLK(inode->i_mode) && p->bdev) {
++#ifdef CONFIG_SAGIT_FLASH_SWAP
++		if (p->flags & SWP_SAGIT_LOOP)
++			loop_set_swap_backing(p->bdev, false);
++#endif
+ 		set_blocksize(p->bdev, p->old_block_size);
+ 		blkdev_put(p->bdev, FMODE_READ | FMODE_WRITE | FMODE_EXCL);
+ 	}
 
 base-commit: dc94467e3d73e8c1a2167da6846936dc5d1a6815

@@ -13,3 +13,10 @@ kernel/xiaomi/msm8998 dc94467e3d73e8c1a2167da6846936dc5d1a6815 0111-sagit-schedt
 device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0112-sagit-game-no-replay.patch
 frameworks/native 3e11c2b9ced2443c1a3cfd9d839a6449318e85e6 0113-nativewindow-version-vendor-stubs.patch
 system/zygote c24023080df0bdb5988c1e0c641d494574a97c40 0114-native-zygote-capability-bounds.patch
+kernel/xiaomi/msm8998 dc94467e3d73e8c1a2167da6846936dc5d1a6815 0115-sagit-thermal-no-early-hotplug.patch
+device/xiaomi/msm8998-common bb6c98e2f1348c45efe3234f1d0caf1fd469d80e 0116-sagit-thermal-engine-isolation.patch
+device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0117-sagit-thermal-near-unthrottled.patch
+kernel/xiaomi/msm8998 dc94467e3d73e8c1a2167da6846936dc5d1a6815 0118-sagit-kernel-io-and-idler.patch
+vendor/xiaomi/msm8998-common 9f0ddab69bfebd3bad1f444c2310871ea0f89b88 0119-sagit-perf-hal-no-override.patch
+device/xiaomi/msm8998-common bb6c98e2f1348c45efe3234f1d0caf1fd469d80e 0120-sagit-scheduling-io-and-render.patch
+device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0121-sagit-game-plan-b-profiles.patch

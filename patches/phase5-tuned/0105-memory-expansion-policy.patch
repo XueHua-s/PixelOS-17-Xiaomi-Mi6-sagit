@@ -1,24 +1,27 @@
-From c67de8197caa9877c4a09e34dfeb4b0b8b53ee7e Mon Sep 17 00:00:00 2001
-From: Sagit Build <sagit-build@localhost>
-Date: Thu, 17 Dec 2026 00:31:46 +0800
-Subject: [PATCH] sepolicy: separate sagit Settings requests from init memory
- status
+From ad2c1d6407ccc97ecfc86939cfac2c31fde52abf Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Fri, 18 Dec 2026 03:29:07 +0800
+Subject: [PATCH] sepolicy: label independent sagit ZRAM and flash-swap
+ properties
 
+Allow system_app (Settings) to write persist.sys.sagit.zram_gb and
+persist.sys.sagit.flash_swap_gb while restricting status properties to
+init. Retain legacy memory_expand properties for dirty-upgrade safety.
 ---
  private/property.te       | 6 ++++++
- private/property_contexts | 3 +++
+ private/property_contexts | 7 +++++++
  private/system_app.te     | 2 ++
- 3 files changed, 11 insertions(+)
+ 3 files changed, 15 insertions(+)
 
 diff --git a/private/property.te b/private/property.te
-index f1c0c0b0569b937858ff1b3dacee3184e53a6d50..c49da97ea5078326f2d0849dc24f5e4f0005f445 100644
+index f1c0c0b0569b937858ff1b3dacee3184e53a6d50..6f8c63a40ec246bc47b66490007c6041a8050f8a 100644
 --- a/private/property.te
 +++ b/private/property.te
 @@ -3,6 +3,12 @@ system_internal_prop(sagit_game_memory_prop)
  system_restricted_prop(sagit_game_prop)
  neverallow { domain -init -system_server } { sagit_game_memory_prop sagit_game_prop }:property_service set;
  
-+# Settings owns the persistent choice. Only init can publish actual state.
++# Settings owns persistent memory choices. Only init can publish actual state.
 +system_internal_prop(sagit_expand_request_prop)
 +system_internal_prop(sagit_expand_status_prop)
 +neverallow { domain -init -system_app } sagit_expand_request_prop:property_service set;
@@ -28,15 +31,19 @@ index f1c0c0b0569b937858ff1b3dacee3184e53a6d50..c49da97ea5078326f2d0849dc24f5e4f
  system_internal_prop(adbd_prop)
  system_internal_prop(adbd_tradeinmode_prop)
 diff --git a/private/property_contexts b/private/property_contexts
-index 9df6a1dc7599a5687b6985dda3ec77948f20274e..06b5c252309873cb01aa42566c92c73300b4e571 100644
+index 9df6a1dc7599a5687b6985dda3ec77948f20274e..325001d05f04f8549bc2b1d0b9ed00a7ea7b0d3d 100644
 --- a/private/property_contexts
 +++ b/private/property_contexts
-@@ -1,5 +1,8 @@
+@@ -1,5 +1,12 @@
  ##########################
  # property service keys
 +ro.sagit.memory_expand.supported u:object_r:sagit_expand_status_prop:s0 exact bool
-+persist.sys.sagit.memory_expand u:object_r:sagit_expand_request_prop:s0 exact enum 0 1
-+sys.sagit.memory_expand         u:object_r:sagit_expand_status_prop:s0 exact enum off active low_space error
++persist.sys.sagit.memory_expand  u:object_r:sagit_expand_request_prop:s0 exact enum 0 1
++sys.sagit.memory_expand          u:object_r:sagit_expand_status_prop:s0 exact enum off active low_space error
++persist.sys.sagit.zram_gb        u:object_r:sagit_expand_request_prop:s0 exact enum 0 2 4 6
++sys.sagit.zram_gb                u:object_r:sagit_expand_status_prop:s0 exact enum 0 2 4 6 error
++persist.sys.sagit.flash_swap_gb  u:object_r:sagit_expand_request_prop:s0 exact enum 0 2 4 6 8
++sys.sagit.flash_swap_state       u:object_r:sagit_expand_status_prop:s0 exact enum off active_2g active_4g active_6g active_8g low_space error
  ro.sagit.game.enabled       u:object_r:sagit_game_memory_prop:s0 exact bool
  sys.sagit.game.compact      u:object_r:sagit_game_memory_prop:s0 exact string
  sys.sagit.game.reclaim      u:object_r:sagit_game_memory_prop:s0 exact string
@@ -53,3 +60,5 @@ index 00a41baaf53d7a47c83fa9018555d9b3352bc90a..55e37051d9e957b25ce36a24d907a644
  set_prop(system_app, adaptive_haptics_prop)
  set_prop(system_app, arm64_memtag_prop)
  set_prop(system_app, bluetooth_a2dp_offload_prop)
+
+base-commit: 99c58a7cc9a44fe33c93808452d018e756d84753

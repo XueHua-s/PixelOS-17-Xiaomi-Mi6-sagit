@@ -4,6 +4,7 @@
 
 using namespace mock;
 namespace memory = android::init::sagit_memory;
+using memory::SWAP_FLAG_PREFER;
 
 namespace {
 unsigned total;
@@ -31,44 +32,57 @@ bool invoke(Fstab& entries) {
     return ok;
 }
 
-void expect(const string& state, std::vector<int64_t> sizes = {3 * GiB}, bool ok = true) {
-    auto entries = baseline();
-    CHECK(invoke(entries) == ok);
-    CHECK(m.swaps == sizes && m.props.at(status) == state);
-    CHECK(m.count("publish") == 1 && m.calls.back() == "publish");
-    CHECK(m.active == ok);
-    if (ok) CHECK(m.disk == std::to_string(sizes.back()) + "\n");
-    if (state == "active") {
-        CHECK(m.backing && m.autoclear && m.bound && m.allocated && !m.named);
-        CHECK(m.count("write-backing") == 1 && m.count("write-reset") == 0);
-    } else if (!m.faults.count("clear") && !m.faults.count("open-reset") &&
-               !m.faults.count("write-reset")) {
-        CHECK(!m.backing && !m.bound && !m.allocated);
-    }
+void check_header(const std::array<uint8_t, 4096>& h, int64_t bytes) {
+    uint32_t version = 0, last_page = 0, bad = 1;
+    std::memcpy(&version, h.data() + 1024, 4);
+    std::memcpy(&last_page, h.data() + 1028, 4);
+    std::memcpy(&bad, h.data() + 1032, 4);
+    CHECK(version == 1);
+    CHECK(last_page == static_cast<uint32_t>(bytes / 4096 - 1));
+    CHECK(bad == 0);
+    CHECK((h[1036 + 6] & 0xf0) == 0x40);
+    CHECK((h[1036 + 8] & 0xc0) == 0x80);
+    CHECK(std::memcmp(h.data() + 4086, "SWAPSPACE2", 10) == 0);
 }
 
-void switches() {
-    const char* disabled[] = {nullptr, "", "0", "false", "true", "on", "01", "2", "-1", "1 "};
-    for (const char* value : disabled) {
-        start(value ? string("off: ") + value : "unset");
-        if (value) m.props[setting] = value;
-        else m.props.erase(setting);
-        expect("off");
-        CHECK(!m.count("open-dir") && !m.count("bind"));
+void defaults_and_gates() {
+    start("default 0+0 (unset props)");
+    auto entries = baseline();
+    CHECK(invoke(entries));
+    CHECK(m.swapons.empty() && m.fallback_swaps.empty());
+    CHECK(m.disk == "0\n" && m.extra_free == "81920");
+    CHECK(m.props.at(zram_status) == "0");
+    CHECK(m.props.at(flash_status) == "off");
+    CHECK(m.props.at(legacy_status) == "off");
+    CHECK(!m.count("open-dir") && !m.count("open-disksize"));
+
+    start("dirty upgrade ignores legacy memory_expand=1");
+    m.props[legacy_req] = "1";
+    entries = baseline();
+    CHECK(invoke(entries));
+    CHECK(m.swapons.empty() && m.props.at(zram_status) == "0" &&
+          m.props.at(flash_status) == "off");
+
+    for (const char* bad : {"", "0", "1", "3", "5", "8", "12", "-2", "2 ", "abc"}) {
+        start(string("invalid zram: ") + bad);
+        m.props[zram_req] = bad;
+        entries = baseline();
+        CHECK(invoke(entries));
+        CHECK(m.swapons.empty() && m.props.at(zram_status) == "0");
     }
-    start("enabled with exact space thresholds");
-    expect("active", {4 * GiB});
-    CHECK(m.count("space-before") == 1 && m.count("space-after") == 1);
-    CHECK(m.count("unlink") == 1 && m.count("allocate") == 1);
-    start("disksize without newline");
-    m.disk = "0";
-    expect("active", {4 * GiB});
+    for (const char* bad : {"", "0", "1", "3", "5", "7", "10", "-4", "4 ", "abc"}) {
+        start(string("invalid flash: ") + bad);
+        m.props[flash_req] = bad;
+        entries = baseline();
+        CHECK(invoke(entries));
+        CHECK(m.swapons.empty() && m.props.at(flash_status) == "off");
+    }
 
     for (const string gate : {"ro.sagit.memory_expand.supported", "ro.product.device",
                               "sys.boot_completed", "recovery", "no swap", "other size",
                               "other swap", "two swaps", "existing backing"}) {
-        start(gate);
-        auto entries = baseline();
+        start("gate: " + gate);
+        entries = baseline();
         if (gate == "no swap") entries.pop_back();
         else if (gate == "two swaps") entries.push_back(entries.back());
         else if (gate == "other size") entries.back().zram_size = 2 * GiB;
@@ -77,160 +91,182 @@ void switches() {
         else if (gate == "recovery") m.faults.insert(gate);
         else m.props[gate] = "0";
         CHECK(invoke(entries));
-        CHECK(m.calls == std::vector<string>{"first-swap"} && !m.props.count(status));
+        CHECK(m.fallback_swaps.size() == 1 && !m.props.count(zram_status));
     }
 }
 
-void storage() {
-    start("under 5 GiB before allocation");
-    --m.before;
-    expect("low_space");
-    CHECK(!m.count("create"));
-    start("under 4 GiB after allocation");
-    --m.after;
-    expect("low_space");
-    CHECK(!m.count("open-control") && !m.named && m.count("allocate") == 1);
-    start("invalid fragment size");
-    m.fragment = 0;
-    expect("low_space");
-    CHECK(!m.count("create"));
-    start("ceil to a non-divisor fragment");
-    m.fragment = 3072;
-    m.before = (5 * GiB + 3071) / 3072;
-    m.after = (4 * GiB + 3071) / 3072;
-    expect("active", {4 * GiB});
-    start("non-divisor below threshold");
-    m.fragment = 3072;
-    m.before = 5 * GiB / 3072;
-    expect("low_space");
-    start("large space count");
-    m.before = m.after = UINT64_MAX;
-    expect("active", {4 * GiB});
-    start("allocation ENOSPC", {"enospc"});
-    expect("low_space");
-    CHECK(!m.named);
+void zram_modes() {
+    for (int gb : {2, 4, 6}) {
+        start("pure zram " + std::to_string(gb) + "G");
+        m.props[zram_req] = std::to_string(gb);
+        auto entries = baseline();
+        CHECK(invoke(entries));
+        CHECK(m.zram_swapped && !m.flash_swapped);
+        CHECK(m.swapons.size() == 1 && m.swapons[0].path == "/dev/block/zram0" &&
+              m.swapons[0].flags == (SWAP_FLAG_PREFER | 100));
+        CHECK(m.disk == std::to_string(static_cast<int64_t>(gb) * GiB) + "\n");
+        check_header(m.zram_header, static_cast<int64_t>(gb) * GiB);
+        CHECK(m.props.at(zram_status) == std::to_string(gb));
+        CHECK(m.props.at(flash_status) == "off");
+    }
+
+    for (const string fault : {"read-size", "open-disksize", "write-disksize", "open-zram",
+                               "pwrite-zram", "fsync-zram", "swapon-zram"}) {
+        start("zram fault: " + fault, {fault});
+        m.props[zram_req] = "4";
+        auto entries = baseline();
+        CHECK(!invoke(entries));
+        CHECK(!m.zram_swapped && m.props.at(zram_status) == "error");
+        const bool needs_reset = fault != "read-size" && fault != "open-disksize" &&
+                                 fault != "write-disksize";
+        CHECK(m.count("write-reset") == (needs_reset ? 1 : 0));
+        if (needs_reset) CHECK(m.disk == "0\n");
+    }
+
+    for (const string unsafe : {"", "1", "3221225472\n", "0 ", "00"}) {
+        start("zram unsafe disksize: " + unsafe);
+        m.props[zram_req] = "2";
+        m.disk = unsafe;
+        auto entries = baseline();
+        CHECK(!invoke(entries));
+        CHECK(m.props.at(zram_status) == "error" && !m.count("write-disksize") &&
+              !m.count("write-reset"));
+    }
+}
+
+void flash_modes() {
+    for (int gb : {2, 4, 6, 8}) {
+        start("pure flash " + std::to_string(gb) + "G exact space");
+        m.props[flash_req] = std::to_string(gb);
+        m.expected_flash_bytes = static_cast<int64_t>(gb) * GiB;
+        m.before = static_cast<uint64_t>(gb + 4) * GiB / 4096;
+        m.after = 4ULL * GiB / 4096;
+        auto entries = baseline();
+        CHECK(invoke(entries));
+        CHECK(!m.zram_swapped && m.flash_swapped && m.bound && m.autoclear && m.allocated && !m.named);
+        CHECK(m.swapons.size() == 1 && m.swapons[0].path == loop_path &&
+              m.swapons[0].flags == (SWAP_FLAG_PREFER | 10));
+        check_header(m.flash_header, m.expected_flash_bytes);
+        CHECK(m.props.at(zram_status) == "0");
+        CHECK(m.props.at(flash_status) == "active_" + std::to_string(gb) + "g");
+        CHECK(m.props.at(legacy_status) == "active");
+
+        start("flash " + std::to_string(gb) + "G 1 block short before alloc");
+        m.props[flash_req] = std::to_string(gb);
+        m.expected_flash_bytes = static_cast<int64_t>(gb) * GiB;
+        m.before = static_cast<uint64_t>(gb + 4) * GiB / 4096 - 1;
+        entries = baseline();
+        CHECK(invoke(entries));
+        CHECK(!m.flash_swapped && !m.count("create") &&
+              m.props.at(flash_status) == "low_space" &&
+              m.props.at(legacy_status) == "low_space");
+    }
+
+    start("flash under 4 GiB after alloc");
+    m.props[flash_req] = "4";
+    m.expected_flash_bytes = 4 * GiB;
+    m.before = 8ULL * GiB / 4096;
+    m.after = 4ULL * GiB / 4096 - 1;
+    auto entries = baseline();
+    CHECK(invoke(entries));
+    CHECK(!m.flash_swapped && !m.allocated && !m.named && !m.count("open-control") &&
+          m.props.at(flash_status) == "low_space");
+
+    start("flash ENOSPC", {"enospc"});
+    m.props[flash_req] = "6";
+    m.expected_flash_bytes = 6 * GiB;
+    m.before = 10ULL * GiB / 4096;
+    entries = baseline();
+    CHECK(invoke(entries));
+    CHECK(!m.flash_swapped && !m.named && m.props.at(flash_status) == "low_space");
 
     for (const string fault : {"open-dir", "stat-dir", "bad-mode", "bad-owner", "not-directory",
                                "filesystem", "other-fs", "policy", "v2", "content-mode",
-                               "filename-mode", "read-key", "wrong-key", "short-key", "space-before"}) {
-        start(fault, {fault});
-        expect("error");
-        CHECK(!m.count("create") && !m.count("unlink"));
-    }
-    start("existing name");
-    m.named = true;
-    expect("error");
-    CHECK(m.named && !m.count("unlink") && !m.count("allocate"));
-    for (const string fault : {"create", "unlink", "allocate", "stat-file", "not-regular", "linked",
-                               "wrong-size", "sparse", "space-after"}) {
-        start(fault, {fault});
-        expect("error");
-        CHECK(!m.count("open-control"));
-        CHECK(m.named == (fault == "unlink"));
-        if (fault == "unlink") CHECK(!m.count("allocate"));
-    }
-}
-
-void loops() {
-    for (const string fault : {"open-control", "get-loop", "open-loop", "stat-loop", "not-block",
-                               "bad-major", "bad-minor", "bind"}) {
-        start(fault, {fault});
-        expect("error");
-        CHECK(!m.count("clear") && !m.count("detach") && !m.count("status"));
-    }
-    start("failure before autoclear", {"status"});
-    expect("error");
-    CHECK(m.count("clear") == 1 && m.count("detach") == 1);
-    start("kernel refuses explicit cleanup", {"status", "clear"});
-    expect("error");
-    CHECK(m.logs == 1 && m.bound && !m.autoclear && !m.backing && !m.count("detach"));
-    for (const string fault : {"block-size", "direct", "open-backing", "write-backing"}) {
-        start(fault, {fault});
-        expect("error");
-        CHECK(m.count("detach") == 1 && !m.count("clear") && !m.count("open-reset"));
+                               "filename-mode", "read-key", "wrong-key", "short-key", "space-before",
+                               "create", "unlink", "allocate", "stat-file", "not-regular", "linked",
+                               "wrong-size", "sparse", "space-after", "pwrite-flash", "fsync-flash",
+                               "open-control", "get-loop", "open-loop", "stat-loop", "not-block",
+                               "bad-major", "bad-minor", "bind", "status", "block-size", "direct",
+                               "swapon-flash"}) {
+        start("flash fault: " + fault, {fault});
+        m.props[flash_req] = "2";
+        m.expected_flash_bytes = 2 * GiB;
+        m.before = 6ULL * GiB / 4096;
+        entries = baseline();
+        CHECK(!invoke(entries));
+        CHECK(!m.flash_swapped && m.props.at(flash_status) == "error" &&
+              m.props.at(legacy_status) == "error");
+        if (fault == "status") CHECK(m.count("clear") == 1 && m.count("detach") == 1);
+        if (fault == "block-size" || fault == "direct" || fault == "swapon-flash") {
+            CHECK(m.count("detach") == 1 && !m.bound && !m.allocated);
+        }
     }
 }
 
-void swap_and_repeat() {
-    start("retry 3 GiB", {"first-swap"});
-    expect("error", {4 * GiB, 3 * GiB});
-    CHECK(m.count("write-reset") == 1 && m.count("detach") == 1);
-    start("retry also fails", {"first-swap", "retry"});
-    expect("error", {4 * GiB, 3 * GiB}, false);
-    for (const string fault : {"open-reset", "write-reset"}) {
-        start(fault, {"first-swap", fault});
-        expect("error", {4 * GiB}, false);
-        CHECK(m.backing && m.bound && !m.count("detach") && !m.count("retry"));
-    }
-    start("default swap failure", {"first-swap"});
-    m.props[setting] = "0";
-    expect("error", {3 * GiB}, false);
-    CHECK(!m.count("open-reset"));
-    start("low space and default swap failure", {"first-swap"});
-    m.before = 0;
-    expect("error", {3 * GiB}, false);
-    CHECK(!m.count("open-reset"));
+void combined_and_idempotency() {
+    start("combined 2G ZRAM + 4G flash");
+    m.props[zram_req] = "2";
+    m.props[flash_req] = "4";
+    m.expected_flash_bytes = 4 * GiB;
+    m.before = 8ULL * GiB / 4096;
+    auto entries = baseline();
+    CHECK(invoke(entries));
+    CHECK(m.zram_swapped && m.flash_swapped && m.swapons.size() == 2);
+    CHECK(m.swapons[0].path == "/dev/block/zram0" && m.swapons[0].flags == (SWAP_FLAG_PREFER | 100));
+    CHECK(m.swapons[1].path == loop_path && m.swapons[1].flags == (SWAP_FLAG_PREFER | 10));
+    CHECK(m.props.at(zram_status) == "2" && m.props.at(flash_status) == "active_4g");
 
-    for (const string size : {"", "1", "3221225472\n", "0 ", "00", "unreadable"}) {
-        start("unsafe disksize " + size);
-        m.disk = size;
-        if (size == "unreadable") m.faults.insert("read-size");
-        expect("error", {}, false);
-        CHECK(!m.count("open-dir") && !m.count("open-reset"));
-    }
-    for (const string state : {"active", "off", "low_space", "error", "unknown"}) {
-        start("already published " + state);
-        m.props[status] = state;
-        auto entries = baseline();
-        CHECK(invoke(entries) && m.calls.empty());
-    }
-    for (const bool enabled : {false, true}) {
-        start("same boot, setting changed");
-        auto same = baseline(), fresh = baseline();
-        m.props[setting] = enabled ? "1" : "0";
-        CHECK(invoke(same));
-        auto previous = m.calls;
-        m.props[setting] = enabled ? "0" : "1";
-        CHECK(invoke(same) && invoke(fresh));
-        CHECK(m.calls == previous && m.backing == enabled);
-        CHECK(m.props.at(status) == (enabled ? "active" : "off"));
-    }
-    for (const string scenario : {"active", "off", "low_space", "fallback", "failed"}) {
-        start("lost property write: " + scenario, {"publish"});
-        if (scenario == "off") m.props[setting] = "0";
-        if (scenario == "low_space") m.before = 0;
-        if (scenario == "fallback" || scenario == "failed") m.faults.insert("first-swap");
-        if (scenario == "failed") m.faults.insert("retry");
-        const bool ok = scenario != "failed";
-        const string state = scenario == "fallback" || !ok ? "error" : scenario;
-        auto entries = baseline();
-        CHECK(invoke(entries) == ok && m.logs == 1 && !m.props.count(status));
-        CHECK(m.active == ok && m.backing == (scenario == "active"));
-        CHECK(m.swaps.size() == (scenario == "fallback" || !ok ? 2u : 1u));
-        auto previous = m.calls;
-        m.props[setting] = scenario == "off" ? "1" : "0";
-        auto fresh = baseline();
-        CHECK(invoke(fresh) == ok && m.logs == 2 && !m.props.count(status));
-        m.faults.clear();
-        CHECK(invoke(fresh) == ok && m.props.at(status) == state);
-        CHECK(invoke(fresh));  // The published state gates every later invocation.
-        previous.insert(previous.end(), {"publish", "publish"});
-        CHECK(m.calls == previous);
-    }
+    start("combined 6G ZRAM + flash low_space keeps ZRAM active");
+    m.props[zram_req] = "6";
+    m.props[flash_req] = "8";
+    m.expected_flash_bytes = 8 * GiB;
+    m.before = 11ULL * GiB / 4096;
+    entries = baseline();
+    CHECK(invoke(entries));
+    CHECK(m.zram_swapped && !m.flash_swapped);
+    CHECK(m.props.at(zram_status) == "6" && m.props.at(flash_status) == "low_space");
+
+    start("same boot setting change after publish is no-op");
+    m.props[zram_req] = "2";
+    m.props[flash_req] = "0";
+    entries = baseline();
+    CHECK(invoke(entries));
+    auto prev_calls = m.calls;
+    m.props[zram_req] = "6";
+    m.props[flash_req] = "4";
+    CHECK(invoke(entries));
+    CHECK(m.calls == prev_calls && m.props.at(zram_status) == "2" &&
+          m.props.at(flash_status) == "off");
+
+    start("lost property write retries publish only", {"publish"});
+    m.props[zram_req] = "4";
+    m.props[flash_req] = "2";
+    m.expected_flash_bytes = 2 * GiB;
+    m.before = 6ULL * GiB / 4096;
+    entries = baseline();
+    CHECK(invoke(entries) && m.logs == 1 && !m.props.count(zram_status));
+    CHECK(m.zram_swapped && m.flash_swapped && m.swapons.size() == 2);
+    m.props[zram_req] = "0";
+    m.props[flash_req] = "0";
+    CHECK(invoke(entries) && m.logs == 2 && m.swapons.size() == 2);
+    m.faults.clear();
+    CHECK(invoke(entries) && m.swapons.size() == 2);
+    CHECK(m.props.at(zram_status) == "4" && m.props.at(flash_status) == "active_2g" &&
+          m.props.at(legacy_status) == "active");
 }
 }  // namespace
 
 int main() {
     try {
-        switches();
-        storage();
-        loops();
-        swap_and_repeat();
+        defaults_and_gates();
+        zram_modes();
+        flash_modes();
+        combined_and_idempotency();
     } catch (const std::exception& error) {
         std::cerr << "FAIL " << current << " (" << error.what() << ")\nCalls:";
         for (const auto& stage : m.calls) std::cerr << ' ' << stage;
         std::cerr << '\n';
         return 1;
     }
-    std::cout << "PASS " << total << " sagit memory expansion scenarios, simulated I/O only\n";
+    std::cout << "PASS " << total << " sagit ZRAM + encrypted flash swap scenarios, simulated I/O only\n";
 }

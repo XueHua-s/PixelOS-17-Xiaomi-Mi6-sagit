@@ -1,0 +1,78 @@
+From 90fbbb5e1431907d37144dfbd7212d5048c8475d Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Fri, 18 Dec 2026 03:35:53 +0800
+Subject: [PATCH] msm8998-common: stop perf-hal from overriding core_ctl, HMP
+ thresholds, or 2.45 GHz max
+
+Raise targetconfig big-cluster MaxFrequency from 2361600 to 2457600,
+disable perf-hal core_ctl/HMP migration resource overrides in
+targetresourceconfigs.xml, and remove the 2361 MHz launch ceiling in
+perfboostsconfig.xml while preserving CPUBW and boost resources.
+---
+ proprietary/vendor/etc/perf/perfboostsconfig.xml      | 4 ++--
+ proprietary/vendor/etc/perf/targetconfig.xml          | 6 +++---
+ proprietary/vendor/etc/perf/targetresourceconfigs.xml | 7 +++++++
+ 3 files changed, 12 insertions(+), 5 deletions(-)
+
+diff --git a/proprietary/vendor/etc/perf/perfboostsconfig.xml b/proprietary/vendor/etc/perf/perfboostsconfig.xml
+index 80ffeba923771e241205ad95e07dffbca8a65551..882606ebf98602400409718635c521b478c62635 100644
+--- a/proprietary/vendor/etc/perf/perfboostsconfig.xml
++++ b/proprietary/vendor/etc/perf/perfboostsconfig.xml
+@@ -28,7 +28,7 @@
+         <!-- Type="1", main launch boost of 2sec -->
+         <Config
+             Id="0x00001081" Type="1" Enable="true" Timeout="3000" Target="msm8998"
+-            Resources="0x40C00000, 0x1, 0x40804000, 0x939, 0x40804100, 0xFFF, 0x40800000, 0xFFF,
++            Resources="0x40C00000, 0x1, 0x40804000, 0xFFF, 0x40804100, 0xFFF, 0x40800000, 0xFFF,
+                        0x40800100, 0xFFF, 0x41800000, 140, 0x40400000, 0x1, 0x42C10000, 0x1" />
+ 
+     <!--app subseq launch boost-->
+@@ -43,7 +43,7 @@
+ 
+         <Config
+             Id="0x00001082" Type="1" Enable="true" Timeout="350" Target="msm8998"
+-            Resources="0x40C00000, 0x1, 0x40804000, 0x939, 0x40804100, 0xFFF, 0x40800000, 0xFFF,
++            Resources="0x40C00000, 0x1, 0x40804000, 0xFFF, 0x40804100, 0xFFF, 0x40800000, 0xFFF,
+                        0x40800100, 0xFFF, 0x41800000, 140, 0x40400000, 0x1, 0x42C10000, 0x1" />
+ 
+     <!--app lauch boost (disabling packing)-->
+diff --git a/proprietary/vendor/etc/perf/targetconfig.xml b/proprietary/vendor/etc/perf/targetconfig.xml
+index 8d405976aface85eb38f175df969eb8de0e378ae..fe28b9ee54ea2e367c4ff504aa0922c90be46edc 100644
+--- a/proprietary/vendor/etc/perf/targetconfig.xml
++++ b/proprietary/vendor/etc/perf/targetconfig.xml
+@@ -44,11 +44,11 @@
+              TotalNumCores="8"
+              SocIds="292,319"
+              SynCore="1"
+-             CoreCtlCpu="4"
+-             MinCoreOnline="0" />
++             CoreCtlCpu="-1"
++             MinCoreOnline="4" />
+ 
+          <ClustersInfo Id="0" NumCores="4" Type="little" />
+-         <ClustersInfo Id="1" NumCores="4" Type="big" MaxFrequency="2361600" />
++         <ClustersInfo Id="1" NumCores="4" Type="big" MaxFrequency="2457600" />
+ 
+     </Config1>
+ 
+diff --git a/proprietary/vendor/etc/perf/targetresourceconfigs.xml b/proprietary/vendor/etc/perf/targetresourceconfigs.xml
+index a6f6197c4ae4bbf8d4e9f2be208dcf8ca7448f40..373d46819671ea354ef05ad2fb1f1af352058a58 100644
+--- a/proprietary/vendor/etc/perf/targetresourceconfigs.xml
++++ b/proprietary/vendor/etc/perf/targetresourceconfigs.xml
+@@ -29,7 +29,14 @@ as anyway perflock calls of these resources would fail. -->
+ 
+         <Config MajorValue="0x3" MinorValue="0x3" Supported="no" /> <!-- sched_small_task -->
+         <Config MajorValue="0x3" MinorValue="0x19" Supported="no" /> <!-- sched_initial_task_util -->
++        <Config MajorValue="0x3" MinorValue="0x6" Supported="no" /> <!-- sched_init_task_load -->
++        <Config MajorValue="0x3" MinorValue="0x7" Supported="no" /> <!-- sched_upmigrate -->
++        <Config MajorValue="0x3" MinorValue="0x8" Supported="no" /> <!-- sched_downmigrate -->
++        <Config MajorValue="0x3" MinorValue="0x15" Supported="no" /> <!-- sched_group_upmigrate -->
++        <Config MajorValue="0x3" MinorValue="0x16" Supported="no" /> <!-- sched_group_downmigrate -->
+         <Config MajorValue="0x3" MinorValue="0x1A" Supported="no" /> <!-- sched_load_boost -->
++        <Config MajorValue="0x4" MinorValue="0x0" Supported="no" /> <!-- lock_min_cores -->
++        <Config MajorValue="0x4" MinorValue="0x1" Supported="no" /> <!-- lock_max_cores -->
+ 
+         <!-- For INTERACTIVE major, all the interactive minors are not supported
+         by default as the recent target moved to schedutil. So, for older targets
+
+base-commit: 9f0ddab69bfebd3bad1f444c2310871ea0f89b88

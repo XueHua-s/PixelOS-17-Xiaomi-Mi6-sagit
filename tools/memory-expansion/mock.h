@@ -2,6 +2,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
@@ -26,25 +27,40 @@ namespace mock {
 using android::fs_mgr::Fstab;
 using std::string;
 constexpr int64_t GiB = INT64_C(1) << 30;
-constexpr char status[] = "sys.sagit.memory_expand";
-constexpr char setting[] = "persist.sys.sagit.memory_expand";
+constexpr char zram_req[] = "persist.sys.sagit.zram_gb";
+constexpr char zram_status[] = "sys.sagit.zram_gb";
+constexpr char flash_req[] = "persist.sys.sagit.flash_swap_gb";
+constexpr char flash_status[] = "sys.sagit.flash_swap_state";
+constexpr char legacy_req[] = "persist.sys.sagit.memory_expand";
+constexpr char legacy_status[] = "sys.sagit.memory_expand";
 constexpr char key_ref[] = "/test/per_boot_ref";
 constexpr char loop_path[] = "/dev/block/loop17";
 constexpr char descriptor[] = {'a', 'b', 0, 'd', 'e', 'f', 'g', 'h'};
-enum Fd { Directory = 100, File, Controller, Loop, Backing, Reset };
+enum Fd { Directory = 100, File, Controller, Loop, ZramDev, Disksize, Reset, ExtraFree, Urandom };
+
+struct SwapCall {
+    string path;
+    int flags;
+};
 
 struct Model {
-    std::map<string, string> props{{setting, "1"}, {"ro.product.device", "sagit"},
+    std::map<string, string> props{{"ro.product.device", "sagit"},
                                   {"ro.sagit.memory_expand.supported", "true"},
                                   {"sys.boot_completed", "1"}};
     std::set<string> faults;
     std::set<int> fds;
     std::vector<string> calls;
-    std::vector<int64_t> swaps;
+    std::vector<SwapCall> swapons;
+    std::vector<int64_t> fallback_swaps;
     string disk = "0\n";
-    uint64_t fragment = 4096, before = 5 * GiB / 4096, after = 4 * GiB / 4096;
+    string extra_free;
+    int64_t expected_flash_bytes = 0;
+    uint64_t fragment = 4096, before = 12 * GiB / 4096, after = 4 * GiB / 4096;
     bool named = false, allocated = false, bound = false, autoclear = false;
-    bool backing = false, active = false;
+    bool flash_swapped = false, zram_swapped = false;
+    std::array<uint8_t, 4096> zram_header{};
+    std::array<uint8_t, 4096> flash_header{};
+    bool zram_synced = false, flash_synced = false;
     unsigned logs = 0;
 
     bool fails(const string& stage) {
@@ -92,7 +108,7 @@ class unique_fd {
     ~unique_fd() {
         if (!ok()) return;
         if (!m.fds.erase(fd)) std::terminate();
-        if (fd == mock::Loop && m.autoclear && !m.backing) m.detach();
+        if (fd == mock::Loop && m.autoclear && !m.flash_swapped) m.detach();
         if (fd == mock::File && !m.bound && !m.named) m.allocated = false;
     }
 };
@@ -102,8 +118,9 @@ inline string GetProperty(const string& key, const string& fallback) {
     return it == m.props.end() || it->second.empty() ? fallback : it->second;
 }
 inline bool SetProperty(const string& key, const string& value) {
-    CHECK(key == mock::status && m.fds.empty());
-    if (m.fails("publish")) return false;
+    CHECK((key == mock::zram_status || key == mock::flash_status || key == mock::legacy_status) &&
+          m.fds.empty());
+    if (m.fails("publish-" + key) || m.fails("publish")) return false;
     m.props[key] = value;
     return true;
 }
@@ -120,24 +137,23 @@ inline bool ReadFileToString(const string& path, string* result) {
 }
 inline bool WriteStringToFd(const string& value, int fd) {
     CHECK(m.fds.count(fd));
-    if (fd == mock::Backing) {
-        CHECK(value == mock::loop_path && m.bound && m.autoclear && !m.backing);
-        CHECK(m.count("direct") == 1);
-        if (m.fails("write-backing")) return false;
-        m.backing = true;
-    } else {
-        CHECK(fd == mock::Reset && value == "1" && m.backing && !m.active);
-        CHECK(m.swaps.size() == 1 && m.swaps[0] == 4 * mock::GiB);
-        if (m.fails("write-reset")) return false;
-        m.backing = false;
-        m.disk = "0\n";
-        m.detach();
+    if (fd == mock::ExtraFree) {
+        if (m.fails("write-extra-free")) return false;
+        m.extra_free = value;
+        return true;
     }
+    if (fd == mock::Disksize) {
+        if (m.fails("write-disksize")) return false;
+        m.disk = value + "\n";
+        return true;
+    }
+    CHECK(fd == mock::Reset && value == "1" && !m.zram_swapped);
+    if (m.fails("write-reset")) return false;
+    m.disk = "0\n";
     return true;
 }
 }  // namespace android::base
 
-// All calls made by the original header resolve inside its own namespace.
 namespace android::init::sagit_memory {
 using namespace mock;
 constexpr int O_RDONLY = 0, O_RDWR = 2, O_WRONLY = 1, O_EXCL = 4, O_CLOEXEC = 8,
@@ -146,6 +162,8 @@ constexpr int AID_SYSTEM = 1000, LOOP_MAJOR = 7, LO_FLAGS_AUTOCLEAR = 4;
 constexpr unsigned F2FS_SUPER_MAGIC = 0xf2f52010;
 constexpr unsigned FSCRYPT_POLICY_V1 = 0, FSCRYPT_MODE_AES_256_XTS = 1,
                    FSCRYPT_MODE_AES_256_CTS = 4;
+constexpr int SWAP_FLAG_PREFER = 0x8000, SWAP_FLAG_PRIO_MASK = 0x7fff,
+              SWAP_FLAG_DISCARD = 0x10000;
 enum Request { FS_IOC_GET_ENCRYPTION_POLICY, LOOP_CTL_GET_FREE, LOOP_SET_FD, LOOP_SET_STATUS64,
                LOOP_CLR_FD, LOOP_SET_BLOCK_SIZE, LOOP_SET_DIRECT_IO };
 struct stat {
@@ -164,6 +182,8 @@ inline bool S_ISREG(unsigned mode) { return (mode & 0170000) == 0100000; }
 inline bool S_ISBLK(unsigned mode) { return (mode & 0170000) == 0060000; }
 inline unsigned major(unsigned device) { return device >> 8; }
 inline unsigned minor(unsigned device) { return device & 255; }
+using off_t = int64_t;
+using ssize_t = int64_t;
 
 inline int access(const string& path, int mode) {
     CHECK(path == "/system/bin/recovery" && mode == F_OK);
@@ -175,18 +195,27 @@ inline int open(const string& path, int flags) {
         CHECK(flags == (O_DIRECTORY | O_RDONLY | safe));
         return acquire(Directory, "open-dir");
     }
+    if (path == "/dev/urandom") {
+        CHECK(flags == (O_RDONLY | safe));
+        return acquire(Urandom, "open-urandom");
+    }
+    if (path == "/dev/block/zram0") {
+        CHECK(flags == (O_RDWR | safe));
+        return acquire(ZramDev, "open-zram");
+    }
     if (path == "/dev/loop-control" || path == loop_path) {
-        CHECK(flags == (O_RDWR | safe) && m.allocated && !m.named);
+        CHECK(flags == (O_RDWR | safe) && m.allocated && !m.named && m.flash_synced);
         if (path == loop_path) return acquire(Loop, "open-loop");
         return acquire(Controller, "open-control");
     }
     CHECK(flags == (O_WRONLY | safe));
-    if (path == "/sys/block/zram0/backing_dev") return acquire(Backing, "open-backing");
+    if (path == "/proc/sys/vm/extra_free_kbytes") return acquire(ExtraFree, "open-extra-free");
+    if (path == "/sys/block/zram0/disksize") return acquire(Disksize, "open-disksize");
     CHECK(path == "/sys/block/zram0/reset");
     return acquire(Reset, "open-reset");
 }
 inline int openat(int dir, const string& name, int flags, int mode) {
-    CHECK(dir == Directory && m.fds.count(dir) && name == "sagit_zram");
+    CHECK(dir == Directory && m.fds.count(dir) && name == "sagit_flash_swap");
     CHECK(flags == (O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW) && mode == 0600);
     if (m.named) return -1;
     const int fd = acquire(File, "create");
@@ -194,18 +223,49 @@ inline int openat(int dir, const string& name, int flags, int mode) {
     return fd;
 }
 inline int unlinkat(int dir, const string& name, int flags) {
-    CHECK(dir == Directory && name == "sagit_zram" && !flags && m.named && m.fds.count(File));
+    CHECK(dir == Directory && name == "sagit_flash_swap" && !flags && m.named && m.fds.count(File));
     if (m.fails("unlink")) return -1;
     m.named = false;
     return 0;
 }
 inline int fallocate(int fd, int mode, int64_t offset, int64_t size) {
-    CHECK(fd == File && !m.named && !mode && !offset && size == GiB);
+    CHECK(fd == File && !m.named && !mode && !offset && size == m.expected_flash_bytes);
     if (m.fails("allocate") || m.faults.count("enospc")) {
         errno = m.faults.count("enospc") ? ENOSPC : EIO;
         return -1;
     }
     m.allocated = true;
+    return 0;
+}
+inline ssize_t read(int fd, void* buf, size_t count) {
+    CHECK(fd == Urandom && m.fds.count(fd));
+    if (m.fails("read-urandom")) return -1;
+    auto* p = static_cast<uint8_t*>(buf);
+    for (size_t i = 0; i < count; ++i) p[i] = static_cast<uint8_t>(0xA0 + i);
+    return static_cast<ssize_t>(count);
+}
+inline ssize_t pwrite(int fd, const void* buf, size_t count, off_t offset) {
+    CHECK(m.fds.count(fd) && offset >= 0 && offset + static_cast<off_t>(count) <= 4096);
+    if (fd == ZramDev) {
+        if (m.fails("pwrite-zram")) return -1;
+        std::memcpy(m.zram_header.data() + offset, buf, count);
+        return static_cast<ssize_t>(count);
+    }
+    CHECK(fd == File && m.allocated && !m.named);
+    if (m.fails("pwrite-flash")) return -1;
+    std::memcpy(m.flash_header.data() + offset, buf, count);
+    return static_cast<ssize_t>(count);
+}
+inline int fsync(int fd) {
+    CHECK(m.fds.count(fd));
+    if (fd == ZramDev) {
+        if (m.fails("fsync-zram")) return -1;
+        m.zram_synced = true;
+        return 0;
+    }
+    CHECK(fd == File);
+    if (m.fails("fsync-flash")) return -1;
+    m.flash_synced = true;
     return 0;
 }
 inline int fstat(int fd, stat* st) {
@@ -220,8 +280,8 @@ inline int fstat(int fd, stat* st) {
     if (fd == File) {
         st->st_mode = m.faults.count("not-regular") ? 0060600 : 0100600;
         st->st_nlink = m.named || m.faults.count("linked");
-        st->st_size = GiB - m.faults.count("wrong-size");
-        st->st_blocks = GiB / 512 - m.faults.count("sparse");
+        st->st_size = m.expected_flash_bytes - m.faults.count("wrong-size");
+        st->st_blocks = m.expected_flash_bytes / 512 - m.faults.count("sparse");
         return m.fails("stat-file") ? -1 : 0;
     }
     CHECK(fd == Loop);
@@ -270,7 +330,7 @@ inline int ioctl(int fd, Request request, unsigned long value) {
     }
     CHECK(m.bound);
     if (request == LOOP_CLR_FD) {
-        CHECK(!value && !m.autoclear && !m.backing);
+        CHECK(!value && !m.autoclear && !m.flash_swapped);
         if (m.fails("clear")) return -1;
         m.detach();
         return 0;
@@ -286,15 +346,29 @@ inline int ioctl(int fd, Request request, unsigned long value) {
 inline int ioctl(int fd, Request request, int value) {
     return ioctl(fd, request, static_cast<unsigned long>(value));
 }
+inline int swapon(const char* path, int flags) {
+    m.swapons.push_back({path, flags});
+    CHECK((flags & SWAP_FLAG_DISCARD) == 0);
+    if (string(path) == "/dev/block/zram0") {
+        CHECK(!m.fds.count(ZramDev) && m.zram_synced);
+        CHECK(flags == (SWAP_FLAG_PREFER | 100));
+        if (m.fails("swapon-zram")) return -1;
+        m.zram_swapped = true;
+        return 0;
+    }
+    CHECK(string(path) == loop_path && m.fds.count(Loop) && m.bound && m.autoclear && m.flash_synced);
+    CHECK(flags == (SWAP_FLAG_PREFER | 10));
+    if (m.fails("swapon-flash")) return -1;
+    m.flash_swapped = true;
+    return 0;
+}
 inline bool fs_mgr_swapon_all(const Fstab& entries) {
-    CHECK(m.fds.empty() && !m.active);
+    CHECK(m.fds.empty());
     int64_t size = 0;
     for (const auto& entry : entries) {
         if (entry.fs_type == "swap") size = entry.zram_size;
     }
-    m.swaps.push_back(size);
-    m.disk = std::to_string(size) + "\n";
-    m.active = !m.fails(m.swaps.size() == 1 ? "first-swap" : "retry");
-    return m.active;
+    m.fallback_swaps.push_back(size);
+    return !m.fails("fallback-swap");
 }
 }  // namespace android::init::sagit_memory

@@ -1,0 +1,668 @@
+From 6edd24591501d3d857bd7128d0f40ec27ebd5e0a Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Fri, 18 Dec 2026 03:18:42 +0800
+Subject: [PATCH] sagit: upgrade sagit-thermal to 95/100/105 C CPU/GPU guard
+ and battery charging protection
+
+Keep CPU and GPU unthrottled below 95 C TSENS, apply 5 C hysteresis
+anti-burnout ceilings at 95/100/105 C across big/little clusters and
+kgsl thermal_pwrlevel (fail-closed on sensor fault), and monitor
+battery (milli-C) and xo_therm (degC) to drive battery system_temp_level
+with 2 C hysteresis and minimal SELinux grants.
+---
+ configs/sagit-power/daily/thermal-engine.conf |   5 +-
+ configs/sagit-power/game/thermal-engine.conf  |   5 +-
+ configs/sagit-power/sagit-thermal.rc          |   6 +-
+ configs/sagit-power/thermal.cpp               | 236 ++++++++++++++----
+ configs/sagit-power/thermal.h                 |  35 ++-
+ configs/sagit-power/thermal_test.cpp          | 157 +++++++++---
+ sepolicy/genfs_contexts                       |   2 +
+ sepolicy/vendor_sagit_thermal.te              |   6 +-
+ 8 files changed, 357 insertions(+), 95 deletions(-)
+
+diff --git a/configs/sagit-power/daily/thermal-engine.conf b/configs/sagit-power/daily/thermal-engine.conf
+index 9c74ec8295f948307e885b649d0d3a1a84aa3994..71d68083d5d8350788a77dbfbaa8ed2c40023306 100644
+--- a/configs/sagit-power/daily/thermal-engine.conf
++++ b/configs/sagit-power/daily/thermal-engine.conf
+@@ -1,2 +1,3 @@
+-warm_deci_c=750
+-hot_deci_c=800
++warm_deci_c=950
++hot_deci_c=1000
++critical_deci_c=1050
+diff --git a/configs/sagit-power/game/thermal-engine.conf b/configs/sagit-power/game/thermal-engine.conf
+index cc385f2224ba409d72d3db49b6afc6acf3b402b1..71d68083d5d8350788a77dbfbaa8ed2c40023306 100644
+--- a/configs/sagit-power/game/thermal-engine.conf
++++ b/configs/sagit-power/game/thermal-engine.conf
+@@ -1,2 +1,3 @@
+-warm_deci_c=800
+-hot_deci_c=850
++warm_deci_c=950
++hot_deci_c=1000
++critical_deci_c=1050
+diff --git a/configs/sagit-power/sagit-thermal.rc b/configs/sagit-power/sagit-thermal.rc
+index 62d10b1049421fc616033be1a5fb593007db0a62..93f2359e128ea9bf1dbf3020ae32a12df3cba0f8 100644
+--- a/configs/sagit-power/sagit-thermal.rc
++++ b/configs/sagit-power/sagit-thermal.rc
+@@ -1,7 +1,7 @@
+-# A supplemental cap for normal Android boots only. The factory thermal
+-# engine starts independently, including on the charger path.
++# Android thermal and battery charging guard. The factory thermal-engine stays
++# disabled on normal Android boots and runs only on the off-mode charger path.
+ service vendor.sagit-thermal /vendor/bin/sagit-thermal
+-    class late_start
++    class main
+     user root
+     group root
+     capabilities
+diff --git a/configs/sagit-power/thermal.cpp b/configs/sagit-power/thermal.cpp
+index 4b80049eb0a6da4e44b3cce154d993b5103a1858..b704dbc3e3b63ba1778cdd83c2a1e72e2289907a 100644
+--- a/configs/sagit-power/thermal.cpp
++++ b/configs/sagit-power/thermal.cpp
+@@ -43,20 +43,26 @@ bool decimal(std::string_view text, T* value) {
+     return result.ec == std::errc{} && result.ptr == end;
+ }
+ 
+-// These two keys belong only to this supplemental service. Refuse to
+-// relax the built-in ceilings, even when the installed file is malformed.
++// These keys belong only to sagit-thermal. Refuse to relax the built-in
++// ceilings (95 / 100 / 105 C), even when an installed file is malformed.
+ bool loadThresholds(const std::string& path, Thresholds* limits) {
+     const std::string text = readText(path);
+     constexpr std::string_view warm = "warm_deci_c=";
+     constexpr std::string_view hot = "\nhot_deci_c=";
+-    const auto sep = text.find(hot);
+-    if (text.find(warm) != 0 || sep == std::string::npos) return false;
++    constexpr std::string_view critical = "\ncritical_deci_c=";
++    const auto hotSep = text.find(hot);
++    const auto critSep = hotSep == std::string::npos ? std::string::npos : text.find(critical, hotSep);
++    if (text.find(warm) != 0 || hotSep == std::string::npos || critSep == std::string::npos) {
++        return false;
++    }
+     const std::string_view view(text);
+     Thresholds next{};
+-    if (!decimal(view.substr(warm.size(), sep - warm.size()), &next.warm) ||
+-        !decimal(view.substr(sep + hot.size()), &next.hot) ||
++    if (!decimal(view.substr(warm.size(), hotSep - warm.size()), &next.warm) ||
++        !decimal(view.substr(hotSep + hot.size(), critSep - (hotSep + hot.size())), &next.hot) ||
++        !decimal(view.substr(critSep + critical.size()), &next.critical) ||
+         next.warm < 500 || next.warm > limits->warm ||
+-        next.hot > limits->hot || next.hot < next.warm + 50) {
++        next.hot > limits->hot || next.hot < next.warm + 50 ||
++        next.critical > limits->critical || next.critical < next.hot + 50) {
+         return false;
+     }
+     *limits = next;
+@@ -124,10 +130,64 @@ int Sensors::sample(const std::string& root) {
+     return peak;
+ }
+ 
++bool BoardSensors::discover(const std::string& root) {
++    DIR* dir = opendir(root.c_str());
++    if (!dir) return false;
++    batteryZone_.clear();
++    xoZone_.clear();
++    bool duplicate = false;
++    while (auto* entry = readdir(dir)) {
++        if (std::string_view(entry->d_name).find("thermal_zone") != 0) continue;
++        const auto path = root + "/" + entry->d_name;
++        const auto type = readText(path + "/type");
++        if (type == "battery") {
++            if (!batteryZone_.empty()) {
++                duplicate = true;
++                break;
++            }
++            batteryZone_ = path;
++        } else if (type == "xo_therm") {
++            if (!xoZone_.empty()) {
++                duplicate = true;
++                break;
++            }
++            xoZone_ = path;
++        }
++    }
++    closedir(dir);
++    return !duplicate && !batteryZone_.empty() && !xoZone_.empty();
++}
++
++BoardSample BoardSensors::sample(const std::string& root) {
++    if (!ready_) ready_ = discover(root);
++    if (!ready_) return {};
++    int batteryMilliC = 0;
++    int xoDegC = 0;
++    // battery reports milli-degC (e.g. 39000); xo_therm reports whole degC (e.g. 45).
++    // Reject unit regressions (such as positive deci/whole degC on battery or
++    // deci/milli degC on xo_therm) and re-discover on the next poll.
++    if (readText(batteryZone_ + "/type") != "battery" ||
++        readText(xoZone_ + "/type") != "xo_therm" ||
++        !decimal(readText(batteryZone_ + "/temp"), &batteryMilliC) ||
++        !decimal(readText(xoZone_ + "/temp"), &xoDegC) ||
++        batteryMilliC < -20000 || batteryMilliC > 90000 ||
++        (batteryMilliC > 0 && batteryMilliC < 1000) ||
++        xoDegC < -20 || xoDegC > 110) {
++        ready_ = false;
++        return {};
++    }
++    return {true, batteryMilliC / 100, xoDegC * 10};
++}
++
+ Level nextLevel(Thresholds limits, Level previous, int temperature) {
+     constexpr int hysteresis = 50;
+-    if (temperature < 0 || temperature >= limits.hot ||
+-        (previous == Level::Hot && temperature >= limits.hot - hysteresis)) {
++    if (temperature < 0 || temperature >= limits.critical ||
++        (previous == Level::Critical && temperature >= limits.critical - hysteresis)) {
++        return Level::Critical;
++    }
++    if (temperature >= limits.hot ||
++        ((previous == Level::Hot || previous == Level::Critical) &&
++         temperature >= limits.hot - hysteresis)) {
+         return Level::Hot;
+     }
+     if (temperature >= limits.warm ||
+@@ -137,41 +197,118 @@ Level nextLevel(Thresholds limits, Level previous, int temperature) {
+     return Level::Normal;
+ }
+ 
++SocLimits socLimits(Level level) {
++    // Kernel rounds CPU ceilings down to a supported OPP and clamps GPU
++    // thermal_pwrlevel to num_pwrlevels - 2. Zero withdraws this service's cap.
++    switch (level) {
++        case Level::Normal:
++            return {0, 0, 0};
++        case Level::Warm:
++            return {1804800, 0, 2};
++        case Level::Hot:
++            return {1497600, 0, 4};
++        case Level::Critical:
++            return {1190400, 1401600, 6};
++    }
++    return {1190400, 1401600, 6};
++}
++
+ int limitKhz(Level level) {
+-    // Only vote on the supplemental big-cluster ceiling. The kernel rounds
+-    // down to a supported OPP. Zero withdraws just this service's vote.
+-    if (level == Level::Hot) return 1497600;
+-    if (level == Level::Warm) return 1804800;
++    return socLimits(level).bigKhz;
++}
++
++int nextChargeLevel(int previous, BoardSample sample) {
++    // sagit-msm8998-mtp.dtsi defines 7 charging mitigation tiers (0..6):
++    // QC3: 3000 / 2425 / 2125 / 1825 / 1525 / 1225 / 925 mA; 7 disables charging.
++    // Apply 2.0 C (20 deci-C) hysteresis and fail closed to level 5 on fault.
++    constexpr int kFailClosedLevel = 5;
++    constexpr int kHyst = 20;
++    struct Step {
++        int level;
++        int batteryTrip;
++        int xoTrip;
++    };
++    static constexpr std::array<Step, 5> kSteps = {{
++        {7, 500, 560},
++        {6, 460, 500},
++        {5, 440, 480},
++        {3, 420, 460},
++        {2, 400, 440},
++    }};
++    if (!sample.ok) return kFailClosedLevel;
++    for (const auto& step : kSteps) {
++        if (sample.batteryDeciC >= step.batteryTrip || sample.xoDeciC >= step.xoTrip ||
++            (previous >= step.level &&
++             (sample.batteryDeciC >= step.batteryTrip - kHyst ||
++              sample.xoDeciC >= step.xoTrip - kHyst))) {
++            return step.level;
++        }
++    }
+     return 0;
+ }
+ 
+-bool writeLimit(const char* path, int khz) {
+-    const auto value = std::to_string(khz);
++bool writeLimit(const char* path, int value) {
++    const auto text = std::to_string(value);
+     int fd = open(path, O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+     if (fd < 0) return false;
+-    ssize_t count = write(fd, value.data(), value.size());
++    ssize_t count = write(fd, text.data(), text.size());
+     close(fd);
+-    return count == static_cast<ssize_t>(value.size());
++    return count == static_cast<ssize_t>(text.size());
+ }
+ 
+ }  // namespace sagit
+ 
+ #ifdef __ANDROID__
++namespace {
++
++struct Actuator {
++    const char* name;
++    const char* path;
++    int applied = -1;
++    bool failed = false;
++
++    void apply(const char* tag, int requested) {
++        if (requested == applied && !failed) return;
++        if (sagit::writeLimit(path, requested)) {
++            applied = requested;
++            if (failed) __android_log_print(ANDROID_LOG_INFO, tag, "%s recovered", name);
++            failed = false;
++        } else {
++            if (!failed) {
++                __android_log_print(ANDROID_LOG_WARN, tag, "%s write failed (%d), retrying",
++                                    name, requested);
++            }
++            failed = true;
++        }
++    }
++};
++
++}  // namespace
++
+ int main() {
+     using namespace sagit;
+     constexpr char tag[] = "SagitThermal";
+-    constexpr char vote[] = "/sys/module/sagit_thermal_vote/parameters/big_max_khz";
++    Actuator bigVote{"big_max_khz", "/sys/module/sagit_thermal_vote/parameters/big_max_khz"};
++    Actuator littleVote{"little_max_khz",
++                        "/sys/module/sagit_thermal_vote/parameters/little_max_khz"};
++    Actuator gpuVote{"thermal_pwrlevel",
++                     "/sys/devices/soc/5000000.qcom,kgsl-3d0/kgsl/kgsl-3d0/thermal_pwrlevel"};
++    Actuator chargeVote{"system_temp_level", "/sys/class/power_supply/battery/system_temp_level"};
++
+     const auto profiles = loadProfiles("/vendor/etc/sagit");
+     if (!profiles.allowGame) {
+         __android_log_print(ANDROID_LOG_WARN, tag, "Missing or invalid config, daily only");
+     }
+     GameLease lease;
+     Sensors sensors;
+-    Level level = Level::Hot;
+-    int applied = -1;
+-    bool writeFailed = false;
++    BoardSensors boardSensors;
++    Level level = Level::Critical;
++    int chargeLevel = 5;
+     bool lastGame = false;
+-    bool lastFault = false;
++    bool lastSocFault = false;
++    bool lastBoardFault = false;
++    bool initialized = false;
++
+     for (;;) {
+         char value[PROP_VALUE_MAX]{};
+         timespec ts{};
+@@ -179,30 +316,41 @@ int main() {
+         const bool game = profiles.allowGame && clock_gettime(CLOCK_BOOTTIME, &ts) == 0 &&
+                           lease.active(value, ts.tv_sec * 1000ULL + ts.tv_nsec / 1000000);
+         const int peak = sensors.sample("/sys/class/thermal");
+-        level = nextLevel(game ? profiles.game : profiles.daily, level, peak);
+-        const int requested = limitKhz(level);
+-        const bool fault = peak < 0;
+-        if (game != lastGame || fault != lastFault || (requested != applied && !writeFailed)) {
+-            __android_log_print(fault ? ANDROID_LOG_WARN : ANDROID_LOG_INFO, tag,
+-                                "profile=%s peak_deci_c=%d requested_khz=%d",
+-                                game ? "game" : "daily", peak, requested);
++        const BoardSample board = boardSensors.sample("/sys/class/thermal");
++        const Level nextSoc = nextLevel(game ? profiles.game : profiles.daily, level, peak);
++        const int nextCharge = nextChargeLevel(chargeLevel, board);
++        const SocLimits limits = socLimits(nextSoc);
++        const bool socFault = peak < 0;
++        const bool boardFault = !board.ok;
++
++        if (!initialized || game != lastGame || socFault != lastSocFault ||
++            boardFault != lastBoardFault || nextSoc != level || nextCharge != chargeLevel) {
++            __android_log_print((socFault || boardFault) ? ANDROID_LOG_WARN : ANDROID_LOG_INFO,
++                                tag,
++                                "profile=%s peak_deci_c=%d big_khz=%d little_khz=%d gpu_lvl=%d "
++                                "batt_deci_c=%d xo_deci_c=%d chg_lvl=%d",
++                                game ? "game" : "daily", peak, limits.bigKhz, limits.littleKhz,
++                                limits.gpuPwrlevel, board.batteryDeciC, board.xoDeciC, nextCharge);
+         }
++        initialized = true;
++        level = nextSoc;
++        chargeLevel = nextCharge;
+         lastGame = game;
+-        lastFault = fault;
+-        if (requested != applied || writeFailed) {
+-            if (writeLimit(vote, requested)) {
+-                applied = requested;
+-                if (writeFailed) __android_log_print(ANDROID_LOG_INFO, tag, "Vote recovered");
+-                writeFailed = false;
+-            } else {
+-                if (!writeFailed) __android_log_print(ANDROID_LOG_WARN, tag, "Vote failed, retrying");
+-                writeFailed = true;
+-            }
+-        }
+-        // No wake locks or wakeup alarms. The factory protections run
+-        // independently while this service sleeps or the device suspends.
+-        const bool active = game || level != Level::Normal || writeFailed;
+-        sleep(fault ? 5 : (active ? 1 : (peak >= 600 ? 2 : 5)));
++        lastSocFault = socFault;
++        lastBoardFault = boardFault;
++
++        bigVote.apply(tag, limits.bigKhz);
++        littleVote.apply(tag, limits.littleKhz);
++        gpuVote.apply(tag, limits.gpuPwrlevel);
++        chargeVote.apply(tag, chargeLevel);
++
++        // No wake locks or wakeup alarms. Hardware 115 C TSENS reset and PMIC
++        // BCL run independently while this service sleeps or suspends.
++        const bool anyFailed =
++            bigVote.failed || littleVote.failed || gpuVote.failed || chargeVote.failed;
++        const bool active = game || level != Level::Normal || chargeLevel > 0 || anyFailed;
++        const bool warm = peak >= 800 || board.batteryDeciC >= 370 || board.xoDeciC >= 410;
++        sleep(active ? 1 : ((socFault || boardFault) ? 5 : (warm ? 2 : 5)));
+     }
+ }
+ #endif
+diff --git a/configs/sagit-power/thermal.h b/configs/sagit-power/thermal.h
+index 20d05e29afe38d146b7f22cb2ace0ef352188cf7..2ce02f1b8a7a0b3a58c82df649dfc5e5a6771c9e 100644
+--- a/configs/sagit-power/thermal.h
++++ b/configs/sagit-power/thermal.h
+@@ -11,11 +11,12 @@ namespace sagit {
+ struct Thresholds {
+     int warm;
+     int hot;
++    int critical;
+ };
+ 
+ struct Profiles {
+-    Thresholds daily{750, 800};
+-    Thresholds game{800, 850};
++    Thresholds daily{950, 1000, 1050};
++    Thresholds game{950, 1000, 1050};
+     bool allowGame = false;
+ };
+ 
+@@ -41,10 +42,36 @@ class Sensors {
+     bool ready_ = false;
+ };
+ 
+-enum class Level { Normal, Warm, Hot };
++struct BoardSample {
++    bool ok = false;
++    int batteryDeciC = -1;
++    int xoDeciC = -1;
++};
++
++class BoardSensors {
++  public:
++    // Reads battery (milli-degC) and xo_therm (degC), returning deci-degC.
++    BoardSample sample(const std::string& root);
++
++  private:
++    bool discover(const std::string& root);
++    std::string batteryZone_;
++    std::string xoZone_;
++    bool ready_ = false;
++};
++
++enum class Level { Normal, Warm, Hot, Critical };
++
++struct SocLimits {
++    int bigKhz;
++    int littleKhz;
++    int gpuPwrlevel;
++};
+ 
+ Level nextLevel(Thresholds thresholds, Level previous, int temperature);
++SocLimits socLimits(Level level);
+ int limitKhz(Level level);
+-bool writeLimit(const char* path, int khz);
++int nextChargeLevel(int previous, BoardSample sample);
++bool writeLimit(const char* path, int value);
+ 
+ }  // namespace sagit
+diff --git a/configs/sagit-power/thermal_test.cpp b/configs/sagit-power/thermal_test.cpp
+index 03bb0953b0d313c310f9610d3503239f161344c8..17142940d29fd11f7535258f73348b0b6ff231c7 100644
+--- a/configs/sagit-power/thermal_test.cpp
++++ b/configs/sagit-power/thermal_test.cpp
+@@ -21,21 +21,42 @@ static void testProfiles(const std::string& root) {
+     assert(profiles.allowGame);
+     const auto daily = profiles.daily;
+     const auto game = profiles.game;
+-    assert(daily.warm == 750 && daily.hot == 800);
+-    assert(game.warm == 800 && game.hot == 850);
+-    assert(nextLevel(daily, Level::Normal, 749) == Level::Normal);
+-    assert(nextLevel(daily, Level::Normal, 750) == Level::Warm);
+-    assert(nextLevel(daily, Level::Normal, 800) == Level::Hot);
+-    assert(nextLevel(daily, Level::Hot, 750) == Level::Hot);
+-    assert(nextLevel(daily, Level::Hot, 749) == Level::Warm);
+-    assert(nextLevel(daily, Level::Warm, 700) == Level::Warm);
+-    assert(nextLevel(daily, Level::Warm, 699) == Level::Normal);
+-    assert(nextLevel(daily, Level::Normal, -1) == Level::Hot);
+-    assert(nextLevel(daily, Level::Hot, 600) == Level::Normal);
+-    assert(nextLevel(game, Level::Normal, 799) == Level::Normal);
+-    assert(nextLevel(game, Level::Normal, 800) == Level::Warm);
+-    assert(nextLevel(game, Level::Warm, 850) == Level::Hot);
+-    assert(nextLevel(game, Level::Hot, 800) == Level::Hot);
++    assert(daily.warm == 950 && daily.hot == 1000 && daily.critical == 1050);
++    assert(game.warm == 950 && game.hot == 1000 && game.critical == 1050);
++
++    // Below 95 C: completely unthrottled CPU and GPU.
++    assert(nextLevel(daily, Level::Normal, 850) == Level::Normal);
++    assert(nextLevel(daily, Level::Normal, 949) == Level::Normal);
++    assert(socLimits(Level::Normal).bigKhz == 0);
++    assert(socLimits(Level::Normal).littleKhz == 0);
++    assert(socLimits(Level::Normal).gpuPwrlevel == 0);
++
++    // 95 / 100 / 105 C escalation and 5 C hysteresis step-down.
++    assert(nextLevel(daily, Level::Normal, 950) == Level::Warm);
++    assert(socLimits(Level::Warm).bigKhz == 1804800);
++    assert(socLimits(Level::Warm).littleKhz == 0);
++    assert(socLimits(Level::Warm).gpuPwrlevel == 2);
++
++    assert(nextLevel(daily, Level::Warm, 1000) == Level::Hot);
++    assert(socLimits(Level::Hot).bigKhz == 1497600);
++    assert(socLimits(Level::Hot).littleKhz == 0);
++    assert(socLimits(Level::Hot).gpuPwrlevel == 4);
++
++    assert(nextLevel(daily, Level::Hot, 1050) == Level::Critical);
++    assert(socLimits(Level::Critical).bigKhz == 1190400);
++    assert(socLimits(Level::Critical).littleKhz == 1401600);
++    assert(socLimits(Level::Critical).gpuPwrlevel == 6);
++
++    assert(nextLevel(daily, Level::Critical, 1000) == Level::Critical);
++    assert(nextLevel(daily, Level::Critical, 999) == Level::Hot);
++    assert(nextLevel(daily, Level::Critical, 949) == Level::Warm);
++    assert(nextLevel(daily, Level::Critical, 899) == Level::Normal);
++    assert(nextLevel(daily, Level::Hot, 950) == Level::Hot);
++    assert(nextLevel(daily, Level::Hot, 949) == Level::Warm);
++    assert(nextLevel(daily, Level::Warm, 900) == Level::Warm);
++    assert(nextLevel(daily, Level::Warm, 899) == Level::Normal);
++    assert(nextLevel(daily, Level::Normal, -1) == Level::Critical);
++    assert(nextLevel(daily, Level::Critical, 600) == Level::Normal);
+ 
+     GameLease lease;
+     for (const char* bad : {"", "0", "-1", "1001x", " 1001", "18446744073709551616"}) {
+@@ -48,39 +69,69 @@ static void testProfiles(const std::string& root) {
+     assert(lease.active("31000", 30999));
+     assert(!lease.active("31000", 31000));
+     assert(!lease.active("31000", 31001));
+-    // Exiting or letting the lease expire at 82 C tightens the cap immediately.
+-    auto level = nextLevel(lease.active("12000", 10000) ? game : daily, Level::Normal, 820);
+-    assert(limitKhz(level) == 1804800);
+-    for (const char* value : {"0", "12000"}) {
+-        const auto limits = lease.active(value, 12000) ? game : daily;
+-        assert(limitKhz(nextLevel(limits, level, 820)) == 1497600);
+-    }
+ 
++    // Config validation: allow tightening below built-ins, reject relaxing above 95/100/105 C.
+     assert(!loadProfiles(root).allowGame);
+     assert(mkdir((root + "/daily").c_str(), 0700) == 0);
+     assert(mkdir((root + "/game").c_str(), 0700) == 0);
+     const auto dailyPath = root + "/daily/thermal-engine.conf";
+     const auto gamePath = root + "/game/thermal-engine.conf";
+-    put(dailyPath, "warm_deci_c=700\nhot_deci_c=780\n");
++    put(dailyPath, "warm_deci_c=900\nhot_deci_c=950\ncritical_deci_c=1000\n");
+     auto fallback = loadProfiles(root);
+-    assert(!fallback.allowGame && fallback.daily.warm == 700);
+-    for (const char* invalid : {"warm_deci_c=800\nhot_deci_c=851\n",
+-                                "warm_deci_c=800\nhot_deci_c=810\n",
+-                                "warm_deci_c=800\nhot_deci_c=-2147483648\n",
+-                                "warm_deci_c=800\nhot_deci_c=850\nunknown=1\n"}) {
++    assert(!fallback.allowGame && fallback.daily.warm == 900 && fallback.daily.critical == 1000);
++    for (const char* invalid : {"warm_deci_c=950\nhot_deci_c=1000\n",
++                                "warm_deci_c=951\nhot_deci_c=1000\ncritical_deci_c=1050\n",
++                                "warm_deci_c=950\nhot_deci_c=1001\ncritical_deci_c=1050\n",
++                                "warm_deci_c=950\nhot_deci_c=1000\ncritical_deci_c=1051\n",
++                                "warm_deci_c=950\nhot_deci_c=990\ncritical_deci_c=1050\n",
++                                "warm_deci_c=950\nhot_deci_c=1000\ncritical_deci_c=1040\n",
++                                "warm_deci_c=950\nhot_deci_c=1000\ncritical_deci_c=1050\nextra=1\n"}) {
+         put(gamePath, invalid);
+         assert(!loadProfiles(root).allowGame);
+     }
+-    put(gamePath, "warm_deci_c=800\nhot_deci_c=850\n");
++    put(gamePath, "warm_deci_c=950\nhot_deci_c=1000\ncritical_deci_c=1050\n");
+     assert(loadProfiles(root).allowGame);
+-    put(dailyPath, "warm_deci_c=760\nhot_deci_c=820\n");
++    put(dailyPath, "warm_deci_c=960\nhot_deci_c=1010\ncritical_deci_c=1060\n");
+     fallback = loadProfiles(root);
+-    assert(!fallback.allowGame && fallback.daily.warm == 750 && fallback.daily.hot == 800);
++    assert(!fallback.allowGame && fallback.daily.warm == 950 &&
++           fallback.daily.hot == 1000 && fallback.daily.critical == 1050);
++}
++
++static void testChargeLadder() {
++    // Normal below 40 C battery and 44 C xo_therm.
++    assert(nextChargeLevel(0, {true, 399, 439}) == 0);
++    // Battery steps: 40 / 42 / 44 / 46 / 50 C.
++    assert(nextChargeLevel(0, {true, 400, 350}) == 2);
++    assert(nextChargeLevel(2, {true, 420, 350}) == 3);
++    assert(nextChargeLevel(3, {true, 440, 350}) == 5);
++    assert(nextChargeLevel(5, {true, 460, 350}) == 6);
++    assert(nextChargeLevel(6, {true, 500, 350}) == 7);
++    // xo_therm steps: 44 / 46 / 48 / 50 / 56 C.
++    assert(nextChargeLevel(0, {true, 350, 440}) == 2);
++    assert(nextChargeLevel(2, {true, 350, 460}) == 3);
++    assert(nextChargeLevel(3, {true, 350, 480}) == 5);
++    assert(nextChargeLevel(5, {true, 350, 500}) == 6);
++    assert(nextChargeLevel(6, {true, 350, 560}) == 7);
++    // 2.0 C hysteresis on step-down.
++    assert(nextChargeLevel(6, {true, 440, 350}) == 6);
++    assert(nextChargeLevel(6, {true, 439, 350}) == 5);
++    assert(nextChargeLevel(5, {true, 420, 350}) == 5);
++    assert(nextChargeLevel(5, {true, 419, 350}) == 3);
++    assert(nextChargeLevel(3, {true, 400, 350}) == 3);
++    assert(nextChargeLevel(3, {true, 399, 350}) == 2);
++    assert(nextChargeLevel(2, {true, 380, 350}) == 2);
++    assert(nextChargeLevel(2, {true, 379, 419}) == 0);
++    assert(nextChargeLevel(2, {true, 350, 420}) == 2);
++    // Fail-closed on sensor fault.
++    assert(nextChargeLevel(0, {false, -1, -1}) == 5);
+ }
+ 
+ static void testSensors(const std::string& root) {
+     Sensors sensors;
++    BoardSensors boardSensors;
+     assert(sensors.sample(root) == -1);
++    assert(!boardSensors.sample(root).ok);
++
+     // The zone indices deliberately differ from the TSENS client IDs.
+     for (int id : {1, 2, 3, 4, 7, 8, 9, 10, 12, 13}) {
+         const auto zone = root + "/thermal_zone" + std::to_string(20 - id);
+@@ -88,31 +139,58 @@ static void testSensors(const std::string& root) {
+         put(zone + "/type", "tsens_tz_sensor" + std::to_string(id) + "\n");
+         put(zone + "/temp", "550\n");
+     }
++    const auto battZone = root + "/thermal_zone0";
++    const auto xoZone = root + "/thermal_zone29";
++    assert(mkdir(battZone.c_str(), 0700) == 0);
++    assert(mkdir(xoZone.c_str(), 0700) == 0);
++    put(battZone + "/type", "battery\n");
++    put(battZone + "/temp", "39000\n");
++    put(xoZone + "/type", "xo_therm\n");
++    put(xoZone + "/temp", "45\n");
++
+     const auto gpu = root + "/thermal_zone7";
+     const auto cpu = root + "/thermal_zone19";
+-    put(gpu + "/temp", "850\n");
+-    assert(sensors.sample(root) == 850);
+-    put(cpu + "/temp", "860\n");
+-    assert(sensors.sample(root) == 860);
++    put(gpu + "/temp", "950\n");
++    assert(sensors.sample(root) == 950);
++    put(cpu + "/temp", "1010\n");
++    assert(sensors.sample(root) == 1010);
+     for (const char* invalid : {"", "0", "90", "-1", "95000", "740xyz", "900\n800\n"}) {
+         put(gpu + "/temp", invalid);
+         assert(sensors.sample(root) == -1);
+     }
+     put(gpu + "/temp", "660\n");
+-    assert(sensors.sample(root) == 860);
++    assert(sensors.sample(root) == 1010);
+     put(cpu + "/type", "tsens_tz_sensor13\n");
+     assert(sensors.sample(root) == -1);
+     assert(sensors.sample(root) == -1);
+     put(cpu + "/type", "tsens_tz_sensor1\n");
+-    assert(sensors.sample(root) == 860);
++    assert(sensors.sample(root) == 1010);
+     assert(unlink((cpu + "/temp").c_str()) == 0);
+     assert(sensors.sample(root) == -1);
+     put(cpu + "/temp", "660\n");
+     assert(sensors.sample(root) == 660);
+ 
++    // Board sensors: unit conversion, fault rejection, recovery.
++    auto b = boardSensors.sample(root);
++    assert(b.ok && b.batteryDeciC == 390 && b.xoDeciC == 450);
++    for (const char* badBatt : {"", "45", "450", "95000", "-25000", "39000x"}) {
++        put(battZone + "/temp", badBatt);
++        assert(!boardSensors.sample(root).ok);
++    }
++    put(battZone + "/temp", "42500\n");
++    b = boardSensors.sample(root);
++    assert(b.ok && b.batteryDeciC == 425 && b.xoDeciC == 450);
++    for (const char* badXo : {"", "450", "45000", "-25", "45x"}) {
++        put(xoZone + "/temp", badXo);
++        assert(!boardSensors.sample(root).ok);
++    }
++    put(xoZone + "/temp", "48\n");
++    b = boardSensors.sample(root);
++    assert(b.ok && b.batteryDeciC == 425 && b.xoDeciC == 480);
++
+     const auto vote = root + "/vote";
+     assert(!writeLimit(vote.c_str(), limitKhz(Level::Hot)));
+-    for (auto level : {Level::Hot, Level::Warm, Level::Normal}) {
++    for (auto level : {Level::Critical, Level::Hot, Level::Warm, Level::Normal}) {
+         put(vote, "");
+         assert(writeLimit(vote.c_str(), limitKhz(level)));
+         std::string text;
+@@ -125,6 +203,7 @@ static void testSensors(const std::string& root) {
+ int main(int argc, char** argv) {
+     assert(argc == 2);
+     testProfiles(argv[1]);
++    testChargeLadder();
+     testSensors(argv[1]);
+-    std::puts("sagit-thermal: profiles, leases, hysteresis, sensor recovery and votes passed");
++    std::puts("sagit-thermal: 95/100/105 C tiers, GPU, charging guard, sensors and votes passed");
+ }
+diff --git a/sepolicy/genfs_contexts b/sepolicy/genfs_contexts
+index 13a27ea42cdca0e4df543b87b3572a7688c35a3e..d286a79f0ab92e24d0109abde56f59c7929bd45d 100644
+--- a/sepolicy/genfs_contexts
++++ b/sepolicy/genfs_contexts
+@@ -1,5 +1,7 @@
+ # Match the Qualcomm thermal labels even before /sys/class is restored.
+ genfscon sysfs /class/thermal u:object_r:sysfs_thermal:s0
+ genfscon sysfs /module/sagit_thermal_vote/parameters/big_max_khz u:object_r:vendor_sysfs_sagit_thermal_vote:s0
++genfscon sysfs /module/sagit_thermal_vote/parameters/little_max_khz u:object_r:vendor_sysfs_sagit_thermal_vote:s0
++genfscon sysfs /devices/soc/5000000.qcom,kgsl-3d0/kgsl/kgsl-3d0/thermal_pwrlevel u:object_r:sysfs_kgsl:s0
+ genfscon sysfs /module/adreno_idler/parameters/adreno_idler_active u:object_r:vendor_sysfs_sagit_idler:s0
+ genfscon sysfs /module/sagit_game_vote/parameters/loading_ms u:object_r:vendor_sysfs_sagit_loading:s0
+diff --git a/sepolicy/vendor_sagit_thermal.te b/sepolicy/vendor_sagit_thermal.te
+index 6b528f35567a1a89040ab96e19c2e56aa853663d..f96ece814e101408359218ec72edb55bfd1e9d4e 100644
+--- a/sepolicy/vendor_sagit_thermal.te
++++ b/sepolicy/vendor_sagit_thermal.te
+@@ -10,5 +10,9 @@ allow vendor_sagit_thermal sysfs_thermal:dir { getattr open read search };
+ allow vendor_sagit_thermal sysfs_thermal:lnk_file { getattr read };
+ allow vendor_sagit_thermal sysfs_thermal:file { getattr open read };
+ 
+-# The only sysfs write is the kernel's limit on the big cluster.
++# Minimal sysfs writes: CPU vote ceilings, GPU thermal_pwrlevel, battery system_temp_level.
+ allow vendor_sagit_thermal vendor_sysfs_sagit_thermal_vote:file { open write };
++allow vendor_sagit_thermal sysfs_kgsl:dir search;
++allow vendor_sagit_thermal sysfs_kgsl:file { open write };
++allow vendor_sagit_thermal sysfs_battery_supply:dir search;
++allow vendor_sagit_thermal sysfs_battery_supply:file { open write };
+
+base-commit: 393b24467d6f59b09c8c68d30fc84176fb784ddd

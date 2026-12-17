@@ -8,9 +8,12 @@ import subprocess
 # No root request, writes, heating, emulated temperatures or test broadcasts.
 PROBE = r"""
 [ "$(getprop ro.product.device)" = sagit ] && [ "$(getprop ro.build.version.sdk)" = 37 ] || exit 4
-for prop in init.svc.vendor.thermal-engine init.svc.lmkd ro.logd.debug_rate sys.boot_completed \
-    ro.sagit.memory_expand.supported persist.sys.sagit.memory_expand sys.sagit.memory_expand \
-    ro.sagit.game.enabled ro.hardware.egl ro.hardware.vulkan; do
+for prop in init.svc.vendor.thermal-engine init.svc.vendor.sagit-thermal init.svc.lmkd \
+    ro.logd.debug_rate sys.boot_completed ro.sagit.memory_expand.supported \
+    persist.sys.sagit.zram_gb sys.sagit.zram_gb persist.sys.sagit.flash_swap_gb \
+    sys.sagit.flash_swap_state sys.sagit.memory_expand ro.sagit.game.enabled \
+    vendor.sagit.game.profile ro.hardware.egl ro.hardware.vulkan \
+    ro.surface_flinger.supports_background_blur debug.hwui.renderer; do
     printf 'prop %s %s\n' "$prop" "$(getprop "$prop")"
 done
 printf 'kernel release %s\n' "$(uname -r)"
@@ -44,12 +47,14 @@ read_value() {
     value=$(cat "$1" 2>/dev/null) || value=unreadable
     printf 'node %s %s\n' "$1" "$value"
 }
-for node in /sys/module/msm_thermal/{core_control,parameters}/enabled \
-    /sys/module/sagit_thermal_vote/parameters/big_max_khz \
+for node in /sys/devices/system/cpu/online \
+    /sys/devices/system/cpu/cpu4/core_ctl/enable \
+    /sys/module/msm_thermal/{core_control,parameters}/enabled \
+    /sys/module/sagit_thermal_vote/parameters/{big,little}_max_khz \
     /sys/class/kgsl/kgsl-3d0/{gpu_available_frequencies,gpu_model,max_gpuclk} \
     /sys/devices/system/cpu/cpufreq/policy*/scaling_{governor,min_freq,max_freq} \
     /sys/block/sd*/queue/{scheduler,iostats,add_random} \
-    /sys/block/zram0/{comp_algorithm,disksize,backing_dev,bd_stat,io_stat} \
+    /sys/block/zram0/{comp_algorithm,disksize,io_stat} \
     /proc/sys/net/ipv4/tcp_congestion_control \
     /proc/sys/net/core/default_qdisc /proc/sys/vm/{swappiness,page-cluster,vfs_cache_pressure}; do
     read_value "$node"
@@ -57,7 +62,7 @@ done
 for z in /sys/class/thermal/thermal_zone*; do
     name=$(cat "$z/type" 2>/dev/null) || continue
     case "$name" in
-        tsens_tz_sensor*)
+        tsens_tz_sensor*|battery|xo_therm)
             printf 'zone %s %s\n' "$z" "$name"
             read_value "$z/temp"
             for trip in "$z"/trip_point_*_type; do
@@ -89,9 +94,11 @@ def report(output):
         rows[key] = value.strip()
     if rows.get("mode") != "Enforcing":
         warnings.append("SELinux enforcing status not confirmed")
-    state = rows.get("init.svc.vendor.thermal-engine")
-    if state != "running" and (state or not rows.get("thermal-engine", "").isdecimal()):
-        warnings.append("OEM thermal engine not confirmed running")
+    sagit_th = rows.get("init.svc.vendor.sagit-thermal")
+    if sagit_th != "running" and (sagit_th or not rows.get("sagit-thermal", "").isdecimal()):
+        warnings.append("sagit-thermal daemon not confirmed running")
+    if rows.get("init.svc.vendor.thermal-engine") == "running" or rows.get("thermal-engine", "").isdecimal():
+        warnings.append("Encrypted OEM thermal-engine is running during normal Android boot")
     if rows.get("thermal_hal_ready") != "true":
         warnings.append("Android Thermal HAL not ready" if rows.get("thermal_hal_ready") == "false"
                         else "Android Thermal HAL status unavailable")
@@ -110,30 +117,22 @@ def report(output):
     zram = "/sys/block/zram0/"
     if rows.get("ro.sagit.memory_expand.supported") == "":
         warnings.append("Memory expansion support hidden or unavailable. Check Settings on the device.")
-    if rows.get("sys.boot_completed") == "1" and rows.get("SwapTotal_kib") == "0":
-        warnings.append("No active swap observed after boot. Recheck once initialization completes.")
     if rows.get("ro.sagit.memory_expand.supported") == "true":
-        state = rows.get("sys.sagit.memory_expand", "")
-        if state not in ("off", "active", "low_space", "error"):
-            warnings.append("Memory expansion boot status unavailable")
+        z_state = rows.get("sys.sagit.zram_gb", "")
+        f_state = rows.get("sys.sagit.flash_swap_state", "")
+        if z_state not in ("0", "2", "4", "6", "error"):
+            warnings.append("ZRAM boot status unavailable")
+        if f_state not in ("off", "active_2g", "active_4g", "active_6g", "active_8g", "low_space", "error"):
+            warnings.append("Flash swap boot status unavailable")
         size = rows.get(zram + "disksize", "")
-        if state in ("active", "off") and size.isdecimal() and \
-                int(size) != (4 if state == "active" else 3) * 2**30:
-            warnings.append("ZRAM capacity does not match memory expansion boot status")
-        if state == "active":
-            backing = rows.get(zram + "backing_dev")
-            if backing in (None, "", "unreadable", "none"):
-                warnings.append("Active memory expansion backing device not confirmed")
-            stats = rows.get(zram + "bd_stat", "").split()
-            if len(stats) != 3 or not all(v.isdecimal() for v in stats):
-                warnings.append("ZRAM backing I/O counters unavailable")
-            elif not all(int(v) for v in stats[1:]):
-                warnings.append("Both ZRAM backing reads and writes have not yet been observed")
-        stats = rows.get(zram + "io_stat", "").split()
-        if len(stats) != 4 or not all(v.isdecimal() for v in stats):
-            warnings.append("ZRAM error counters unavailable")
-        elif any(int(v) for v in stats[:3]):
-            warnings.append("ZRAM reports failed reads, failed writes or invalid I/O")
+        if z_state in ("0", "2", "4", "6") and size.isdecimal() and int(size) != int(z_state) * 2**30:
+            warnings.append("ZRAM capacity does not match sys.sagit.zram_gb")
+        if z_state in ("2", "4", "6"):
+            stats = rows.get(zram + "io_stat", "").split()
+            if len(stats) != 4 or not all(v.isdecimal() for v in stats):
+                warnings.append("ZRAM error counters unavailable")
+            elif any(int(v) for v in stats[:3]):
+                warnings.append("ZRAM reports failed reads, failed writes or invalid I/O")
     warnings.append("Raw sysfs trips and Thermal HAL readings cannot verify hardware shutdown.")
     return data
 

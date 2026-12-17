@@ -1,0 +1,37 @@
+From 27ac990548b8d369f03feb53bd13a8bc014eb296 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Fri, 18 Dec 2026 03:18:42 +0800
+Subject: [PATCH] msm8998-common: keep encrypted thermal-engine disabled
+ outside charger mode
+
+Add disabled to service vendor.thermal-engine while keeping the stock
+binary, encrypted configs, and `on charger` start untouched. Normal
+Android boots are managed by open-source vendor.sagit-thermal without
+42-45 C big-core offlining or GPU halving.
+---
+ rootdir/etc/init.target.rc | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/rootdir/etc/init.target.rc b/rootdir/etc/init.target.rc
+index bb1582b60d31f5706f2c80308bf6d46b05b585c2..eb6f29e254d30366a721069014f59ef43f867836 100644
+--- a/rootdir/etc/init.target.rc
++++ b/rootdir/etc/init.target.rc
+@@ -196,6 +196,8 @@ service vendor.qseecomd /vendor/bin/qseecomd
+     user root
+     group root
+ 
++# Keep the encrypted stock binary for off-mode `on charger` safety only.
++# Normal Android boots use open-source vendor.sagit-thermal instead.
+ service vendor.thermal-engine /vendor/bin/thermal-engine -T
+     class main
+     user root
+@@ -204,6 +206,7 @@ service vendor.thermal-engine /vendor/bin/thermal-engine -T
+     socket thermal-recv-passive-client stream 0666 system system
+     socket thermal-send-rule stream 0660 system system
+     group root
++    disabled
+ 
+ service vendor.adsprpcd /vendor/bin/adsprpcd
+     class main
+
+base-commit: bb6c98e2f1348c45efe3234f1d0caf1fd469d80e

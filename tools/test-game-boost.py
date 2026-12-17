@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay the tuned device patches and run their game policy tests off-device."""
+"""Replay all tuned sagit device patches and run thermal + game policy tests off-device."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -16,15 +16,19 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="sagit-boost-") as work:
         source = subprocess.check_output([
-            "git", "-C", args.device, "archive", BASE, "configs/sagit-power", "lineage_sagit.mk"
+            "git", "-C", args.device, "archive", BASE,
+            "configs/sagit-power", "lineage_sagit.mk",
+            "overlay/frameworks/base/core/res/res/values/config.xml", "sepolicy",
         ])
         subprocess.run(["tar", "xf", "-"], input=source, cwd=work, check=True)
         for name in ("0102-sagit-memory-property.patch", "0107-game-boost-expiry.patch",
-                     "0112-sagit-game-no-replay.patch"):
-            subprocess.run(["git", "apply", "--whitespace=error", PATCHES / name],
+                     "0112-sagit-game-no-replay.patch", "0117-sagit-thermal-near-unthrottled.patch",
+                     "0121-sagit-game-plan-b-profiles.patch"):
+            subprocess.run(["git", "apply", "--whitespace=error-all", PATCHES / name],
                            cwd=work, check=True)
+        subprocess.run(["sh", "configs/sagit-power/test-thermal.sh"], cwd=work, check=True)
         subprocess.run(["sh", "configs/sagit-power/test-game.sh"], cwd=work, check=True)
-    print("PASS: loading vote shortening, profile changes, service restart, new edges and expiry")
+    print("PASS: tuned thermal (95/100/105 C + charging), Plan B game profiles, restart & expiry")
 
 
 if __name__ == "__main__":

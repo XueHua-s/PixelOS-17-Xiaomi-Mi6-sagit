@@ -1,0 +1,254 @@
+From 599a49d8f5024b672c04bf3dbc517b7584bcd604 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Fri, 18 Dec 2026 03:35:53 +0800
+Subject: [PATCH] msm8998-common: apply daily HMP, core_ctl-off, schedutil,
+ touch boost, GPU, and UFS tuning
+
+Bring big cores 4-7 online before disabling core_ctl, lower HMP
+migration thresholds (65/45, group 85/65, init_task_load 30, spill 85),
+set schedutil 500/20000 (little) and 500/30000 (big) with iowait boost,
+enable dual-cluster 120 ms touch boost, tune UFS sd[a-f] to deadline
+(ra=128, nr_requests=64, rq_affinity=2) and dm-* ra=128, set foreground
+cpuset to 0-7 and top-app boost=10 prefer_idle=1, and update core_ctl_min_cpu=4.
+---
+ rootdir/bin/init.qcom.post_boot.sh |  32 +++++--
+ rootdir/etc/init.target.rc         | 132 +++++++++++++++++++++++------
+ vendor.prop                        |   2 +-
+ 3 files changed, 132 insertions(+), 34 deletions(-)
+
+diff --git a/rootdir/bin/init.qcom.post_boot.sh b/rootdir/bin/init.qcom.post_boot.sh
+index 40589b017a0a4a321f73f2914ce3635f09f98704..a6a3bec429860bcdb247d473562e88a8720cf0c8 100644
+--- a/rootdir/bin/init.qcom.post_boot.sh
++++ b/rootdir/bin/init.qcom.post_boot.sh
+@@ -69,12 +69,32 @@ for policy in /sys/devices/system/cpu/cpufreq/policy[0-9]*; do
+     esac
+ done
+ 
+-# A short touch boost on the little policy only. Skip charger-only boots.
+-boost=/sys/module/cpu_boost/parameters
+-if [ "$(getprop ro.bootmode)" != charger ] &&
+-        [ -w "$boost/input_boost_ms" ] && [ -w "$boost/input_boost_freq" ]; then
+-    printf '%s\n' 60 > "$boost/input_boost_ms" &&
+-        printf '%s\n' '0:1248000' > "$boost/input_boost_freq"
++# Schedutil rate limits, iowait boost, dual-cluster touch boost, and dm-* I/O tuning.
++if [ "$(getprop ro.bootmode)" != charger ]; then
++    p0=/sys/devices/system/cpu/cpufreq/policy0/schedutil
++    if [ -d "$p0" ]; then
++        printf '%s\n' 500 > "$p0/up_rate_limit_us"
++        printf '%s\n' 20000 > "$p0/down_rate_limit_us"
++        printf '%s\n' 1 > "$p0/iowait_boost_enable"
++    fi
++    p4=/sys/devices/system/cpu/cpufreq/policy4/schedutil
++    if [ -d "$p4" ]; then
++        printf '%s\n' 500 > "$p4/up_rate_limit_us"
++        printf '%s\n' 30000 > "$p4/down_rate_limit_us"
++        printf '%s\n' 1 > "$p4/iowait_boost_enable"
++    fi
++
++    boost=/sys/module/cpu_boost/parameters
++    if [ -w "$boost/input_boost_ms" ] && [ -w "$boost/input_boost_freq" ]; then
++        printf '%s\n' 120 > "$boost/input_boost_ms" &&
++            printf '%s\n' '0:1401600 4:1574400' > "$boost/input_boost_freq"
++    fi
++
++    for dm in /sys/block/dm-*; do
++        [ -d "$dm/queue" ] || continue
++        printf '%s\n' 128 > "$dm/queue/read_ahead_kb"
++        printf '%s\n' 0 > "$dm/queue/iostats"
++    done
+ fi
+ 
+ # The charger-only boot path also runs this service. Skip VM tuning on charger.
+diff --git a/rootdir/etc/init.target.rc b/rootdir/etc/init.target.rc
+index 2af94d3c66ae8cde8d7a911a974de7f9e89d0cbd..8c61d38bf88a60797885f2dfcb29871d72e2740c 100644
+--- a/rootdir/etc/init.target.rc
++++ b/rootdir/etc/init.target.rc
+@@ -39,15 +39,43 @@ on init
+     # Wait until TEE is ready
+     wait_for_prop vendor.sys.listeners.registered true
+ 
+-    # Boot-time fs tuning
+-    write /sys/block/sda/queue/scheduler bfq
++    # Boot-time UFS tuning across all LUNs (sda..sdf)
++    write /sys/block/sda/queue/scheduler deadline
++    write /sys/block/sda/queue/read_ahead_kb 128
++    write /sys/block/sda/queue/nr_requests 64
+     write /sys/block/sda/queue/iostats 0
+     write /sys/block/sda/queue/add_random 0
+-    write /sys/block/sda/queue/nr_requests 256
+-    write /sys/block/sde/queue/scheduler bfq
++    write /sys/block/sda/queue/rq_affinity 2
++    write /sys/block/sdb/queue/scheduler deadline
++    write /sys/block/sdb/queue/read_ahead_kb 128
++    write /sys/block/sdb/queue/nr_requests 64
++    write /sys/block/sdb/queue/iostats 0
++    write /sys/block/sdb/queue/add_random 0
++    write /sys/block/sdb/queue/rq_affinity 2
++    write /sys/block/sdc/queue/scheduler deadline
++    write /sys/block/sdc/queue/read_ahead_kb 128
++    write /sys/block/sdc/queue/nr_requests 64
++    write /sys/block/sdc/queue/iostats 0
++    write /sys/block/sdc/queue/add_random 0
++    write /sys/block/sdc/queue/rq_affinity 2
++    write /sys/block/sdd/queue/scheduler deadline
++    write /sys/block/sdd/queue/read_ahead_kb 128
++    write /sys/block/sdd/queue/nr_requests 64
++    write /sys/block/sdd/queue/iostats 0
++    write /sys/block/sdd/queue/add_random 0
++    write /sys/block/sdd/queue/rq_affinity 2
++    write /sys/block/sde/queue/scheduler deadline
++    write /sys/block/sde/queue/read_ahead_kb 128
++    write /sys/block/sde/queue/nr_requests 64
+     write /sys/block/sde/queue/iostats 0
+     write /sys/block/sde/queue/add_random 0
+-    write /sys/block/sde/queue/nr_requests 256
++    write /sys/block/sde/queue/rq_affinity 2
++    write /sys/block/sdf/queue/scheduler deadline
++    write /sys/block/sdf/queue/read_ahead_kb 128
++    write /sys/block/sdf/queue/nr_requests 64
++    write /sys/block/sdf/queue/iostats 0
++    write /sys/block/sdf/queue/add_random 0
++    write /sys/block/sdf/queue/rq_affinity 2
+ 
+     write /sys/module/qpnp_rtc/parameters/poweron_alarm 1
+ 
+@@ -63,25 +91,28 @@ on init
+     write /dev/stune/top-app/schedtune.colocate 1
+     write /dev/stune/top-app/schedtune.sched_boost_no_override 1
+ 
+-    # Configure core ctl
+-    write /sys/devices/system/cpu/cpu4/core_ctl/min_cpus 0
+-    write /sys/devices/system/cpu/cpu4/core_ctl/max_cpus 4
+-    write /sys/devices/system/cpu/cpu4/core_ctl/busy_up_thres 60
+-    write /sys/devices/system/cpu/cpu4/core_ctl/busy_down_thres 30
+-    write /sys/devices/system/cpu/cpu4/core_ctl/offline_delay_ms 100
++    # Bring all big cores online BEFORE locking min/max=4 and disabling core_ctl.
++    write /sys/devices/system/cpu/cpu4/online 1
++    write /sys/devices/system/cpu/cpu5/online 1
++    write /sys/devices/system/cpu/cpu6/online 1
++    write /sys/devices/system/cpu/cpu7/online 1
+     write /sys/devices/system/cpu/cpu4/core_ctl/is_big_cluster 1
+-    write /sys/devices/system/cpu/cpu4/core_ctl/task_thres 4
+-
+-    # Set b.L scheduler parameters
+-    write /proc/sys/kernel/sched_upmigrate 95
+-    write /proc/sys/kernel/sched_downmigrate 90
+-    write /proc/sys/kernel/sched_group_upmigrate 100
+-    write /proc/sys/kernel/sched_group_downmigrate 95
++    write /sys/devices/system/cpu/cpu4/core_ctl/min_cpus 4
++    write /sys/devices/system/cpu/cpu4/core_ctl/max_cpus 4
++    write /sys/devices/system/cpu/cpu4/core_ctl/enable 0
++
++    # Set b.L HMP scheduler parameters (daily baseline)
++    write /proc/sys/kernel/sched_upmigrate 65
++    write /proc/sys/kernel/sched_downmigrate 45
++    write /proc/sys/kernel/sched_group_upmigrate 85
++    write /proc/sys/kernel/sched_group_downmigrate 65
++    write /proc/sys/kernel/sched_init_task_load 30
++    write /proc/sys/kernel/sched_spill_load 85
+     write /proc/sys/kernel/sched_select_prev_cpu_us 0
+     write /proc/sys/kernel/sched_freq_inc_notify 400000
+     write /proc/sys/kernel/sched_freq_dec_notify 400000
+     write /proc/sys/kernel/sched_spill_nr_run 5
+-    write /proc/sys/kernel/sched_restrict_cluster_spill 1
++    write /proc/sys/kernel/sched_restrict_cluster_spill 0
+ 
+     # Disable retention
+     write /sys/module/lpm_levels/system/pwr/cpu0/ret/idle_enabled N
+@@ -127,26 +158,73 @@ on property:sys.boot_completed=1
+     write /sys/devices/soc/1da4000.ufshc/clkscale_enable 1
+     write /sys/devices/soc/1da4000.ufshc/clkgate_enable 1
+ 
+-    # Post-boot fs tuning
++    # Re-enforce big cluster online and core_ctl disabled after boot
++    write /sys/devices/system/cpu/cpu4/online 1
++    write /sys/devices/system/cpu/cpu5/online 1
++    write /sys/devices/system/cpu/cpu6/online 1
++    write /sys/devices/system/cpu/cpu7/online 1
++    write /sys/devices/system/cpu/cpu4/core_ctl/min_cpus 4
++    write /sys/devices/system/cpu/cpu4/core_ctl/max_cpus 4
++    write /sys/devices/system/cpu/cpu4/core_ctl/enable 0
++
++    # Post-boot UFS tuning across all LUNs (sda..sdf)
++    write /sys/block/sda/queue/scheduler deadline
+     write /sys/block/sda/queue/iostats 0
+     write /sys/block/sda/queue/add_random 0
+-    write /sys/block/sda/queue/nr_requests 128
++    write /sys/block/sda/queue/nr_requests 64
+     write /sys/block/sda/queue/read_ahead_kb 128
++    write /sys/block/sda/queue/rq_affinity 2
++    write /sys/block/sdb/queue/scheduler deadline
++    write /sys/block/sdb/queue/iostats 0
++    write /sys/block/sdb/queue/add_random 0
++    write /sys/block/sdb/queue/nr_requests 64
++    write /sys/block/sdb/queue/read_ahead_kb 128
++    write /sys/block/sdb/queue/rq_affinity 2
++    write /sys/block/sdc/queue/scheduler deadline
++    write /sys/block/sdc/queue/iostats 0
++    write /sys/block/sdc/queue/add_random 0
++    write /sys/block/sdc/queue/nr_requests 64
++    write /sys/block/sdc/queue/read_ahead_kb 128
++    write /sys/block/sdc/queue/rq_affinity 2
++    write /sys/block/sdd/queue/scheduler deadline
++    write /sys/block/sdd/queue/iostats 0
++    write /sys/block/sdd/queue/add_random 0
++    write /sys/block/sdd/queue/nr_requests 64
++    write /sys/block/sdd/queue/read_ahead_kb 128
++    write /sys/block/sdd/queue/rq_affinity 2
++    write /sys/block/sde/queue/scheduler deadline
+     write /sys/block/sde/queue/iostats 0
+     write /sys/block/sde/queue/add_random 0
+-    write /sys/block/sde/queue/nr_requests 128
++    write /sys/block/sde/queue/nr_requests 64
+     write /sys/block/sde/queue/read_ahead_kb 128
+-
+-    # The 4.4 scheduler exposes cpuset and schedtune. Keep background tasks
+-    # on the little cluster and give only top-app a small utilization boost.
+-    write /dev/stune/top-app/schedtune.boost 5
++    write /sys/block/sde/queue/rq_affinity 2
++    write /sys/block/sdf/queue/scheduler deadline
++    write /sys/block/sdf/queue/iostats 0
++    write /sys/block/sdf/queue/add_random 0
++    write /sys/block/sdf/queue/nr_requests 64
++    write /sys/block/sdf/queue/read_ahead_kb 128
++    write /sys/block/sdf/queue/rq_affinity 2
++
++    # GPU daily baseline: idler off, msm-adreno-tz, 257 MHz floor, bus_split on
++    write /sys/module/adreno_idler/parameters/adreno_idler_active N
++    write /sys/class/kgsl/kgsl-3d0/devfreq/governor msm-adreno-tz
++    write /sys/class/kgsl/kgsl-3d0/devfreq/min_freq 257000000
++    write /sys/class/kgsl/kgsl-3d0/bus_split 1
++
++    # SchedTune and cpuset daily baseline: full 0-7 for top-app/foreground,
++    # background confined to little cluster.
++    write /dev/stune/top-app/schedtune.boost 10
++    write /dev/stune/top-app/schedtune.prefer_idle 1
+     write /dev/stune/foreground/schedtune.boost 0
++    write /dev/stune/foreground/schedtune.prefer_idle 0
+     write /dev/stune/background/schedtune.boost 0
++    write /dev/stune/background/schedtune.prefer_idle 0
+     write /dev/cpuset/top-app/cpus 0-7
+-    write /dev/cpuset/foreground/cpus 0-3,6-7
++    write /dev/cpuset/foreground/cpus 0-7
+     write /dev/cpuset/background/cpus 0-1
+     write /dev/cpuset/system-background/cpus 0-3
+     write /dev/cpuset/restricted/cpus 0-3
++    write /dev/cpuset/camera-daemon/cpus 0-7
+ 
+     start vendor.qcom-post-boot
+ 
+diff --git a/vendor.prop b/vendor.prop
+index eed1ca769d05dc974dd75434cc09e5073362188e..f6220df7378dd48ff6a19cb955078c47ab2d6193 100644
+--- a/vendor.prop
++++ b/vendor.prop
+@@ -158,7 +158,7 @@ persist.vendor.data.mode=concurrent
+ # Perf
+ ro.vendor.extension_library=libqti-perfd-client.so
+ ro.vendor.qti.core_ctl_max_cpu=4
+-ro.vendor.qti.core_ctl_min_cpu=0
++ro.vendor.qti.core_ctl_min_cpu=4
+ ro.vendor.qti.sys.fw.bg_apps_limit=60
+ 
+ # Radio
+
+base-commit: bb6c98e2f1348c45efe3234f1d0caf1fd469d80e

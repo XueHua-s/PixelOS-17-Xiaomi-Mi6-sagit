@@ -1,0 +1,165 @@
+From 90812416ac9441a0ece914dd86adb8f85f0ed6a4 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Fri, 18 Dec 2026 03:12:39 +0800
+Subject: [PATCH] sagit: avoid 70 C msm_thermal core offlining and add little
+ cluster ceiling
+
+Raise msm_thermal qcom,core-limit-temp from 70 C to 105 C to match
+qcom,hotplug-temp while preserving the 115 C hardware thermal reset
+and PMIC BCL protections. Add a symmetric little_max_khz ceiling to
+sagit_thermal_vote for the 105 C emergency tier.
+---
+ arch/arm/boot/dts/qcom/msm8998.dtsi  |  2 +-
+ drivers/cpufreq/sagit_thermal_vote.c | 64 +++++++++++++++++++++-------
+ 2 files changed, 49 insertions(+), 17 deletions(-)
+
+diff --git a/arch/arm/boot/dts/qcom/msm8998.dtsi b/arch/arm/boot/dts/qcom/msm8998.dtsi
+index b9a38ddc5ba80275b06fc8842eb665ff72b5304e..2f63f5cb48794eb92c084004298af23819262ef8 100644
+--- a/arch/arm/boot/dts/qcom/msm8998.dtsi
++++ b/arch/arm/boot/dts/qcom/msm8998.dtsi
+@@ -2639,7 +2639,7 @@
+ 		qcom,sensor-id = <1>;
+ 		qcom,poll-ms = <100>;
+ 		qcom,therm-reset-temp = <115>;
+-		qcom,core-limit-temp = <70>;
++		qcom,core-limit-temp = <105>;
+ 		qcom,core-temp-hysteresis = <10>;
+ 		qcom,hotplug-temp = <105>;
+ 		qcom,hotplug-temp-hysteresis = <20>;
+diff --git a/drivers/cpufreq/sagit_thermal_vote.c b/drivers/cpufreq/sagit_thermal_vote.c
+index 70d071453072ceed67abdcc38774141a242139ec..cc2bb412a05d78b9e5f98ff138d67741b7fb2c81 100644
+--- a/drivers/cpufreq/sagit_thermal_vote.c
++++ b/drivers/cpufreq/sagit_thermal_vote.c
+@@ -1,30 +1,41 @@
+ // SPDX-License-Identifier: GPL-2.0
+ /*
+- * An extra ceiling on the big cluster. This cannot change a thermal trip,
+- * online a CPU, raise a policy ceiling, or alter the user's requested range.
++ * Supplemental per-cluster ceilings for sagit-thermal. These cannot alter
++ * thermal trips, online a CPU, raise a policy ceiling, or expand user limits.
+  */
+ #include <linux/cpu.h>
+ #include <linux/cpufreq.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ 
++#define FIRST_LITTLE_CPU 0
+ #define FIRST_BIG_CPU 4
+ 
++static unsigned int little_max_khz;
+ static unsigned int big_max_khz;
+ static bool vote_ready;
+ 
+-static bool sagit_big_policy(const struct cpufreq_policy *policy)
++static bool sagit_cluster_policy(const struct cpufreq_policy *policy,
++				 unsigned int first_cpu)
+ {
+-	return cpumask_first(policy->related_cpus) == FIRST_BIG_CPU;
++	return cpumask_first(policy->related_cpus) == first_cpu;
+ }
+ 
+ static int sagit_limit(struct notifier_block *nb, unsigned long event,
+ 		       void *data)
+ {
+ 	struct cpufreq_policy *policy = data;
+-	unsigned int cap = READ_ONCE(big_max_khz);
++	unsigned int cap = 0;
+ 
+-	if (event == CPUFREQ_ADJUST && cap && sagit_big_policy(policy))
++	if (event != CPUFREQ_ADJUST)
++		return NOTIFY_DONE;
++
++	if (sagit_cluster_policy(policy, FIRST_BIG_CPU))
++		cap = READ_ONCE(big_max_khz);
++	else if (sagit_cluster_policy(policy, FIRST_LITTLE_CPU))
++		cap = READ_ONCE(little_max_khz);
++
++	if (cap)
+ 		cpufreq_verify_within_limits(policy, 0, min(policy->max, cap));
+ 	return NOTIFY_DONE;
+ }
+@@ -54,7 +65,8 @@ static unsigned int sagit_floor_khz(const struct cpufreq_policy *policy,
+ }
+ 
+ /* Parameter writes are serialized by kernel_param_lock(). */
+-static int sagit_set_vote(const char *val, const struct kernel_param *kp)
++static int sagit_set_cluster_vote(const char *val, unsigned int first_cpu,
++				  unsigned int *target)
+ {
+ 	unsigned int requested, cap = 0, previous, cpu;
+ 	int ret;
+@@ -70,13 +82,15 @@ static int sagit_set_vote(const char *val, const struct kernel_param *kp)
+ 	for_each_online_cpu(cpu) {
+ 		struct cpufreq_policy *policy;
+ 
+-		if (cpu < FIRST_BIG_CPU)
++		if (first_cpu == FIRST_BIG_CPU && cpu < FIRST_BIG_CPU)
++			continue;
++		if (first_cpu == FIRST_LITTLE_CPU && cpu >= FIRST_BIG_CPU)
+ 			continue;
+ 		policy = cpufreq_cpu_get(cpu);
+ 		if (!policy)
+ 			continue;
+ 		down_read(&policy->rwsem);
+-		if (!sagit_big_policy(policy)) {
++		if (!sagit_cluster_policy(policy, first_cpu)) {
+ 			up_read(&policy->rwsem);
+ 			cpufreq_cpu_put(policy);
+ 			continue;
+@@ -93,15 +107,15 @@ static int sagit_set_vote(const char *val, const struct kernel_param *kp)
+ 		if (requested)
+ 			ret = -ENODEV;
+ 		else
+-			WRITE_ONCE(big_max_khz, 0);
++			WRITE_ONCE(*target, 0);
+ 	} else if (requested && !cap) {
+ 		ret = -ERANGE;
+ 	} else {
+-		previous = READ_ONCE(big_max_khz);
+-		WRITE_ONCE(big_max_khz, cap);
++		previous = READ_ONCE(*target);
++		WRITE_ONCE(*target, cap);
+ 		ret = cpufreq_update_policy(cpu);
+ 		if (ret) {
+-			WRITE_ONCE(big_max_khz, previous);
++			WRITE_ONCE(*target, previous);
+ 			cpufreq_update_policy(cpu);
+ 		}
+ 	}
+@@ -109,13 +123,31 @@ static int sagit_set_vote(const char *val, const struct kernel_param *kp)
+ 	return ret;
+ }
+ 
+-static const struct kernel_param_ops vote_ops = {
+-	.set = sagit_set_vote,
++static int sagit_set_big_vote(const char *val, const struct kernel_param *kp)
++{
++	return sagit_set_cluster_vote(val, FIRST_BIG_CPU, &big_max_khz);
++}
++
++static int sagit_set_little_vote(const char *val, const struct kernel_param *kp)
++{
++	return sagit_set_cluster_vote(val, FIRST_LITTLE_CPU, &little_max_khz);
++}
++
++static const struct kernel_param_ops big_vote_ops = {
++	.set = sagit_set_big_vote,
+ 	.get = param_get_uint,
+ };
+-module_param_cb(big_max_khz, &vote_ops, &big_max_khz, 0600);
++module_param_cb(big_max_khz, &big_vote_ops, &big_max_khz, 0600);
+ MODULE_PARM_DESC(big_max_khz, "Extra big-cluster ceiling in kHz (0 withdraws)");
+ 
++static const struct kernel_param_ops little_vote_ops = {
++	.set = sagit_set_little_vote,
++	.get = param_get_uint,
++};
++module_param_cb(little_max_khz, &little_vote_ops, &little_max_khz, 0600);
++MODULE_PARM_DESC(little_max_khz,
++		 "Extra little-cluster ceiling in kHz (0 withdraws)");
++
+ static int __init sagit_vote_init(void)
+ {
+ 	int ret;
+
+base-commit: dc94467e3d73e8c1a2167da6846936dc5d1a6815
