@@ -8,7 +8,7 @@ R7 的位图传输故障经 0018 修复。R8 通过签名、安装、分区读�
 
 [GitHub Releases](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/tag/pixelos-17-sagit-1797490666) · [新版安装指南](docs/INSTALL.md) · [优化记录](CHANGELOG_OPTIMIZATIONS.md)
 
-**R8（`1797460383`）升级到优化版（`1797490666`），安装返回 0，读回与签名包一致。** 升级时请使用完整 ZIP，按保留数据流程操作，保留原 Recovery。操作步骤见[从 R8 升级与故障回退](WINDOWS_BUILD_GUIDE.md#从-r8-升级与故障回退)。
+**R8（`1797460383`）升级到优化版（`1797490666`），安装返回 0，读回与签名包一致。** 升级时请使用完整 ZIP，按保留数据流程操作，保留原 Recovery。公开版请看[安装和回退](docs/INSTALL.md)。构建者可查看[原始验收流程](WINDOWS_BUILD_GUIDE.md#从-r8-升级与故障回退)。
 
 | 位置 | 目录 |
 | --- | --- |
@@ -20,7 +20,23 @@ R7 的位图传输故障经 0018 修复。R8 通过签名、安装、分区读�
 
 ### 公开下载与校验
 
-[主仓](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit)使用 `seventeen-tuned` 作为默认分支。下载页中 `.zip.001` 和 `.zip.002` 为签名 ZIP 的原始字节分卷，使用 [join_rom.py](scripts/join_rom.py) 校验并合并。两个分卷分别为 1,100,000,000 和 1,055,123,557 字节。合并后的 ZIP 与手机实际安装包逐字节相同。`SHA256SUMS.assets` 覆盖下载附件，`SHA256SUMS` 对应下表的六个文件。配套工具 ZIP 只能在电脑上解压。 对外发布前，完整静态校验再跑通过，包含 115 项 Python 测试。分卷检查覆盖正常合并与复跑、缺失或损坏、顺序错误、同名文件与符号链接保护。
+[单个完整 ZIP](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797490666/PixelOS_sagit-17.0-tuned.zip) · [安装与回退](docs/INSTALL.md) · [校验表](releases/1797490666/SHA256SUMS) · [发布清单](releases/1797490666/release.json) · [锁定源码](releases/1797490666/manifest.xml)
+
+| 公开文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `PixelOS_sagit-17.0-tuned.zip` | 2,139,371,852 | `fbb9b81b9be8f6fd8e9c64ac6c163297334127945a8a3ed68f4a5a8ca2e49349` |
+| `release.json` | 9,949 | `8d483f116f88933b2f81f50d3a19a68b3981509ad50aed79398806f324e065d3` |
+
+原始签名 ZIP 超过 GitHub 的单附件上限。公开版本在 Windows WSL2 原生 ext4 上仅将 `vendor.new.dat.br` 从 Brotli 质量 6 改为 10，窗口为 22 位，压缩文件从 182,094,867 降至 166,343,162 字节，解码后仍为 461,832,192 字节。采用原密钥和 SignApk 整包签名，构建号、系统和预装签名保持一致。两份 ZIP 的摘要不同，校验表须对应版本。不要混用两份发布清单。
+
+- Windows WSL2 和 Mac 分别执行[单包核验](scripts/compact_ota.py)。CMS 整包验签、元数据偏移、条目和 ZIP 压缩方法通过。15 个条目中除 vendor 数据外，其余 14 个解出后逐字节相同，包含固件检查、安装脚本、更新程序、boot、Recovery 和所有传输表。Mac 另完成全包 CRC 检查。
+- 解码后按传输表计算 boot 的 3,998 块、system 的 941,866 块、cust 的 112,752 块，SHA-256 与下方实机读回结果全部匹配。实机安装与两次启动记录对应原始签名包。未再次刷入重新封装的公开 ZIP。
+- Mac 端完整静态入口通过，包含 115 项 Python 测试。单包测试覆盖篡改镜像、安装脚本改变、Recovery 缺失、元数据错位、压缩方法错误、容量上限及已有文件保护。
+- [主仓](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit)的 GitHub 父仓为 [PixelOS-AOSP/android_manifest](https://github.com/PixelOS-AOSP/android_manifest)。`seventeen` 和 `seventeen-tuned` 均包含上游 `f656916`。设备、通用设备和内核沿用各自的 LineageOS 上游。
+
+### 实机验收使用的原始签名文件
+
+下面是本地原件的摘要。公开版请核对上方的下载校验表。
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |

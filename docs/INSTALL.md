@@ -1,107 +1,101 @@
 # 小米 6（sagit）· PixelOS 17 安装与回退
 
-适用版本为 **1797490666**。[下载本次发布](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/tag/pixelos-17-sagit-1797490666) · [实机验证](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/blob/seventeen-tuned/DELIVERY_REPORT.md#优化版-1797490666)
+**[下载完整刷机包](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797490666/PixelOS_sagit-17.0-tuned.zip)**　｜　[发布说明](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/tag/pixelos-17-sagit-1797490666)　｜　[实机记录](../DELIVERY_REPORT.md#优化版-1797490666)
+
+构建号 **1797490666**。手机已经运行此版本时无需重复安装。实机验收用的封装和公开 ZIP 的差别见[校验记录](../DELIVERY_REPORT.md#公开下载与校验)。
 
 ## 先判断能否安装
 
-- **只支持小米 6，Fastboot 产品必须是 `sagit`。** 仅在 6 GB 机型实测。小米 6X、其他设备、未解锁或改过分区的设备请停止。
-- 保留原厂静态非 A/B 布局。system 5120 MiB，vendor 使用 832 MiB 的 cust，boot 与 recovery 各 64 MiB。不要创建 super、改 GPT、改动基带或重新上锁。
-- 需要 MIUI 9.5.16 或更新固件，并通过包内 `TZ.BF.4.0.6-00178` 检查。固件检查失败时先停止。请勿跳过设备、固件、版本和签名校验。
-- 准备可靠 USB 连接、充足电量和[Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)。确保电脑能运行 `adb`、`fastboot`、Python 3 和 Brotli 命令行工具 `brotli`。分区读回需要 Brotli。建议电脑留出至少 6 GB 空间。
-- **先做机外备份并验证能恢复。** 备份照片、应用数据、聊天记录、二次验证与密钥。保留本机可用的原系统完整包、固件和 Recovery 救援方案。单独的系统镜像无法恢复私人数据。
+- 仅限引导程序已解锁的 **小米 6**，代号必须是 `sagit`。仅在 6 GB 版本实测。小米 6X、其他型号、未解锁或改过分区的设备请停止。
+- 原厂静态非 A/B 分区。system 为 5120 MiB，vendor 使用 832 MiB 的 cust，boot 和 recovery 各 64 MiB。不要创建 super、改 GPT、刷基带或重新上锁。
+- 需要 MIUI 9.5.16 或更新固件，并通过包内 `TZ.BF.4.0.6-00178` 检查。检查失败时先停止，勿跳过设备、固件、版本或签名校验。
+- **先完成机外备份并验证能恢复。** 照片、应用、聊天记录、二次验证和密钥需单独确认。保留原系统完整包、适用固件和可用的常驻 Recovery。单独刷系统无法恢复私人数据。
+- 准备足够电量、稳定的 USB 连接和 [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)。确保电脑终端可运行 `adb` 和 `fastboot`。一次只连一台手机。
 
-| 手机现状 | 数据处理 |
+| 当前系统 | 数据处理 |
 | --- | --- |
-| 本项目 R8，增量号 `1797460383`，签名相同、F2FS、文件加密 v1 | 本机实测保留数据。备份后跳过清除数据步骤 |
-| MIUI、其他 ROM、不同签名或加密方案 | 没有保留数据保证。按可能清空全部内部存储准备。在未确认兼容性、备份和回退方案前不要继续 |
-| 改分区、型号不符、无法确认加密状态或固件 | 停止，先弄清现有布局和恢复路径 |
+| 本项目同签名 R8（`1797460383`），F2FS、文件加密 v1 | 已实测保留数据升级。备份后跳过格式化 |
+| MIUI、其他 ROM、不同签名、其他文件系统或加密方案 | 没有保留数据保证。按可能清空内部存储准备，先核实兼容性和救援路径 |
+| 型号不匹配、改分区、无法确认固件或加密状态 | 停止，先确认实际布局与恢复路径 |
 
-## 下载和合并
+## 下载一个 ZIP
 
-在电脑上新建空目录，下载同一版本的全部附件，保留原文件名。以下两卷为原始 ZIP 的连续字节，无需解压。请勿下载页面底部的 Source code 代替刷机包。
+在电脑上新建空目录，保存 `PixelOS_sagit-17.0-tuned.zip`。**不要安装 GitHub 自动生成的 Source code。** 从此目录打开终端。完整 ZIP 共 **2,139,371,852 字节**。
 
-| 文件 | 用途 |
+| 校验对象 | SHA-256 |
 | --- | --- |
-| [PixelOS_sagit-17.0-tuned.zip.001](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797490666/PixelOS_sagit-17.0-tuned.zip.001) | 1,100,000,000 字节 |
-| [PixelOS_sagit-17.0-tuned.zip.002](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797490666/PixelOS_sagit-17.0-tuned.zip.002) | 1,055,123,557 字节 |
-| [join_rom.py](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797490666/join_rom.py) | 离线合并两卷，逐卷及整包验证 |
-| [sagit-tools-1797490666.zip](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797490666/sagit-tools-1797490666.zip) | 电脑端检查、临时引导、传包及读回脚本，解压到当前目录 |
-| [recovery.img](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797490666/recovery.img) · [boot.img](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797490666/boot.img) | 临时引导 Recovery 及核对 boot，请勿单刷 |
-| [release.json](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797490666/release.json) · [releasekey.x509.pem](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797490666/releasekey.x509.pem) · [manifest.xml](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797490666/manifest.xml) | 发布清单、公开证书和源码版本清单，保留在同一目录 |
-| [SHA256SUMS.assets](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797490666/SHA256SUMS.assets) · [SHA256SUMS](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797490666/SHA256SUMS) | 下载附件校验表和合并后六个文件的校验表 |
+| 完整 ZIP | `fbb9b81b9be8f6fd8e9c64ac6c163297334127945a8a3ed68f4a5a8ca2e49349` |
+| 临时引导用的 recovery.img | `481b0ed915e96c16a7063fc058ffcea2252f19281e6ce46e9564d307b39f349f` |
+| 包内独立 boot.img | `85f501eb7cd7796a56cf05ad96095561a997dbef12cd9cb21dbd3f70737b4e38` |
 
-先对照发布页核对校验表的哈希，再核对下载文件。macOS 在该目录用 `shasum -a 256 -c SHA256SUMS.assets`，Linux 用 `sha256sum -c SHA256SUMS.assets`。Windows PowerShell 在该目录运行以下命令。若有任何一项不符，请停下并重新下载相应文件。
+1. 先校验整个 ZIP。Windows PowerShell 运行 `Get-FileHash .\PixelOS_sagit-17.0-tuned.zip -Algorithm SHA256`，macOS 运行 `shasum -a 256 PixelOS_sagit-17.0-tuned.zip`，Linux 运行 `sha256sum PixelOS_sagit-17.0-tuned.zip`。
+2. 整包摘要匹配后，从 ZIP 根目录**单独提取** `recovery.img` 到同一目录。可用解压软件，也可在 macOS 和 Linux 执行 `unzip -n PixelOS_sagit-17.0-tuned.zip recovery.img`。用上一步的命令改成该文件名核对镜像摘要。如需单独保存 `boot.img`，用相同方法提取并核对。
+3. 任一摘要不符就停止。保持刷机 ZIP 原样，勿重打包或单刷 boot。另有[完整文件摘要](../releases/1797490666/SHA256SUMS)供核验。
 
-```powershell
-Get-Content .\SHA256SUMS.assets | ForEach-Object {
-    if ($_ -notmatch '^([a-f0-9]{64})  ([a-zA-Z0-9_.-]+)$') { throw "校验表格式错误" }
-    $expected = $Matches[1]
-    $file = $Matches[2]
-    if ((Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash -ne $expected) {
-        throw "哈希不符 $file"
-    }
-}
-```
+## 临时引导与安装
 
-在同一目录运行 `python3 join_rom.py`，Windows 使用 `py -3 join_rom.py`。成功后得到原始签名包。**保留这个 ZIP，不要解压、修改、重新压缩或重签。** 已有同名文件时脚本只校验，不覆盖。合并后将前述命令中的 `SHA256SUMS.assets` 换为 `SHA256SUMS`，再次校验。
+以下命令中的 `SERIAL` 需替换为当前模式下设备的真实序列号。截图时请遮住序列号。若需要自动预检或安装后分区读回，先看下方的[可选工具](#可选工具)。
 
-| 检查项 | 预期值 |
-| --- | --- |
-| 完整 ZIP | `PixelOS_sagit-17.0-tuned.zip`，2,155,123,557 字节 |
-| ZIP SHA-256 | `ff0b943f50a00fe04167d7d19eace7ac23397b4c1e28081bc6692737aebb35dc` |
-| release.json SHA-256 | `18a0fbdee69fd1721fe93cae331aa5b81b958d826121e495d5adceaea880a8c5` |
-| 脚本要求输入的清单前 12 位 | `18a0fbdee69f` |
-
-## 临时引导和安装
-
-以下步骤在刚才的目录执行。解压工具包后，确认 `flash_sagit.py`、`verify_sideload.py` 和 `check_partitions.py` 与 ZIP 同级。Windows 将命令中的 `python3` 换成 `py -3`。一次只接一台设备，`SERIAL` 替换为对应模式显示的真实序列号。不要在帖子或截图里公开序列号。
-
-1. 从关机状态按住电源和音量下进入 Fastboot。查询机型与解锁状态。仅在 `product: sagit` 且 `Device unlocked: true` 的情况下继续。
+1. 关机后按住电源和音量下进入 Fastboot。只在 `product: sagit` 和 `Device unlocked: true` 均得到确认时继续。
 
 ```sh
 fastboot devices
 fastboot -s SERIAL getvar product
 fastboot -s SERIAL oem device-info
-python3 flash_sagit.py check --serial SERIAL
 ```
 
-2. 临时引导这次发布的 Recovery，按提示输入已核对的清单前 12 位。此步骤不会替换常驻 Recovery。
+2. 临时引导刚刚核对过的 Recovery。该命令不写入常驻 Recovery。
 
 ```sh
-python3 flash_sagit.py recovery --serial SERIAL --profile tuned --release .
+fastboot -s SERIAL boot recovery.img
 ```
 
-3. 手机进入 **Advanced → Enable ADB**，若已显示 Disable ADB，保持原样。停在普通 Recovery 菜单。用 `adb devices` 检查连接，核实分区大小。下面的命令按顺序应返回 `5368709120`、`872415232`、`67108864`、`67108864`。不同或读取失败时请停止。
+3. 在手机的普通 Recovery 菜单选择 **Advanced → Enable ADB**。若显示 Disable ADB，则已开启。保持在普通菜单，运行下列检查。产品应为 `sagit`，构建号应为 `1797490666`。四个分区的字节数按顺序应为 `5368709120`、`872415232`、`67108864`、`67108864`。任何一项不同或无法确认，停止安装。
 
 ```sh
 adb devices
+adb -s SERIAL shell getprop ro.product.device
+adb -s SERIAL shell getprop ro.build.version.incremental
 adb -s SERIAL shell blockdev --getsize64 /dev/block/bootdevice/by-name/system
 adb -s SERIAL shell blockdev --getsize64 /dev/block/bootdevice/by-name/cust
 adb -s SERIAL shell blockdev --getsize64 /dev/block/bootdevice/by-name/boot
 adb -s SERIAL shell blockdev --getsize64 /dev/block/bootdevice/by-name/recovery
 ```
 
-4. **同签名 R8 保留数据升级跳过格式化。** 旧 ext4 或不兼容加密方案迁移到本版 F2FS 和文件加密 v1，可能需要在配套 Recovery 手动执行 Factory reset → Format data/factory reset → Format data。**这会清空用户数据和内部存储。** 只在确认确需迁移、备份可恢复且接受数据丢失后执行。不要选 Format system partition。不确定时先停止。
-
-5. 在普通 Recovery 菜单运行传包脚本。请根据实情回答备份和兼容性提示并输入清单前 12 位。**等电脑提示后**才在手机点 **Apply update → Apply from ADB**。电脑将自动发送完整 ZIP。
-
-```sh
-python3 flash_sagit.py sideload --serial SERIAL --profile tuned --release .
-```
-
-6. 保持 USB 连接，直到手机最终报告安装成功。本次实测电脑端曾停留在约 47%，整包验签约 240 秒。百分比和 `Total xfer` 都不能替代手机端的安装结果。遇到错误或要求跳过验签时请停止，保存日志。
-
-7. **先别重启。** 回到普通 Recovery 菜单。必要时重新启用 ADB。运行只读验证，检查最后一次安装日志、boot 镜像范围和 system、cust 的新增数据块。等待三项均通过，不含擦除和置零范围。若系统已重启，不要为获取丢失的日志重复安装。
+4. **同签名 R8 保留数据升级请跳过格式化。** 由旧 ext4 或不兼容的加密方案迁入 F2FS 和文件加密 v1 时，可能需要在配套 Recovery 执行 Factory reset → Format data/factory reset → Format data。**这会清空用户数据和内部存储。** 只有确认确需迁移、备份可恢复且接受数据丢失后才能执行。不要选 Format system partition。不确定时请停止。
+5. 手动安装时，在手机上选择 **Apply update → Apply from ADB**。电脑执行 `adb devices` 确认该机显示 sideload，然后运行下面的传包命令。若选用下文的自动预检脚本，改为按脚本提示操作，不要重复传包。
 
 ```sh
-python3 verify_sideload.py --serial SERIAL --profile tuned --release . --sha256 18a0fbdee69fd1721fe93cae331aa5b81b958d826121e495d5adceaea880a8c5
+adb -s SERIAL sideload PixelOS_sagit-17.0-tuned.zip
 ```
 
-8. 核验通过后点 **Reboot system now**。首次启动会处理应用优化，请耐心等待。进入桌面后检查网络、声音、触控、解锁和原有数据，再正常重启一次。遇到反复重启请先保留首个错误。
+6. 保持连接，等手机最终报告安装成功。实机传输曾在 47% 附近停留，验签约 240 秒。百分比和 `Total xfer` 不能替代手机端的安装结果。遇到错误或要求跳过验签时停止，保留首个错误。
+7. 回到普通 Recovery 菜单。建议在重启前按下文进行只读分区验证。确认安装成功且无异常后选 **Reboot system now**。首次开机需处理应用优化。进入桌面后检查联网、声音、触控、解锁和原有数据，再做一次正常重启。
+
+## 可选工具
+
+只需一个刷机 ZIP。若要使用项目的自动预检和分区读回脚本，电脑还需要 Git、Python 3 和 Brotli 命令行工具 `brotli`。在 ZIP 所在目录执行下面的命令以取得本次发布的脚本和源码清单。Windows 把 `python3` 换成 `py -3`。请保留原件，使用新目录。
+
+```sh
+git -c core.autocrlf=false clone --depth 1 --branch pixelos-17-sagit-1797490666 https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit.git sagit-source
+python3 -c "import pathlib,shutil,zipfile; p=pathlib.Path('sagit-source/releases/1797490666'); z=zipfile.ZipFile('PixelOS_sagit-17.0-tuned.zip'); (p/'releasekey.x509.pem').write_bytes(z.read('META-INF/com/android/otacert')); z.extract('boot.img',p); z.extract('recovery.img',p); z.close(); shutil.copyfile('PixelOS_sagit-17.0-tuned.zip',p/'PixelOS_sagit-17.0-tuned.zip')"
+```
+
+先核对[发布清单](../releases/1797490666/release.json)的 SHA-256 为 `8d483f116f88933b2f81f50d3a19a68b3981509ad50aed79398806f324e065d3`。工具会校验其余文件。自动预检是手动传包第 5 步的替代方式。手机停留在普通 Recovery 菜单，启用 ADB，执行以下命令。按实际情况回答兼容性与备份提示，核对清单后输入前 12 位 `8d483f116f88`，等脚本提示后再选 Apply from ADB。
+
+```sh
+python3 sagit-source/scripts/flash_sagit.py sideload --serial SERIAL --profile tuned --release sagit-source/releases/1797490666
+```
+
+无论用哪种方式传包，均可在第 7 步重启前执行下列只读校验。先回到普通 Recovery 菜单，必要时重新启用 ADB。保持分区卸载，等待安装日志、boot 镜像范围、system 和 cust 的新增数据块全部通过，不含置零和擦除范围。如果已经重启，请勿为了找回日志重复安装。
+
+```sh
+python3 sagit-source/scripts/verify_sideload.py --serial SERIAL --profile tuned --release sagit-source/releases/1797490666 --sha256 8d483f116f88933b2f81f50d3a19a68b3981509ad50aed79398806f324e065d3
+```
 
 ## 遇到问题与回退
 
-- 如果只临时启动过 Recovery，确认没有写入或清除数据，退出即可回到原系统。
-- 写入已开始或状态不明时，先留在 Recovery 并在本地保存 `adb -s SERIAL pull /tmp/recovery.log`。启动循环时可回到 Fastboot，临时引导已验证的配套 Recovery，保存 `adb -s SERIAL pull /sys/fs/pstore`。先核实时间与版本，旧崩溃记录可能留存。
-- 需要恢复系统时，先核对原系统完整包、固件、签名、版本时间戳、数据和加密兼容性。R8 的时间戳更早，直接降级可能被拒绝或损坏数据。优先采用兼容当前数据、重新验签的完整修复包。不要盲刷旧包、混刷 boot 和 vendor、反复格式化或锁回引导程序。
-- 实测只有本项目 R8 的升级路径。请保留机外备份。反馈只提供设备代号、构建号、来源系统、复现步骤和去掉个人信息后的错误摘录。
+- 仅临时引导过 Recovery、未写入或清除任何数据时，退出即可回到原系统。
+- 已开始写入或状态不明确时，先停在 Recovery，本地保存 `adb -s SERIAL pull /tmp/recovery.log`。循环启动时回到 Fastboot，临时引导已核验的 Recovery，及时保存 `adb -s SERIAL pull /sys/fs/pstore`。核实版本和时间，旧崩溃记录可能留存。
+- 需要恢复系统时，先核对原系统完整包、固件、版本时间戳、签名、文件系统和加密兼容性。R8 时间戳更早，直接降级可能被拒绝或损坏数据。优先采用兼容当前数据且重新验签的完整修复包。不要盲刷旧包、混刷 boot 和 vendor、反复格式化或重新上锁。
+- 只有本项目同签名 R8 升级路径有保留数据实测。反馈请附设备代号、版本号、来源系统、复现步骤和脱敏错误摘录。

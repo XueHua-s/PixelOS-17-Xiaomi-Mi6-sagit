@@ -2,9 +2,9 @@
 
 **Xiaomi Mi 6 / sagit**　·　Android 17（SDK 37）　·　骁龙 835　·　Adreno 540
 
-这是给小米 6 做的非官方移植。基于 PixelOS 的 `seventeen` 分支，保留原厂静态分区，内置 Google Play 服务、Play 商店和 Pixel Launcher。当前公开版在一台 6 GB 小米 6 上完成了安装、分区读回、解锁和正常重启。欢迎有备用机和救援经验的机友参加测试。
+这是给小米 6 做的非官方移植。基于 PixelOS 的 `seventeen` 分支，保留原厂静态分区，内置 Google Play 服务、Play 商店和 Pixel Launcher。本次构建在一台 6 GB 小米 6 上完成了安装、分区读回、解锁和正常重启。欢迎有备用机和救援经验的机友参加测试。
 
-**[下载 1797490666](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/tag/pixelos-17-sagit-1797490666)**　｜　[安装与回退](docs/INSTALL.md)　｜　[优化清单](CHANGELOG_OPTIMIZATIONS.md)　｜　[实机记录](DELIVERY_REPORT.md#优化版-1797490666)
+**[下载完整 ZIP · 1797490666](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797490666/PixelOS_sagit-17.0-tuned.zip)**　｜　[发布说明](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/tag/pixelos-17-sagit-1797490666)　｜　[安装与回退](docs/INSTALL.md)　｜　[优化清单](CHANGELOG_OPTIMIZATIONS.md)　｜　[实机记录](DELIVERY_REPORT.md#优化版-1797490666)
 
 > [!WARNING]
 > 只支持产品代号 **`sagit`** 的小米 6。小米 6X、其他机型和已改分区设备请勿刷入。先备份到电脑并确认可以恢复。由 MIUI 或其他 ROM 迁入可能需要格式化 Data，内部存储会被清空。请保留原 Recovery 和可用的回退包。
@@ -14,15 +14,15 @@
 | 发布信息 | 内容 |
 | --- | --- |
 | 版本 | `1797490666` · 2026-12-17 · 非官方公开测试版 |
-| 完整刷机包 | `PixelOS_sagit-17.0-tuned.zip`，2,155,123,557 字节 |
-| SHA-256 | `ff0b943f50a00fe04167d7d19eace7ac23397b4c1e28081bc6692737aebb35dc` |
+| 完整刷机包 | `PixelOS_sagit-17.0-tuned.zip`，2,139,371,852 字节 |
+| SHA-256 | `fbb9b81b9be8f6fd8e9c64ac6c163297334127945a8a3ed68f4a5a8ca2e49349` |
 | 前置条件 | 已解锁的引导程序，MIUI 9.5.16 或更新固件，通过包内 TZ 校验 |
 | 布局 | 非 A/B，system 5120 MiB，cust 832 MiB 承载 vendor，boot 与 recovery 各 64 MiB |
 | 已验证升级路径 | 本项目同签名 R8（`1797460383`），F2FS 和文件加密 v1。其他来源请先读迁移说明 |
 
-[GitHub 单个附件上限为 2 GiB](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#storage-and-bandwidth-quotas)。下载 [分卷 001](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797490666/PixelOS_sagit-17.0-tuned.zip.001)、[分卷 002](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797490666/PixelOS_sagit-17.0-tuned.zip.002) 和 [合并工具](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797490666/join_rom.py)，放在同一目录。Windows 运行 `py -3 join_rom.py`，macOS 或 Linux 运行 `python3 join_rom.py`。脚本仅在电脑上合并并核对哈希。
+**只下载一个刷机 ZIP。** 核对 SHA-256 后，从包内提取 `recovery.img` 用于临时引导。向 Recovery 传入完整的原始 ZIP，保留常驻 Recovery。包内的 `boot.img` 可独立提取核对。请勿单刷 boot 或安装 GitHub 自动生成的 Source code。
 
-**刷机还需要同一版本的配套文件。** 请按[安装指南](docs/INSTALL.md)下载签名清单、镜像和工具。只向配套 Recovery 传完整 ZIP。不要刷分卷、工具压缩包或 GitHub 自动生成的 Source code。独立 boot.img 用于核对和排障。
+为适配 GitHub 单文件下载，公开包只调整了 `vendor.new.dat.br` 的压缩率，并用原密钥重新签名。已核对整包签名、安装脚本与解码后的分区数据。实机记录来自同一构建的原始签名包，公开 ZIP 未再次刷机。已装 `1797490666` 的用户无需重刷。
 
 ## 日常使用
 
@@ -42,7 +42,9 @@
 
 ## 源码和构建
 
-本仓维护锁定清单、兼容补丁、检查脚本与发布记录。`seventeen` 保留纯净基线，默认分支 `seventeen-tuned` 提供优化版。签名包采用 [Phase 4 检查点](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/tree/checkpoint-phase4-gamemode) 和 [b50b955](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/b50b9555aeb222dae7638edd43bfd41dd0ca2263) 的 31 份 Phase 5 补丁。下载源码归档不会得到可刷镜像。
+上游为 [PixelOS-AOSP/android_manifest · seventeen](https://github.com/PixelOS-AOSP/android_manifest/tree/seventeen)，本次构建锁定 [f656916](https://github.com/PixelOS-AOSP/android_manifest/commit/f6569165434bab2e0e5b342d043aa873f66515c4)。小米 6 设备树、通用设备树和内核分别从 LineageOS 对应的 `lineage-22.2` 仓库移植。
+
+本仓维护[源码锁定清单](releases/1797490666/manifest.xml)、[发布清单](releases/1797490666/release.json)、[文件摘要](releases/1797490666/SHA256SUMS)、兼容补丁和检查脚本。`seventeen` 保留纯净基线，默认分支 `seventeen-tuned` 提供优化版。签名包采用 [Phase 4 检查点](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/tree/checkpoint-phase4-gamemode) 和 [b50b955](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/b50b9555aeb222dae7638edd43bfd41dd0ca2263) 的 31 份 Phase 5 补丁。下载源码归档不会得到可刷镜像。
 
 [小米 6 设备树](https://github.com/XueHua-s/android_device_xiaomi_sagit/tree/seventeen-tuned)　·　[MSM8998 通用设备树](https://github.com/XueHua-s/android_device_xiaomi_msm8998-common/tree/seventeen-tuned)　·　[内核](https://github.com/XueHua-s/android_kernel_xiaomi_msm8998/tree/seventeen-tuned)　·　[WSL2 构建指南](WINDOWS_BUILD_GUIDE.md)
 

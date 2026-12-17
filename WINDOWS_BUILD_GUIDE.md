@@ -4,7 +4,9 @@
 
 **顺序不可跳过。** 在 WSL2 构建基线，把基线装到小米 6，亲自确认桌面、Wi-Fi、触控与声音正常，再回到同一 WSL2 工作区确认，最后构建调优版。构建不会自动操作手机。
 
-已完成 R8 验收且拿到优化版 `1797490666` 时，直接查看[本次升级与故障回退](#从-r8-升级与故障回退)。
+下载公开优化版 `1797490666` 后，请先阅读[单包安装与回退](docs/INSTALL.md)。构建者可查阅[原始验收步骤](#从-r8-升级与故障回退)。
+
+主控仓的 `origin` 指向 [XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit)，默认分支为 `seventeen-tuned`，本地基线和优化分支跟踪各自的 origin 分支。`upstream` 指向 [PixelOS-AOSP/android_manifest](https://github.com/PixelOS-AOSP/android_manifest)，本次基于 `seventeen` 的 `f6569165434bab2e0e5b342d043aa873f66515c4`。WSL2 下两套 `.repo/manifests` 是 repo 工具管理的独立检出，其 origin 指向 PixelOS。请保留设备树和内核各自的 LineageOS 来源。
 
 ## 1. 准备 Windows 和 WSL2
 
@@ -322,9 +324,51 @@ R8 中 `schedtune: disabled!` 已出现两次。优化版还要检查启动日�
 
 签名前会核对输出文件和 EGL、Vulkan 属性。验证 OTA 签名后，脚本还会按传输表重建 vendor，使用构建机的 `debugfs_static` 独立核对双架构文件、驱动属性和旧 HAL 残留。安装后按[图形回归步骤](tools/gpu/README.md)检查真实加载版本、桌面、图形应用和温控。遇到黑屏或重复崩溃先保留日志，按完整发布包回退流程评估，禁止单刷图形库、盲目降级或清除数据。
 
+### 单文件公开版 1797490666
+
+GitHub Release 只有一个[可直接安装的 ZIP](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797490666/PixelOS_sagit-17.0-tuned.zip)，公开清单和安装脚本的参数见[安装与回退](docs/INSTALL.md)。实机验收原件保留在原目录。两份 ZIP 的签名身份相同，整包摘要和 `release.json` 摘要不同。用哪份 ZIP 就配哪份清单。
+
+本次只重新压缩 vendor。下面是在已有实机验收原件、同一发布密钥和已编译工具时复核的步骤。只在 WSL2 的原生 ext4 上执行。已有公开包的维护者可跳过制包和签名，直接用最后的 verify 复核。该工具只接受本次验收原件，输出到新目录，不覆盖旧文件。
+
+```bash
+set -euo pipefail
+umask 077
+cd "$HOME/pixelos-sagit"
+T="$HOME/pixelos-17/tuned/source"
+H="$T/out/host/linux-x86"
+R="$HOME/pixelos-17/releases/tuned"
+K="$HOME/.sagit-release-keys"
+W=$(mktemp -d "$HOME/pixelos-17/compact.XXXXXXXX")
+export PATH="$H/bin:$PATH"
+Z=PixelOS_sagit-17.0-tuned.zip
+unzip -p "$R/$Z" vendor.new.dat.br | brotli -dc > "$W/vendor.dat"
+nice -n 18 ionice -c3 brotli --quality=10 --lgwin=22 -c "$W/vendor.dat" > "$W/vendor.q10"
+brotli -dc "$W/vendor.q10" | cmp - "$W/vendor.dat"
+python3 -B scripts/compact_ota.py prepare "$R" vendor "$W/unsigned.zip" --packed "$W/vendor.q10"
+```
+
+使用上文的签名卷流程，在签名前打开原有加密卷。检查目录、证书和可用内存。下列命令沿用本次的堆上限、单处理器和低优先级设置。签名完成后关闭签名卷，再验证成品。游戏运行期间避免同时启动全量构建。
+
+```bash
+test "$(findmnt -M "$K" -no SOURCE)" = /dev/mapper/sagit-signing-sagit
+test "$(stat -c %a "$K")" = 700
+test ! -e "$W/$Z"
+cmp "$K/releasekey.x509.pem" "$R/releasekey.x509.pem"
+nice -n 18 ionice -c3 "$T/prebuilts/jdk/jdk21/linux-x86/bin/java" \
+  -Xms16m -Xmx384m -XX:ActiveProcessorCount=1 -XX:+UseSerialGC -XX:MaxDirectMemorySize=96m \
+  -Djava.library.path="$H/lib64" -jar "$H/framework/signapk.jar" -w \
+  "$K/releasekey.x509.pem" "$K/releasekey.pk8" "$W/unsigned.zip" "$W/$Z"
+```
+
+```bash
+python3 -B scripts/compact_ota.py verify "$R" vendor "$W/$Z"
+```
+
+verify 检查 CMS 整包签名、元数据偏移、条目顺序、压缩方式和板端实际读回的写入数据摘要。独立验证公开下载件时，最后一个参数改成下载文件的实际路径，并额外核对[公开版 SHA-256](releases/1797490666/SHA256SUMS)。自行重新签名生成的文件不能沿用其他封装的校验记录。
+
 ### 从 R8 升级与故障回退
 
-公开版安装请先看[小米 6 下载与安装](docs/INSTALL.md)。分卷合并后的完整文件与本节操作使用的签名 ZIP 相同。以下路径供有 R8 与优化版两套原始发布件的构建者复核。公开仓库已改名，示例沿用本地克隆目录 `~/pixelos-sagit`。
+公开版安装请先看[小米 6 下载与安装](docs/INSTALL.md)。本节的原始签名 ZIP 和清单摘要仅适用于实机验收原件。以下路径供有 R8 与优化版两套原始发布件的构建者复核。公开仓库已改名，示例沿用本地克隆目录 `~/pixelos-sagit`。
 
 适用于已验收的 sagit R8，增量号 `1797460383`，升级目标 `1797490666`。本机为静态非 A/B 分区，vendor 位于 cust。**使用配套临时 Recovery 传完整 ZIP**。不修改分区表，不刷 super，不覆盖常驻 Recovery，不单刷 boot，不解锁或重新上锁。文件大小和完整哈希见[交付报告](DELIVERY_REPORT.md#优化版-1797490666)。
 

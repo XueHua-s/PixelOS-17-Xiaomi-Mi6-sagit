@@ -1,3 +1,8 @@
 # Unified diff context lines have a mandatory leading space, even on blank lines.
 # tools/verify_tuned.py checks whitespace in the actual applied sources.
 *.patch whitespace=-blank-at-eol,-space-before-tab
+
+# Keep SHA256SUMS inputs byte-identical, including repo manifest's blank indentation.
+releases/1797490666/manifest.xml -text whitespace=-blank-at-eol
+releases/1797490666/release.json -text
+releases/1797490666/SHA256SUMS -text
