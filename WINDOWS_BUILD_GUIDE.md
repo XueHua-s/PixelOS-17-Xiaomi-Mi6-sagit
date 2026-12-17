@@ -374,7 +374,7 @@ python3 -B scripts/verify_sideload.py --serial SERIAL --profile tuned \
 
 5. 读回一致后重启至系统。记录启动 ID、完成标志、桌面、SELinux、应用与合成标记，核实用户数据和 Wi-Fi、触控、声音。连续观察内存回收与系统进程，复测再次启动。然后验证两种架构的 EGL/Vulkan、游戏档位和恢复、温控、待机与推送。内存扩展先确认默认关闭及 3 GiB ZRAM，经操作者同意后再按[扩展验收流程](docs/phase2.md#验收内存扩展)做启用、重启、关闭、释放复测。
 
-**首次启动检查。** 本机这次传包在约 47% 停留一段时间，最终 `Total xfer: 1.00x`，整包验签耗时 240.3 秒，安装返回 0。不要仅凭电脑的进度或退出码断定成功或失败。查看最后一次传包对应的 Recovery 日志，确认读回后再重启。首次开机可见多批 `dex2oat64`，本次约 190 秒启动完成。这些耗时只供参考。解锁后由 `am get-started-user-state 0` 核实 `RUNNING_UNLOCKED`。
+**首次启动检查。** 本机这次传包在约 47% 停留一段时间，最终 `Total xfer: 1.00x`，整包验签耗时 240.3 秒，安装返回 0。不要仅凭电脑的进度或退出码断定成功或失败。查看最后一次传包对应的 Recovery 日志，确认读回后再重启。首次开机可见多批 `dex2oat64`，本次约 190 秒启动完成。正常重启约 34 秒采到开机完成标志。两个时间均从内核运行开始计算。这些耗时只供参考。解锁后由 `am get-started-user-state 0` 核实 `RUNNING_UNLOCKED`。
 
 ```sh
 adb -s SERIAL shell getprop ro.build.version.incremental
