@@ -39,7 +39,7 @@ sudo apt-get update
 sudo apt-get install -y git python3
 git config --global user.name "Your Name"
 git config --global user.email "your-email@example.com"
-git clone -b seventeen-tuned https://github.com/XueHua-s/pixelos-sagit.git ~/pixelos-sagit
+git clone -b seventeen-tuned https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit.git ~/pixelos-sagit
 cd ~/pixelos-sagit
 git fetch origin --tags
 findmnt -T "$HOME" -no FSTYPE
@@ -324,6 +324,8 @@ R8 中 `schedtune: disabled!` 已出现两次。优化版还要检查启动日�
 
 ### 从 R8 升级与故障回退
 
+公开版安装请先看[小米 6 下载与安装](docs/INSTALL.md)。分卷合并后的完整文件与本节操作使用的签名 ZIP 相同。以下路径供有 R8 与优化版两套原始发布件的构建者复核。公开仓库已改名，示例沿用本地克隆目录 `~/pixelos-sagit`。
+
 适用于已验收的 sagit R8，增量号 `1797460383`，升级目标 `1797490666`。本机为静态非 A/B 分区，vendor 位于 cust。**使用配套临时 Recovery 传完整 ZIP**。不修改分区表，不刷 super，不覆盖常驻 Recovery，不单刷 boot，不解锁或重新上锁。文件大小和完整哈希见[交付报告](DELIVERY_REPORT.md#优化版-1797490666)。
 
 **先离线复核。** 在负责 USB 连接的 Mac 上执行。不要直接从编译目录取镜像。
@@ -339,7 +341,7 @@ python3 -B scripts/check_upgrade.py --current "$CURRENT" --target "$NEXT" \
   --current-id "$CURRENT_SHA256" --target-id "$NEXT_SHA256" --profile tuned
 ```
 
-Windows 导出目录为 `%USERPROFILE%\sagit-export\tuned-b50b955-18a0fbdee69f\`。如需重做预装包比对，在 WSL2 主控仓保留两版输出和发布目录，使用包含 [f01f1d7](https://github.com/XueHua-s/pixelos-sagit/commit/f01f1d7409448aa719d86b939e6f153d1a368ce7) 的检查脚本。此脚本仅用公开证书和已编出的工具，在 ext4 临时目录重建两套签名镜像，不操作手机。2026-12-17 已在 1,243 个工程的对应构建上复跑通过。
+Windows 导出目录为 `%USERPROFILE%\sagit-export\tuned-b50b955-18a0fbdee69f\`。如需重做预装包比对，在 WSL2 主控仓保留两版输出和发布目录，使用包含 [f01f1d7](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/f01f1d7409448aa719d86b939e6f153d1a368ce7) 的检查脚本。此脚本仅用公开证书和已编出的工具，在 ext4 临时目录重建两套签名镜像，不操作手机。2026-12-17 已在 1,243 个工程的对应构建上复跑通过。
 
 ```bash
 python3 -B scripts/check_package_upgrade.py \

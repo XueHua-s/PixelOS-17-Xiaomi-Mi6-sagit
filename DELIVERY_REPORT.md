@@ -1,10 +1,12 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-17 · Phase 5，R8 已验收，优化版已安装、读回并通过两次启动检查，部分实机项目待验
+2026-12-17 · Phase 5，优化版已在小米 6 上完成保留数据升级、读回、两次开机和解锁，专项限制见下文。
 
 R7 的位图传输故障经 0018 修复。R8 通过签名、安装、分区读回、两次启动、桌面、联网、触控、声音及内存回收检查。用户确认数据保留，07:23:46 将验收记录绑定到 R8 签名清单。禁止清除数据或重装 R6。操作者返回后已完成优化版保留数据安装。
 
 ## 优化版 1797490666
+
+[GitHub Releases](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/tag/pixelos-17-sagit-1797490666) · [新版安装指南](docs/INSTALL.md) · [优化记录](CHANGELOG_OPTIMIZATIONS.md)
 
 **R8（`1797460383`）升级到优化版（`1797490666`），安装返回 0，读回与签名包一致。** 升级时请使用完整 ZIP，按保留数据流程操作，保留原 Recovery。操作步骤见[从 R8 升级与故障回退](WINDOWS_BUILD_GUIDE.md#从-r8-升级与故障回退)。
 
@@ -15,6 +17,10 @@ R7 的位图传输故障经 0018 修复。R8 通过签名、安装、分区读�
 | WSL2 | `~/pixelos-17/releases/tuned/` |
 
 三个目录的六个发布文件摘要一致。Mac 和 Windows 另有 `SHA256SUMS`。证书是公钥证书，签名私钥仅在本地加密卷中。签名卷已核实关闭，两个临时构建交换设备已撤销。
+
+### 公开下载与校验
+
+[主仓](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit)使用 `seventeen-tuned` 作为默认分支。下载页中 `.zip.001` 和 `.zip.002` 为签名 ZIP 的原始字节分卷，使用 [join_rom.py](scripts/join_rom.py) 校验并合并。两个分卷分别为 1,100,000,000 和 1,055,123,557 字节。合并后的 ZIP 与手机实际安装包逐字节相同。`SHA256SUMS.assets` 覆盖下载附件，`SHA256SUMS` 对应下表的六个文件。配套工具 ZIP 只能在电脑上解压。 对外发布前，完整静态校验再跑通过，包含 115 项 Python 测试。分卷检查覆盖正常合并与复跑、缺失或损坏、顺序错误、同名文件与符号链接保护。
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
@@ -27,7 +33,7 @@ R7 的位图传输故障经 0018 修复。R8 通过签名、安装、分区读�
 
 ### 编译与验签
 
-源码检查点为 [010b395](https://github.com/XueHua-s/pixelos-sagit/commit/010b395da720b32a61ed34187a5a3d0de5646a59)，发布控制仓为 [b50b955](https://github.com/XueHua-s/pixelos-sagit/commit/b50b9555aeb222dae7638edd43bfd41dd0ca2263)。设备、通用设备和内核分别为 [393b244](https://github.com/XueHua-s/android_device_xiaomi_sagit/commit/393b24467d6f59b09c8c68d30fc84176fb784ddd)、[bb6c98e](https://github.com/XueHua-s/android_device_xiaomi_msm8998-common/commit/bb6c98e2f1348c45efe3234f1d0caf1fd469d80e) 和 [dc94467e](https://github.com/XueHua-s/android_kernel_xiaomi_msm8998/commit/dc94467e3d73e8c1a2167da6846936dc5d1a6815)。1,243 个工程中其余版本与 R8 锁定清单一致。发布记录包含实际选择的 18 份公共补丁和 13 份优化补丁。清单指纹为 `47ca8e3bd9bd2146bcafd5f4f81e857e67b705c7fa1e427f990d11eb14373cf1`。
+源码检查点为 [010b395](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/010b395da720b32a61ed34187a5a3d0de5646a59)，发布控制仓为 [b50b955](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/b50b9555aeb222dae7638edd43bfd41dd0ca2263)。设备、通用设备和内核分别为 [393b244](https://github.com/XueHua-s/android_device_xiaomi_sagit/commit/393b24467d6f59b09c8c68d30fc84176fb784ddd)、[bb6c98e](https://github.com/XueHua-s/android_device_xiaomi_msm8998-common/commit/bb6c98e2f1348c45efe3234f1d0caf1fd469d80e) 和 [dc94467e](https://github.com/XueHua-s/android_kernel_xiaomi_msm8998/commit/dc94467e3d73e8c1a2167da6846936dc5d1a6815)。1,243 个工程中其余版本与 R8 锁定清单一致。发布记录包含实际选择的 18 份公共补丁和 13 份优化补丁。清单指纹为 `47ca8e3bd9bd2146bcafd5f4f81e857e67b705c7fa1e427f990d11eb14373cf1`。
 
 - 最终一轮日志为 `~/pixelos-17/tuned/build-20261217-142116.log`。复用先前的编译输出，boot、系统、目标文件与打包工具三段耗时分别为 28:48、07:39、04:49。15:10:09（UTC+8）签名完成，15:10:57 独立检查完成，两者均返回 0。系统为 SDK 37、`userdebug`、`release-keys`，安全补丁标识为 2026-12-01。
 - 系统与 Recovery 证书匹配 R8。Windows WSL2 与 Mac 分别复验 CMS 整包签名、ZIP 完整性、升级脚本和内置 boot。独立 boot 与 ZIP 内的 boot 逐字节相同。boot、Recovery 的内核和编译输出 Image.gz-dtb 一致。
@@ -62,7 +68,7 @@ R7 的位图传输故障经 0018 修复。R8 通过签名、安装、分区读�
 - `use_freezer=true`，防抖 5,000 ms，锁屏时采到 11 个已冻结应用。休眠等待与空闲等待为 90 和 105 秒。系统 lmkd 运行，部分与完全停顿阈值属性为 70 和 700 ms。实际休眠、通知延迟、可用压缩算法和低内存误杀仍待专项检查。
 - Android 电源服务、原厂 thermal-engine、sagit-thermal 与 sagit-game 均运行。内核温控及核心控制为 `Y` 和 `1`。两次采样中 10 个目标 TSENS 均可读，范围分别为 37.1–41.9°C 和 33.6–57.6°C。Android Thermal HAL 仍为 `Ready: false`。不根据软件读数推断断电点。
 - 游戏设置组件和两项权限可用。确认 `GameModeActivity` 实际进入前台，用户确认页面正常。启动日志显示日常 UFS 预读请求为 128 KiB。7 个第三方包均未声明游戏类别，没有使用真实游戏验证三档切换及退出恢复。 另在 WSL2 构建了[离线游戏模式探针](tools/game-probe/README.md)，验证类别、签名和空权限清单，独立于交付 ZIP。
-- [2651d94](https://github.com/XueHua-s/pixelos-sagit/commit/2651d9468c9d24196d9573fc2bce3072f2a06602) 为只读探针增加受限 shell 下的交换和冻结统计。16:49 完整校验通过，包含 110 项 Python 测试。两条内核链各通过 3,600 次影子条目往返、7,200 次 refault 和 14,210 个 PSI 用例。测试工具改动不改变已签名 ROM。
+- [2651d94](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/2651d9468c9d24196d9573fc2bce3072f2a06602) 为只读探针增加受限 shell 下的交换和冻结统计。16:49 完整校验通过，包含 110 项 Python 测试。两条内核链各通过 3,600 次影子条目往返、7,200 次 refault 和 14,210 个 PSI 用例。测试工具改动不改变已签名 ROM。
 
 ### 优化版正常重启
 
@@ -77,21 +83,23 @@ R7 的位图传输故障经 0018 修复。R8 通过签名、安装、分区读�
 
 重启后再次确认 Wi-Fi 联网、内核调度补丁、SELinux 强制模式、V490 系统合成和 BBR、fq_codel。原厂与附加温控、游戏、lmkd、音频服务均已启动。10 个目标温区均有读数，框架 Thermal HAL 仍未就绪。内核温控开启。位图测试 10/10，ARM64 共享映射保护测试通过。日常配置下未改动游戏模式、扩展和免打扰设置。
 
-开机后第 19.63 至 209.16 秒共 52 次采样，覆盖原 R6 两个故障时段。两套主 zygote、system_server 与 SurfaceFlinger 的 PID 持续稳定，未观察到致命异常、ANR 或看门狗重启。该段为解锁前的观察，未产生新的 kswapd 回收。触摸屏在系统中已注册，音频服务正在运行，实际触感和扬声器声音由操作者复核。
+开机后第 19.63 至 209.16 秒共 52 次采样，覆盖原 R6 两个故障时段。两套主 zygote、system_server 与 SurfaceFlinger 的 PID 持续稳定，未观察到致命异常、ANR 或看门狗重启。该段为解锁前的观察，未产生新的 kswapd 回收。触摸屏在系统中已注册，音频服务正在运行，操作者试用后未反馈异常。未单独测量触控延迟、音质或扬声器功率。
+
+第二次启动解锁后已确认 `RUNNING_UNLOCKED`、桌面焦点、Wi-Fi 联网、F2FS 和文件加密，7 个应用与 UID 摘要及合成文件均与 R8 一致。核对后已删除测试文件。观察延长至 972.65 秒，共 145 个样本。启动 ID 和四个关键进程未变化，kswapd 回收 906,902 页，refault 增加 239,471，换入 1,789 页、换出 14,216 页。未观察到致命异常、ANR 或系统重新拉起。
 
 ### 构建修复记录
 
-07:23:59 在 WSL2 首次启动调优版，控制仓 [7025332](https://github.com/XueHua-s/pixelos-sagit/commit/7025332)，源码基于 `checkpoint-phase4-gamemode`。使用独立目录 `~/pixelos-17/tuned/source/`，构建并发 5，日志位于 `~/sagit-logs/tuned-20261217-072359-i1nV/`。已核对 1,243 个工程，仅三个设备相关工程切换到优化标签。首次同步时的补丁早于下述三项修复，此轮不能用于刷机。
+07:23:59 在 WSL2 首次启动调优版，控制仓 [7025332](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/7025332)，源码基于 `checkpoint-phase4-gamemode`。使用独立目录 `~/pixelos-17/tuned/source/`，构建并发 5，日志位于 `~/sagit-logs/tuned-20261217-072359-i1nV/`。已核对 1,243 个工程，仅三个设备相关工程切换到优化标签。首次同步时的补丁早于下述三项修复，此轮不能用于刷机。
 
-08:06:10 确认构建图已生成，主动停止初版 bootimage 任务。原构建返回 1，检查脚本因无签名成品退出 13。核实进程退出、工作区锁释放后，08:06:37 以 [352ccec](https://github.com/XueHua-s/pixelos-sagit/commit/352ccec) 在同一优化目录续建。日志在 `~/sagit-logs/tuned-20261217-080637-ACUc/` 和 `~/pixelos-17/tuned/build-20261217-080741.log`。本轮再核对 1,243 个工程和 16 个图形库，实际选中 30 份补丁。 本轮内核和 boot.img 编译耗时 08:55。产物内核与 Image.gz-dtb 的 SHA-256 均为 `c6c57d5308ad90f4a13fa38e89d1420791dcb0bfdbe5ccf4a438c7f38457f6a7`。14:13:45 在系统编译 97% 时因 Vulkan 接口版本检查失败而结束，构建返回 1，独立检查退出 13，无发布成品。
+08:06:10 确认构建图已生成，主动停止初版 bootimage 任务。原构建返回 1，检查脚本因无签名成品退出 13。核实进程退出、工作区锁释放后，08:06:37 以 [352ccec](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/352ccec) 在同一优化目录续建。日志在 `~/sagit-logs/tuned-20261217-080637-ACUc/` 和 `~/pixelos-17/tuned/build-20261217-080741.log`。本轮再核对 1,243 个工程和 16 个图形库，实际选中 30 份补丁。 本轮内核和 boot.img 编译耗时 08:55。产物内核与 Image.gz-dtb 的 SHA-256 均为 `c6c57d5308ad90f4a13fa38e89d1420791dcb0bfdbe5ccf4a438c7f38457f6a7`。14:13:45 在系统编译 97% 时因 Vulkan 接口版本检查失败而结束，构建返回 1，独立检查退出 13，无发布成品。
 
-14:19:30 使用 [b50b955](https://github.com/XueHua-s/pixelos-sagit/commit/b50b955) 离线续建，日志位于 `~/sagit-logs/tuned-20261217-141930-jRI6/`。WSL2 记录 352,472,838,144 字节可用空间和本次优化版已分配的 142,384,005,120 字节输出。签名卷重新挂载后已比对 R8 证书。14:53:24 和 14:54:13，64 位和 32 位 Vulkan 分别通过 Soong 的 ELF 检查。
+14:19:30 使用 [b50b955](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/b50b955) 离线续建，日志位于 `~/sagit-logs/tuned-20261217-141930-jRI6/`。WSL2 记录 352,472,838,144 字节可用空间和本次优化版已分配的 142,384,005,120 字节输出。签名卷重新挂载后已比对 R8 证书。14:53:24 和 14:54:13，64 位和 32 位 Vulkan 分别通过 Soong 的 ELF 检查。
 
-[刷机脚本 27d00a9](https://github.com/XueHua-s/pixelos-sagit/commit/27d00a9920b723e3716a2f5ad8b8833bf4007fd1) 的 SHA-256 为 `a1aab4a9d52bed1711a0c31e57b106ca3e5533e04094c2a3fc7c1e0b3cfefbc4`。已用第六套真实签名包验证，脚本会在连接手机前拒绝再次安装。已通过 69 项离线测试，保留只读检查和确认后的临时引导。
+[刷机脚本 27d00a9](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/27d00a9920b723e3716a2f5ad8b8833bf4007fd1) 的 SHA-256 为 `a1aab4a9d52bed1711a0c31e57b106ca3e5533e04094c2a3fc7c1e0b3cfefbc4`。已用第六套真实签名包验证，脚本会在连接手机前拒绝再次安装。已通过 69 项离线测试，保留只读检查和确认后的临时引导。
 
 ## R8 基线候选
 
-主控 [e616f14](https://github.com/XueHua-s/pixelos-sagit/commit/e616f14) 继续用 Phase 1 标签，选用 18 份公共补丁。清单 SHA-256 为 `931f6774a130dfbdac4d7cc749178c80d8b157df308d25b67cec61564e3e2df8`。WSL2 于 06:19:53 在原 ext4 工作区增量构建，日志位于 `~/sagit-logs/baseline-20261217-061953-FpLp/`。已核查 1,243 个工程，重新编译 mm/shmem.o 与 mm/mmap.o。独立 boot 编译用时 04:41。
+主控 [e616f14](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/e616f14) 继续用 Phase 1 标签，选用 18 份公共补丁。清单 SHA-256 为 `931f6774a130dfbdac4d7cc749178c80d8b157df308d25b67cec61564e3e2df8`。WSL2 于 06:19:53 在原 ext4 工作区增量构建，日志位于 `~/sagit-logs/baseline-20261217-061953-FpLp/`。已核查 1,243 个工程，重新编译 mm/shmem.o 与 mm/mmap.o。独立 boot 编译用时 04:41。
 
 ### 位图故障与临时引导
 
@@ -148,7 +156,7 @@ Android 框架报告 `HAL Ready: false`，无缓存温度。温区 30 和 31 是
 
 ## R7 基线候选
 
-03:43:50 启动的主控 903f2bd 已编出修复内核与 ANT APK。新增检查在 R6 的编译 APK 上检出缺少标志，修复后通过。复查发现 GMS 的文件系统兼容问题，03:53:27 在签名前主动停止此轮，没有安装。核实构建退出及工作区锁释放后，于 03:54:12 在原 WSL2 ext4 工作区增量重试。主控 [407c940](https://github.com/XueHua-s/pixelos-sagit/commit/407c9405199fe2972c8d80a8e41bbf1fc5c2e5a2)，基线仍为 `checkpoint-phase1-bringup`，选中 17 份补丁。完整兼容清单 SHA-256 为 `9707f8d8c354eccfd0925676ce5d4f577877b82f928a3c96c8a4c35e2c482f68`。已重新核验原机 boot、recovery、system、cust 机外备份，不含用户数据。
+03:43:50 启动的主控 903f2bd 已编出修复内核与 ANT APK。新增检查在 R6 的编译 APK 上检出缺少标志，修复后通过。复查发现 GMS 的文件系统兼容问题，03:53:27 在签名前主动停止此轮，没有安装。核实构建退出及工作区锁释放后，于 03:54:12 在原 WSL2 ext4 工作区增量重试。主控 [407c940](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/407c9405199fe2972c8d80a8e41bbf1fc5c2e5a2)，基线仍为 `checkpoint-phase1-bringup`，选中 17 份补丁。完整兼容清单 SHA-256 为 `9707f8d8c354eccfd0925676ce5d4f577877b82f928a3c96c8a4c35e2c482f68`。已重新核验原机 boot、recovery、system、cust 机外备份，不含用户数据。
 
 ### R7 签名与校验
 
@@ -169,7 +177,7 @@ Android 框架报告 `HAL Ready: false`，无缓存温度。温区 30 和 31 是
 - 从签名包还原的 ANT 使用平台证书。DEX 哈希由 `51af52e3…` 变为 `3222eacc…`，已核对两个广播注册点。Play 服务 APK 保持 Google 签名、内容哈希及版本码。已验证 product 权限和用户类型覆盖，旧 EROFS 容器和对应的独立更新配置均未装入。
 - 05:18:45 通过 Fastboot 临时引导 R7 Recovery，传输与启动均返回 OKAY。切换前已再次比对四份 D1 pstore 与本地备份，确认两处 F2FS 标识、物理分区尺寸和空闲的启动控制块。
 
-主控 [ea4cc34](https://github.com/XueHua-s/pixelos-sagit/commit/ea4cc34) 增加了[只读安装核验](scripts/verify_sideload.py)。完整静态校验含 79 项 Python 测试，均通过。该工具未改变本次签名产物。
+主控 [ea4cc34](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/ea4cc34) 增加了[只读安装核验](scripts/verify_sideload.py)。完整静态校验含 79 项 Python 测试，均通过。该工具未改变本次签名产物。
 
 ### R7 真机安装
 
@@ -193,7 +201,7 @@ Android 框架报告 `HAL Ready: false`，无缓存温度。温区 30 和 31 是
 
 ## 已停用的第六套签名基线
 
-Windows x64 上的 WSL2 于 00:06:31 开始增量构建，01:19:59 完成签名，01:20:31 完成成品检查。时间均为 UTC+8。以 `checkpoint-phase1-bringup` 为基础，由主控 [677771b](https://github.com/XueHua-s/pixelos-sagit/commit/677771b203662f90cfd35ed4156787aebd98bfcf) 应用 13 份兼容补丁。补丁集 SHA-256 为 `741a9848de5d39b005d45f0182cd03861f14b27c6433879268f578cd27a5b71a`。系统、OTA 与 Recovery 的增量号均为 `1797440888`。系统为 Android 17、SDK 37、`userdebug`、`release-keys`。
+Windows x64 上的 WSL2 于 00:06:31 开始增量构建，01:19:59 完成签名，01:20:31 完成成品检查。时间均为 UTC+8。以 `checkpoint-phase1-bringup` 为基础，由主控 [677771b](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/677771b203662f90cfd35ed4156787aebd98bfcf) 应用 13 份兼容补丁。补丁集 SHA-256 为 `741a9848de5d39b005d45f0182cd03861f14b27c6433879268f578cd27a5b71a`。系统、OTA 与 Recovery 的增量号均为 `1797440888`。系统为 Android 17、SDK 37、`userdebug`、`release-keys`。
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
@@ -263,9 +271,9 @@ WSL2 的独立目录 `~/sagit-logs/r6check.q0Kvmdei` 保存本轮源码、配置
 
 ## 优化版内存扩展
 
-[183a40f](https://github.com/XueHua-s/pixelos-sagit/commit/183a40f961414aea593fd203334bfa78811879ea) 增加[内存扩展](docs/phase2.md#设置里的内存扩展)。仅优化版有此开关，默认关闭，启用且后端就绪时预留 1 GiB 加密空间。开关操作均在重启后生效。优化版会等到系统报告启动完成后才配置 ZRAM，包含关闭扩展的情况。
+[183a40f](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/183a40f961414aea593fd203334bfa78811879ea) 增加[内存扩展](docs/phase2.md#设置里的内存扩展)。仅优化版有此开关，默认关闭，启用且后端就绪时预留 1 GiB 加密空间。开关操作均在重启后生效。优化版会等到系统报告启动完成后才配置 ZRAM，包含关闭扩展的情况。
 
-最初六份补丁曾按固定基底叠加、撤销并比对 Git 树。四组策略静态检查通过，三个内核文件在三种开关组合下通过 ARM64 语法检查。后续 [75fb711](https://github.com/XueHua-s/pixelos-sagit/commit/75fb711) 修正状态写入失败后误报，增加游戏投票过期与用户隔离补丁。[352ccec](https://github.com/XueHua-s/pixelos-sagit/commit/352ccec) 更新 0106 并加入 0111 和 0112。加入 0113 后完整清单指纹为 `47ca8e3bd9bd2146bcafd5f4f81e857e67b705c7fa1e427f990d11eb14373cf1`，其中 18 份公共补丁和 0101 至 0113 共 13 份优化补丁适用于本机。
+最初六份补丁曾按固定基底叠加、撤销并比对 Git 树。四组策略静态检查通过，三个内核文件在三种开关组合下通过 ARM64 语法检查。后续 [75fb711](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/75fb711) 修正状态写入失败后误报，增加游戏投票过期与用户隔离补丁。[352ccec](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/352ccec) 更新 0106 并加入 0111 和 0112。加入 0113 后完整清单指纹为 `47ca8e3bd9bd2146bcafd5f4f81e857e67b705c7fa1e427f990d11eb14373cf1`，其中 18 份公共补丁和 0101 至 0113 共 13 份优化补丁适用于本机。
 
 完整静态入口已通过 108 项 Python 单元测试、91 个初始化模拟场景、四种语言的设置页、259 项内核源码与边界断言和 690 项读写模型断言。已复核启动完成时先执行 swapon_all 再启动调参脚本。0106 的状态属性缺失时显示无法确认。游戏测试覆盖服务重启、投票缩时、取消和重投失败、后台用户退出和当前用户清理。主机 json-c 的构建目标版本高于本机链接目标，测试正常退出。签名镜像已核对，尚待[真机验收](docs/phase2.md#验收内存扩展)，未测量耗电、温升或帧率。
 
@@ -277,13 +285,13 @@ R8 两次启动均记录 `schedtune: disabled!`。内核未发现可用的调度
 
 ## 优化版图形驱动
 
-2026-12-17 以 [3db6152](https://github.com/XueHua-s/pixelos-sagit/commit/3db6152) 固定同平台 Pixel 2 的 16 个图形库，双架构文件共 36,052,572 字节。WSL2 重新下载的所有文件与测试所用文件相同，Android 17 的 ELF 校验覆盖这 16 个文件及 18 个相关组件。基线 40 个图形文件仍按原清单校验。GPU 继续使用原厂频率表和温控。
+2026-12-17 以 [3db6152](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/3db6152) 固定同平台 Pixel 2 的 16 个图形库，双架构文件共 36,052,572 字节。WSL2 重新下载的所有文件与测试所用文件相同，Android 17 的 ELF 校验覆盖这 16 个文件及 18 个相关组件。基线 40 个图形文件仍按原清单校验。GPU 继续使用原厂频率表和温控。
 
 在 R7 加临时 R8 内核上，系统使用 V415 和 Vulkan 1.1.87，只有 64 位 Vulkan。07:02:44 至 07:02:46 的[独立进程测试](tools/gpu/README.md)分别在 32 位和 64 位加载 V490 和 Vulkan 1.1.128。两边均通过 32 帧着色器逐像素检查和 65,536 字节 Vulkan 写入读回。手机临时文件已移除。
 
 优化版安装后，SurfaceFlinger 实际加载 Adreno 540 OpenGL ES 3.2 `V@0490.0`，`cmd gpu vkjson` 返回 Vulkan 1.1.128，驱动号 `0x801ea000`。32 位、64 位探针均从已安装的 vendor 路径加载对应库，分别通过 32 帧、每帧 4,096 像素的 GLES 比对和 65,536 字节 Vulkan 写入读回，随后删除探针。保持原厂频率表。当前 shell 无法读取 KGSL 最高频率。不据此声称该驱动为所有来源中的最新版，也没有游戏帧率和长时稳定性结论。
 
-[7025332](https://github.com/XueHua-s/pixelos-sagit/commit/7025332) 加入签名 OTA 的 vendor 重建与逐项校验。在 WSL2 通过 13 项图形测试。包含 V490 的合成 ext4 通过，原始 R8 ZIP 被优化版检查识别出旧 HAL。未改变 R8 的验收指纹。
+[7025332](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/7025332) 加入签名 OTA 的 vendor 重建与逐项校验。在 WSL2 通过 13 项图形测试。包含 V490 的合成 ext4 通过，原始 R8 ZIP 被优化版检查识别出旧 HAL。未改变 R8 的验收指纹。
 
 ### Vulkan 链接复核
 
@@ -297,15 +305,15 @@ R8 两次启动均记录 `schedtune: disabled!`。内核未发现可用的调度
 
 - Android 留存的 4,565 条记录中有 30 条相同的致命链接错误。`android.hardware.power-service-qti` 缺少 `vendor.qti.hardware.display.config-V12-ndk.so`。内核日志中 `vendor.power` 有 38 次以状态 1 退出的记录。系统主线程停在 `PowerManagerService.nativeInit`，看门狗记录了 67 秒阻塞并终止系统进程。
 - [检查程序](tools/check_vendor_deps.py)从实际打包清单筛选出 538 个 32 位、523 个 64 位的 vendor 和 ODM 程序及库，9,314 条直接依赖与 `readelf -dW` 逐项一致。唯一缺失的是上述 64 位库。扫描不覆盖 4 个未展开的 APEX、动态加载和符号版本。
-- [0013](patches/phase5-bringup/0013-power-use-sagit-panel-rate.patch) 针对 msm8998 的 HIDL 显示栈，用小米 6 两款面板共有的 60 Hz 初始化刷新率列表，移除该分支对未随包安装的 AIDL 显示客户端的依赖。保留 IPower、性能提示会话、游戏接口和其他平台的动态查询。主控 [677771b](https://github.com/XueHua-s/pixelos-sagit/commit/677771b203662f90cfd35ed4156787aebd98bfcf) 已核验补丁可应用于基线与优化版。
+- [0013](patches/phase5-bringup/0013-power-use-sagit-panel-rate.patch) 针对 msm8998 的 HIDL 显示栈，用小米 6 两款面板共有的 60 Hz 初始化刷新率列表，移除该分支对未随包安装的 AIDL 显示客户端的依赖。保留 IPower、性能提示会话、游戏接口和其他平台的动态查询。主控 [677771b](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/677771b203662f90cfd35ed4156787aebd98bfcf) 已核验补丁可应用于基线与优化版。
 - 在第五套 Recovery 的 tmpfs 中，用 18 个库和旧版电源程序运行 `linker64 --list`，重现同名库缺失。检查未启动第二个 HAL 进程，未写入系统分区。该检查只涉及所给库集的链接，仍需在正常系统核对 IPower 注册、系统服务稳定性和硬件功能。
 - 音频已加载 primary 接口，存在其他音频配置告警。网络日志出现 CONNMARK 警告，实机内核启用了对应目标和匹配模块。仍需确认双栈规则、Wi-Fi 关联、地址获取、DNS 和实际播放效果。
 
-[刷机脚本 f00e1fb](https://github.com/XueHua-s/pixelos-sagit/commit/f00e1fb39f985ca21905431df0fc613d6b981e86) 的 SHA-256 为 `1e636d45cbb7096ba84629bded2d519520779711537fc912006ed47daca36528`。它拒绝前五套卡刷包，保留只读检查和确认后的临时引导。
+[刷机脚本 f00e1fb](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/f00e1fb39f985ca21905431df0fc613d6b981e86) 的 SHA-256 为 `1e636d45cbb7096ba84629bded2d519520779711537fc912006ed47daca36528`。它拒绝前五套卡刷包，保留只读检查和确认后的临时引导。
 
 ## 已停用的第五套签名基线
 
-Windows x64 上的 WSL2 于 2026-12-16 22:15:29（UTC+8）完成增量构建。使用 `checkpoint-phase1-bringup`、主控 [4e2487e](https://github.com/XueHua-s/pixelos-sagit/commit/4e2487e4ec62e744af1410cdaa395858a7168e59) 和 12 份兼容补丁。WSL2 的 `~/pixelos-17/releases/baseline/` 与 Windows 的 `%USERPROFILE%\sagit-export\baseline\` 已分别核验。第四套转入归档。使用 [b379a7c](https://github.com/XueHua-s/pixelos-sagit/commit/b379a7c7154e4300e286be8cca640e3f2c30b81a) 更新后的 `flash_sagit.py`，脚本 SHA-256 为 `9c0271887a18f03bf09e674965bcb5e1f9e8437f1db6a53752bd31df1f0f7f5b`。
+Windows x64 上的 WSL2 于 2026-12-16 22:15:29（UTC+8）完成增量构建。使用 `checkpoint-phase1-bringup`、主控 [4e2487e](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/4e2487e4ec62e744af1410cdaa395858a7168e59) 和 12 份兼容补丁。WSL2 的 `~/pixelos-17/releases/baseline/` 与 Windows 的 `%USERPROFILE%\sagit-export\baseline\` 已分别核验。第四套转入归档。使用 [b379a7c](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/b379a7c7154e4300e286be8cca640e3f2c30b81a) 更新后的 `flash_sagit.py`，脚本 SHA-256 为 `9c0271887a18f03bf09e674965bcb5e1f9e8437f1db6a53752bd31df1f0f7f5b`。
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
@@ -364,7 +372,7 @@ Windows x64 上的 WSL2 于 2026-12-16 22:15:29（UTC+8）完成增量构建。�
 
 ## 已停用的第四套签名基线
 
-Windows x64 的 WSL2 于 2026-12-16 19:01:09（UTC+8）完成第四套基线构建。使用 `checkpoint-phase1-bringup`、主控 [a447213](https://github.com/XueHua-s/pixelos-sagit/commit/a447213f6532162c7156fcf384723b8ddf7f1b55) 和 11 份兼容补丁。WSL2 与 Windows 导出目录当时均已核对全部文件。[5e04b46](https://github.com/XueHua-s/pixelos-sagit/commit/5e04b462727d6a5b69f03a7aa8b226964f7d8abc) 起脚本禁止再次安装此包。
+Windows x64 的 WSL2 于 2026-12-16 19:01:09（UTC+8）完成第四套基线构建。使用 `checkpoint-phase1-bringup`、主控 [a447213](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/a447213f6532162c7156fcf384723b8ddf7f1b55) 和 11 份兼容补丁。WSL2 与 Windows 导出目录当时均已核对全部文件。[5e04b46](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/5e04b462727d6a5b69f03a7aa8b226964f7d8abc) 起脚本禁止再次安装此包。
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
@@ -406,20 +414,20 @@ Windows x64 的 WSL2 于 2026-12-16 19:01:09（UTC+8）完成第四套基线构�
 2026-12-16，第一套签名基线执行 `fastboot boot recovery.img` 后出现两次 OKAY，随后手机回到原系统。第二次测试在重启时按住音量下键，直接返回 Fastboot，再临时启动 [TeamWin 为 sagit 发布的 TWRP](https://dl.twrp.me/sagit/twrp-3.7.0_9-0-sagit.img.html) 读取 pstore，避免原系统覆盖崩溃记录。TWRP 的 SHA-256 和 OpenPGP 签名通过核验，用户选择保持只读。这台设备上该 TWRP 运行 4.4.78，`/proc/filesystems` 未列出 F2FS，仅用于诊断。
 
 - **实机证据**。基线内核 4.4.302 解开了 initramfs，约 2.60 秒时 PID 1 退出，记录为 `Kernel panic - not syncing: Attempted to kill init! exitcode=0x00007f00`。在 TWRP 的内存文件系统中解开同一份 ramdisk，独立调用 `linker64 --list /system/bin/init` 和 `sh` 均出现 `arc4random data MADV_WIPEONFORK failed: Invalid argument`。单独运行[无 libc 依赖的 ARM64 测试](tools/wipeonfork-smoke.c)在 TWRP 内核返回 EINVAL，退出码 11。原基线内核的 `mm/madvise.c` 也缺少该分支。
-- **修复**。Android 17 bionic 使用这项功能防止子进程继承父进程的随机数状态。主控提交 [58411c2](https://github.com/XueHua-s/pixelos-sagit/commit/58411c28938436d7a3c19faaef39cd28d19e9799) 增加 [0008 内核补丁](patches/phase5-bringup/0008-backport-wipeonfork.patch)，移植了 [Linux 的实现](https://github.com/torvalds/linux/commit/d2cd9ede6e193dd7d88b6d27399e96229a551b19)及[匿名页反向映射修复](https://github.com/torvalds/linux/commit/93949bb21b52aae924fd26f9775c8655dd9e885e)。保留 bionic 的失败检查。测试覆盖子、孙进程清零，父进程内容及邻页不变，取消标记后恢复正常写时复制等行为。
+- **修复**。Android 17 bionic 使用这项功能防止子进程继承父进程的随机数状态。主控提交 [58411c2](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/58411c28938436d7a3c19faaef39cd28d19e9799) 增加 [0008 内核补丁](patches/phase5-bringup/0008-backport-wipeonfork.patch)，移植了 [Linux 的实现](https://github.com/torvalds/linux/commit/d2cd9ede6e193dd7d88b6d27399e96229a551b19)及[匿名页反向映射修复](https://github.com/torvalds/linux/commit/93949bb21b52aae924fd26f9775c8655dd9e885e)。保留 bionic 的失败检查。测试覆盖子、孙进程清零，父进程内容及邻页不变，取消标记后恢复正常写时复制等行为。
 - **第二个故障**。单独替换内核的 58411c2 临时镜像进入了 `init first stage`，确认首个故障已解除。加载 `/sepolicy` 时，内核误判为 Android M 兼容格式，输出 `avtab: invalid type or class` 并重启到 Fastboot。检查了实际 recovery 策略的 88,974 条记录和 vendor 策略的 86,332 条记录。旧解析器遇到 NLMSG 子类型 3 会少读一个字节，导致后一条记录错位。
-- **SELinux 修复**。主控提交 [4cfbf60](https://github.com/XueHua-s/pixelos-sagit/commit/4cfbf600856e040c7339f65875c8c6ee2f1b5ddb) 的 [0009](patches/phase5-bringup/0009-enforce-netlink-xperm.patch) 采用 v30 标准读取格式，回移 16 位 netlink 消息权限检查及 ioctl 缓存隔离。保留平台策略与强制访问控制，并停止自动猜测旧 Android M 的非标准格式。宿主回放验证 recovery 主访问表逐字节往返一致，覆盖 103 条 NLMSG 和 1,426 条 ioctl 扩展权限，还检查了畸形记录拒绝、缓存和旧能力分支。两次修复均按原始检查点 SHA 绑定，不改变标签。
-- **Binder 服务反复重启**。第二套内核搭配第一套 recovery ramdisk 已能显示菜单，两个版本的 649 个条目仅 `prop.default` 的版本和时间属性不同。启用 ADB 后，`servicemanager` 和 `vendor.health-recovery` 反复重启。内核把 `/dev/binderfs` 下三个设备与 `binder-control` 全部标成 `binderfs`，策略拒绝服务管理器打开 Binder 设备。主控 [f82bf3c](https://github.com/XueHua-s/pixelos-sagit/commit/f82bf3c8fb3a9953fa13938819b6b91ec63d6902) 的 [0010](patches/phase5-bringup/0010-label-binderfs-devices.patch) 恢复按路径分配设备标签，在路径分量末尾判断匹配，保留控制节点的原标签。没有放宽策略或设备权限。
-- **配额未启用**。用 Recovery 实际参数在 tmpfs 中格式化 512 MiB 测试镜像。只读挂载成功。改用读写挂载后，项目配额返回 `-EINVAL`，VFS 撤销了用户和组的配额，重挂载时内核报告跳过配额文件。测试密钥下的 fscrypt v1 加密读写仍能成功。主控 [a447213](https://github.com/XueHua-s/pixelos-sagit/commit/a447213f6532162c7156fcf384723b8ddf7f1b55) 的 [0011](patches/phase5-bringup/0011-enable-f2fs-project-quota.patch) 恢复 F2FS 已有的 `.get_projid` 回调，保留异常回滚和修复标记。复测须使用新建的内存镜像，见[加密与配额测试](tools/fscrypt/README.md)。这项修复不提供非零项目 ID 分配接口。此设备启用 sdcardfs，当前平台的 installd 在缺少分配接口时有回退逻辑。
+- **SELinux 修复**。主控提交 [4cfbf60](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/4cfbf600856e040c7339f65875c8c6ee2f1b5ddb) 的 [0009](patches/phase5-bringup/0009-enforce-netlink-xperm.patch) 采用 v30 标准读取格式，回移 16 位 netlink 消息权限检查及 ioctl 缓存隔离。保留平台策略与强制访问控制，并停止自动猜测旧 Android M 的非标准格式。宿主回放验证 recovery 主访问表逐字节往返一致，覆盖 103 条 NLMSG 和 1,426 条 ioctl 扩展权限，还检查了畸形记录拒绝、缓存和旧能力分支。两次修复均按原始检查点 SHA 绑定，不改变标签。
+- **Binder 服务反复重启**。第二套内核搭配第一套 recovery ramdisk 已能显示菜单，两个版本的 649 个条目仅 `prop.default` 的版本和时间属性不同。启用 ADB 后，`servicemanager` 和 `vendor.health-recovery` 反复重启。内核把 `/dev/binderfs` 下三个设备与 `binder-control` 全部标成 `binderfs`，策略拒绝服务管理器打开 Binder 设备。主控 [f82bf3c](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/f82bf3c8fb3a9953fa13938819b6b91ec63d6902) 的 [0010](patches/phase5-bringup/0010-label-binderfs-devices.patch) 恢复按路径分配设备标签，在路径分量末尾判断匹配，保留控制节点的原标签。没有放宽策略或设备权限。
+- **配额未启用**。用 Recovery 实际参数在 tmpfs 中格式化 512 MiB 测试镜像。只读挂载成功。改用读写挂载后，项目配额返回 `-EINVAL`，VFS 撤销了用户和组的配额，重挂载时内核报告跳过配额文件。测试密钥下的 fscrypt v1 加密读写仍能成功。主控 [a447213](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/a447213f6532162c7156fcf384723b8ddf7f1b55) 的 [0011](patches/phase5-bringup/0011-enable-f2fs-project-quota.patch) 恢复 F2FS 已有的 `.get_projid` 回调，保留异常回滚和修复标记。复测须使用新建的内存镜像，见[加密与配额测试](tools/fscrypt/README.md)。这项修复不提供非零项目 ID 分配接口。此设备启用 sdcardfs，当前平台的 installd 在缺少分配接口时有回退逻辑。
 - **安装前检查**。正常解锁的 sagit，system 5,120 MiB、cust 832 MiB、boot 和 recovery 各 64 MiB。TrustZone 字符串与包中断言 `TZ.BF.4.0.6-00178` 匹配。原 recovery 的 fstab 使用 fscrypt v2，userdata 实测 ext4。迁移到本版 F2FS、fscrypt v1 会清空内部存储。原机 boot 与 recovery 已分别做全分区副本，并与设备计算的 SHA-256 一致。system 与 cust 的备份及校验结果见上方安装记录。恢复个人文件需要另行保存的数据备份。
 
 ## 已停用的第三套签名基线
 
-Windows x64 的 WSL2 于 2026-12-16 18:32:33（UTC+8）完成构建。主控 [f82bf3c](https://github.com/XueHua-s/pixelos-sagit/commit/f82bf3c8fb3a9953fa13938819b6b91ec63d6902)，10 份兼容补丁，增量号 `1797416337`，清单 SHA-256 为 `718ff4a5dd6e31270b672d45395784eaf29f88d8ba2db776ee1068b4866dad40`。CMS 签名、OTA 内容、证书、VINTF 和重建的两个文件系统检查通过。该版本缺少 0011，未在手机上运行或安装。仅在 WSL2 保留排错副本。
+Windows x64 的 WSL2 于 2026-12-16 18:32:33（UTC+8）完成构建。主控 [f82bf3c](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/f82bf3c8fb3a9953fa13938819b6b91ec63d6902)，10 份兼容补丁，增量号 `1797416337`，清单 SHA-256 为 `718ff4a5dd6e31270b672d45395784eaf29f88d8ba2db776ee1068b4866dad40`。CMS 签名、OTA 内容、证书、VINTF 和重建的两个文件系统检查通过。该版本缺少 0011，未在手机上运行或安装。仅在 WSL2 保留排错副本。
 
 ## 已停用的第二套签名基线
 
-Windows x64 的 WSL2 于 2026-12-16 17:47:55（UTC+8）完成修复版构建和签名。以 `checkpoint-phase1-bringup` 为基线，使用主控 [4cfbf60](https://github.com/XueHua-s/pixelos-sagit/commit/4cfbf600856e040c7339f65875c8c6ee2f1b5ddb) 和 9 份兼容补丁。这套产物已停用。
+Windows x64 的 WSL2 于 2026-12-16 17:47:55（UTC+8）完成修复版构建和签名。以 `checkpoint-phase1-bringup` 为基线，使用主控 [4cfbf60](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/4cfbf600856e040c7339f65875c8c6ee2f1b5ddb) 和 9 份兼容补丁。这套产物已停用。
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
@@ -433,7 +441,7 @@ Windows x64 的 WSL2 于 2026-12-16 17:47:55（UTC+8）完成修复版构建和�
 
 ## 已停用的首次签名基线
 
-2026-12-16 11:27:59（UTC+8）完成。下列哈希仅供识别故障版本。基线标签为 `checkpoint-phase1-bringup`，控制仓提交为 [3a9ec8c](https://github.com/XueHua-s/pixelos-sagit/commit/3a9ec8c4b1538a9d5149f3e986216f5f3936e16e)。实际应用 7 份兼容补丁，逐项哈希见 `release.json`。
+2026-12-16 11:27:59（UTC+8）完成。下列哈希仅供识别故障版本。基线标签为 `checkpoint-phase1-bringup`，控制仓提交为 [3a9ec8c](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/3a9ec8c4b1538a9d5149f3e986216f5f3936e16e)。实际应用 7 份兼容补丁，逐项哈希见 `release.json`。
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
@@ -474,7 +482,7 @@ Windows x64 的 WSL2 于 2026-12-16 17:47:55（UTC+8）完成修复版构建和�
 
 | 仓库 | 目标路径 |
 | --- | --- |
-| [pixelos-sagit](https://github.com/XueHua-s/pixelos-sagit/tree/seventeen-tuned) | 清单、补丁与控制脚本 |
+| [pixelos-sagit](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/tree/seventeen-tuned) | 清单、补丁与控制脚本 |
 | [android_device_xiaomi_sagit](https://github.com/XueHua-s/android_device_xiaomi_sagit/tree/seventeen-tuned) | device/xiaomi/sagit |
 | [android_device_xiaomi_msm8998-common](https://github.com/XueHua-s/android_device_xiaomi_msm8998-common/tree/seventeen-tuned) | device/xiaomi/msm8998-common |
 | [android_kernel_xiaomi_msm8998](https://github.com/XueHua-s/android_kernel_xiaomi_msm8998/tree/seventeen-tuned) | kernel/xiaomi/msm8998 |
@@ -493,9 +501,9 @@ Windows x64 的 WSL2 于 2026-12-16 17:47:55（UTC+8）完成修复版构建和�
 | 项目 | Stage A 已检查 | Stage B 结果和待验事项 |
 | --- | --- | --- |
 | 主清单与依赖 | 设备标签、平台 SHA、vendor 引用、HAL 路径、补丁可逆 | 已核对 1,243 个工程、LFS、基线 40 个及优化版 16 个图形文件，并保存发布记录 |
-| 分区与 GMS | 固定分区预算、安装集合、签名脚本的拒绝条件 | R8 物理分区读回匹配，已确认设置完成、GMS 和商店包存在。商店下载流程待专项测试 |
+| 分区与 GMS | 固定分区预算、安装集合、签名脚本的拒绝条件 | 两版安装读回范围均匹配，已确认设置完成、GMS 和商店包存在。商店下载流程待专项测试 |
 | 内核与 BPF | Kconfig、ARM64 语法、Binder、旧内核 BPF 分支 | 已链接，待检查 JIT、加载器、网络策略、VPN、跨用户回环限制 |
-| F2FS 与加密 | fstab、fs_mgr、vold、密钥生命周期模型 | R8 验证已有 F2FS、两次解锁、凭据加密存储可用和文件延续。未遍历应用私有数据 |
+| F2FS 与加密 | fstab、fs_mgr、vold、密钥生命周期模型 | R8 和优化版验证已有 F2FS、两次解锁、凭据加密存储可用和文件延续。未遍历应用私有数据 |
 | HAL 与 SELinux | XML、FCM 5、VINTF 结构、用户和调试策略预查 | R8 VINTF、Enforcing、系统电源服务和用户音频反馈通过。框架温度接口未就绪。相机、RIL、指纹待专项测试 |
 | Freezer 与 Doze | v1/v2、冻结与迁移、资源读取、静止路径预算 | 已确认冻结开启、5 秒防抖与实际冻结，待测自然休眠和消息延迟 |
 | 五类网络唤醒 | 精确名称、掩码、撤销和两种持锁路径 | 厂商实际名称、过滤计数、弱网重连 |
@@ -507,7 +515,7 @@ Windows x64 的 WSL2 于 2026-12-16 17:47:55（UTC+8）完成修复版构建和�
 | 可选编译参数 | 两份补丁独立、组合与撤销检查，默认未启用 | 对应 LLVM 工具链探测及目标链接 |
 | 游戏与免打扰 | 原生 GameManager、三档、加载期限、Wi-Fi、渲染、通知例外及退出模拟 | 用户确认入口正常。待测档位持久化、驱动响应、来电及异常退出 |
 | 游戏内存与维护 | AMS 白名单、LMKD 额外高水位判断、匿名页限制、JobScheduler 延期 | 微信/QQ、多用户、真实更新组件、dexopt 续跑、后台恢复 |
-| WSL2 与刷机 | 环境门槛、检查点隔离、签名和刷机负例测试 | R8 正式验收已记录。优化版已签名、安装和读回，已验证正常重启 |
+| WSL2 与刷机 | 环境门槛、检查点隔离、签名和刷机负例测试 | R8 正式验收已记录。优化版已签名、安装和读回，已验证正常重启和解锁 |
 
 ## 本机验证
 
@@ -529,4 +537,4 @@ python3 -B tools/verify_tuned.py
 
 ## 尚未关闭的问题
 
-硬件保护阈值、Android 框架温度上报和部分历史闭源组件仍需验证。未加入 767 MHz 或更高的 GPU 档。维持原有 GPU 表和厂商热保护。MGLRU、Uclamp 与全内核 LTO 未启用。GMS 更新按已知作业类别识别，不能保证覆盖所有厂商调度路径。Wi-Fi 低延迟和共享小核上的后台降频均需要实测。已完成 R8 基线验收，优化版尚无整机性能和续航成绩。还需复核第二次解锁和主观体验，内存扩展、游戏负载与长期待机测试尚未闭环。
+硬件保护阈值、Android 框架温度上报和部分历史闭源组件仍需验证。未加入 767 MHz 或更高的 GPU 档。维持原有 GPU 表和厂商热保护。MGLRU、Uclamp 与全内核 LTO 未启用。GMS 更新按已知作业类别识别，不能保证覆盖所有厂商调度路径。Wi-Fi 低延迟和共享小核上的后台降频均需要实测。已完成 R8 基线验收，优化版尚无整机性能和续航成绩。可选扩展的开关及写回、游戏负载、通话、相机、指纹和长期待机仍待专项验证。
