@@ -25,8 +25,17 @@ class GraphicsIntegration(unittest.TestCase):
         self.assertFalse(wsl2.uses_walleye("baseline", fixes.load(wsl2.CONTROL / fixes.DIRECTORY)))
         with self.assertRaisesRegex(ValueError, "跨分支"):
             wsl2.uses_walleye("baseline", series)
-        with self.assertRaisesRegex(ValueError, "缺失"):
-            wsl2.uses_walleye("tuned", [p for p in series if not p.name.startswith("0110-")])
+        for prefix in ("0109-", "0110-", "0113-"):
+            with self.subTest(prefix=prefix), self.assertRaisesRegex(ValueError, "缺失"):
+                wsl2.uses_walleye("tuned", [p for p in series if not p.name.startswith(prefix)])
+        stub = next(f for f in series if f.name.startswith("0113-"))
+        self.assertEqual(stub.project, "frameworks/native")
+        self.assertIn(b'-        unversioned: true,', stub.data)
+        for patch_file in series:
+            self.assertFalse(any(line.startswith(b"+") and
+                                 (b'check_elf_files: false' in line or
+                                  b'allow_undefined_symbols: true' in line)
+                                 for line in patch_file.data.splitlines()))
         vendor = next(f for f in series if f.name.startswith("0109-"))
         self.assertEqual(vendor.project, gpu.VENDOR.as_posix())
         added = [line[1:].strip() for line in vendor.data.decode().splitlines()

@@ -225,6 +225,37 @@ class WslTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             jobs(12000000, disk=449)
 
+    def test_resume_budget_is_bounded_and_checkpoint_specific(self):
+        stage = self.work / "tuned"
+        out = stage / "source/out"
+        out.mkdir(parents=True)
+        for key in ("synced", "source-state.json", wsl2.fixes.STATE):
+            (stage / key).touch()
+        (stage / "checkpoint").write_text(COMMIT)
+        gb = wsl2.GB
+        with patch.object(wsl2.shutil, "disk_usage") as space, \
+                patch.object(wsl2, "ext4", side_effect=Path.resolve), \
+                patch.object(wsl2, "checkpoint", return_value=COMMIT), \
+                patch.object(wsl2, "output", return_value=f"{142 * gb}\tout") as du:
+            space.return_value.free = 352 * gb
+            self.assertEqual(wsl2.disk_budget(self.work, "tuned", False), 352 * gb)
+            du.assert_not_called()
+            self.assertEqual(wsl2.disk_budget(self.work, "tuned", True), 494 * gb)
+            du.assert_called_once_with("du", "-s", "-x", "-B1", "--", str(out))
+            du.return_value = f"{230 * gb}\tout"
+            space.return_value.free = 299 * gb
+            self.assertLess(wsl2.disk_budget(self.work, "tuned", True), 450 * gb)
+            with self.assertRaises(ValueError):
+                wsl2.disk_budget(self.work, "baseline", True)
+            (stage / "checkpoint").write_text("other")
+            with self.assertRaisesRegex(ValueError, "检查点"):
+                wsl2.disk_budget(self.work, "tuned", True)
+            (stage / "checkpoint").write_text(COMMIT)
+            out.rmdir()
+            out.symlink_to(self.work)
+            with self.assertRaisesRegex(ValueError, "输出"):
+                wsl2.disk_budget(self.work, "tuned", True)
+
     def test_host_and_path_guard(self):
         with patch.object(wsl2.platform, "system", return_value="Darwin"):
             with self.assertRaises(ValueError):

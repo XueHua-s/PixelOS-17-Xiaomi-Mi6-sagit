@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sagit Build <sagit-build@localhost>
+Date: Thu, 17 Dec 2026 14:16:00 +0800
+Subject: [PATCH] nativewindow: retain LLNDK symbol versions for sagit Vulkan
+
+The tuned Adreno 490 HALs import five AHardwareBuffer symbols with the
+LIBNATIVEWINDOW version. The actual system library uses that map, but
+Soong omits versions from the vendor stubs. Link the same generated
+LLNDK symbol list with its version script. Keep both ELF checks enabled
+and leave the runtime implementation, headers and vendor blobs alone.
+---
+ libs/nativewindow/Android.bp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/libs/nativewindow/Android.bp b/libs/nativewindow/Android.bp
+index 170c1933601b0c6e840c9bd236fa95d201dba473..fa49aac94dabfd3d2f4bef28b57b1b05cc8ec4d8 100644
+--- a/libs/nativewindow/Android.bp
++++ b/libs/nativewindow/Android.bp
+@@ -76,7 +76,7 @@ cc_library {
+     name: "libnativewindow",
+     llndk: {
+         symbol_file: "libnativewindow.map.txt",
+-        unversioned: true,
++        // Match the versioned AHardwareBuffer imports of both sagit Vulkan HALs.
+         override_export_include_dirs: [
+             "include",
+         ],
+
+base-commit: 3e11c2b9ced2443c1a3cfd9d839a6449318e85e6

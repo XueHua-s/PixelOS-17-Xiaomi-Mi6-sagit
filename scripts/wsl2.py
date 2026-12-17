@@ -74,6 +74,30 @@ def ext4(path):
     return resolved
 
 
+def disk_budget(work, profile, resume):
+    """Count blocks already allocated to this build only for offline retries."""
+    free = shutil.disk_usage(work).free
+    if not resume or free >= 450 * GB:
+        return free
+    require(profile in TAGS, "未知续建目标")
+    stage = work / profile
+    out = stage / "source/out"
+    require(out.is_dir() and ext4(out) == out and out.stat().st_dev == work.stat().st_dev,
+            "续建输出须位于相同 ext4 工作区")
+    for key in ("synced", "checkpoint", "source-state.json", fixes.STATE):
+        path = stage / key
+        require(path.is_file() and not path.is_symlink(), f"续建缺少有效记录 {key}")
+    require((stage / "checkpoint").read_text() == checkpoint(profile), "续建检查点不同")
+    # GNU du uses allocated space, counts hardlinks once and skips other mounts.
+    # Cap credit below the measured R8 output, retaining >= 300 GB free even
+    # when an incremental build has to regenerate its build graph and images.
+    used = int(output("du", "-s", "-x", "-B1", "--", str(out)).split()[0])
+    free = min(free, shutil.disk_usage(work).free)
+    credit = min(used, 150 * GB)
+    print(f"离线续建 {profile}，剩余 {free} 字节，本轮已有输出计入 {credit} 字节", flush=True)
+    return free + credit
+
+
 def resource_jobs(available_disk, meminfo, cpus):
     require(available_disk >= 450 * GB, "同步前可用磁盘不足 450 GB")
     memory = {k: int(v) * 1024 for k, v in re.findall(r"^(\w+):\s+(\d+) kB", meminfo, re.M)}
@@ -287,11 +311,12 @@ def sync(tree, manifest, scripts, jobs, depth=None, seed_id=None):
 
 
 def uses_walleye(profile, patches):
-    graphics = [f for f in patches if f.name.startswith(("0109-", "0110-"))]
+    graphics = [f for f in patches if f.name.startswith(("0109-", "0110-", "0113-"))]
     if not graphics:
         return False
     require(profile == "tuned" and [f.name for f in graphics] ==
-            ["0109-walleye-adreno-490.patch", "0110-sagit-vulkan-adreno.patch"]
+            ["0109-walleye-adreno-490.patch", "0110-sagit-vulkan-adreno.patch",
+             "0113-nativewindow-version-vendor-stubs.patch"]
             and all(f.layer == fixes.TUNED_DIRECTORY.name for f in graphics),
             "walleye 图形补丁缺失或跨分支")
     require(digest(sagit_graphics.MANIFEST).encode() in graphics[0].data,
@@ -482,7 +507,7 @@ def main():
         if action == "confirm":
             confirm(work)
             return
-        jobs = resource_jobs(shutil.disk_usage(work).free, Path("/proc/meminfo").read_text(),
+        jobs = resource_jobs(disk_budget(work, action, args.resume), Path("/proc/meminfo").read_text(),
                              len(os.sched_getaffinity(0)))
         print(f"WSL2 环境检查通过，构建并发 {jobs}", flush=True)
         if args.install:
