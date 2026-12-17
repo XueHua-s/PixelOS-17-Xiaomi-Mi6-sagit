@@ -314,7 +314,7 @@ cd ~/pixelos-sagit
 
 如果日志报告 Vulkan 缺少 `AHardwareBuffer_*@LIBNATIVEWINDOW`，先确认 0113 已应用。按[接口检查说明](tools/gpu/README.md#编译期接口版本)比对 ARM32、ARM64 的生成库和实际运行库。保持 ELF 与未解析符号检查开启。
 
-R8 中 `schedtune: disabled!` 已出现两次。优化版还要检查启动日志中的 `schedtune: sagit local PELT SPC only, no energy model`，并核对两簇实际调速器、负载下的 `sched_boost_cpu` 和频率变化。只有 cgroup 写入成功时仍记为待验证。如果权限阻止跟踪，保留限制记录，维持 SELinux Enforcing。
+R8 中 `schedtune: disabled!` 已出现两次。优化版还要检查启动日志中的 `schedtune: sagit local PELT SPC only, no energy model`，并核对两簇实际调速器、负载下的 `sched_boost_cpu` 和频率变化。只有 cgroup 写入成功时仍记为待验证。如果权限阻止跟踪，保留限制记录，维持 SELinux Enforcing。 本次优化版已在早期 `adb logcat -b kernel -d` 中看到初始化消息，并在两个 policy 读到 `schedutil`。请在每次升级后重新核实。
 
 ### Adreno 540 图形验证
 
@@ -359,6 +359,8 @@ python3 -B scripts/flash_sagit.py recovery --serial SERIAL --profile tuned --rel
 
 3. 在 Recovery 打开 **Advanced → Enable ADB** 或对应的 ADB 开关，回主菜单。按[配套 Recovery 与传包](#配套-recovery-与传包)核验。等终端提示后再点 **Apply update → Apply from ADB**。清单确认值取自 `release.json`，前 12 位为 `18a0fbdee69f`。
 
+   如果 `adb devices` 显示 `unauthorized`，请在 Recovery 的 Advanced 菜单启用 ADB。若已显示 `Disable ADB`，保持原样。预检需要普通 Recovery 的 shell。如果提前进了 `sideload`，仅当电脑尚未发包时才能点 Cancel 返回菜单并重新核验。传包开始后不要取消、拔线或提前重启。
+
 ```bash
 python3 -B scripts/flash_sagit.py sideload --serial SERIAL --profile tuned --release "$NEXT"
 ```
@@ -371,6 +373,18 @@ python3 -B scripts/verify_sideload.py --serial SERIAL --profile tuned \
 ```
 
 5. 读回一致后重启至系统。记录启动 ID、完成标志、桌面、SELinux、应用与合成标记，核实用户数据和 Wi-Fi、触控、声音。连续观察内存回收与系统进程，复测再次启动。然后验证两种架构的 EGL/Vulkan、游戏档位和恢复、温控、待机与推送。内存扩展先确认默认关闭及 3 GiB ZRAM，经操作者同意后再按[扩展验收流程](docs/phase2.md#验收内存扩展)做启用、重启、关闭、释放复测。
+
+**首次启动检查。** 本机这次传包在约 47% 停留一段时间，最终 `Total xfer: 1.00x`，整包验签耗时 240.3 秒，安装返回 0。不要仅凭电脑的进度或退出码断定成功或失败。查看最后一次传包对应的 Recovery 日志，确认读回后再重启。首次开机可见多批 `dex2oat64`，本次约 190 秒启动完成。这些耗时只供参考。解锁后由 `am get-started-user-state 0` 核实 `RUNNING_UNLOCKED`。
+
+```sh
+adb -s SERIAL shell getprop ro.build.version.incremental
+adb -s SERIAL shell getprop sys.boot_completed
+adb -s SERIAL shell am get-started-user-state 0
+adb -s SERIAL shell dumpsys meminfo --oom | grep 'ZRAM:'
+python3 -B tools/probe_sagit.py -s SERIAL
+```
+
+普通 shell 在此版本上可能读不到扩展状态、PSI、KGSL、部分 ZRAM 节点。探针只采集交换与冻结汇总值，不能由总交换量推断写回成功。用 **设置 → 系统 → 内存扩展** 区分选择与启动结果。默认关闭时实测 `SwapTotal` 为 3,145,724 KiB，压缩空间按需使用。不要为读取隐藏节点停用 SELinux。游戏模式入口同在 **设置 → 系统**，只列出用户可启动且类别为游戏的应用。
 
 **失败时保留现场。** 传包尚未写入且可确认系统完整时，可退出临时 Recovery 返回 R8。安装已经开始或是否写入不明时，留在 Recovery，保存安装日志和分区读回结果。发生循环启动时用电源和音量下进入 Fastboot，临时引导已核验的配套 Recovery 采集 pstore、pmsg 和首个异常。需要 R8 救援环境时只临时启动 `$CURRENT/recovery.img`，可用上面的 recovery 命令配合 `--profile baseline --release "$CURRENT"`。临时启动本身不会回退系统。禁止重刷 R6、盲刷独立 boot 或格式化。R8 时间戳更早，直接降级可能被拒绝或不兼容新数据。先做机外备份，保留所有日志在本地，优先采用兼容当前数据且重新签名验证的完整修复包。任何需要清除数据的方案都须另行确认。
 
