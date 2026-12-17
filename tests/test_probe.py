@@ -45,6 +45,24 @@ class Probe(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report("service thermal-engine " + invalid + "\n")
 
+    def test_restricted_shell_only_reports_aggregates(self):
+        sample = ("prop ro.sagit.memory_expand.supported \nprop sys.sagit.memory_expand \n"
+                  "prop sys.boot_completed 1\nmetric SwapTotal_kib 3145724\n"
+                  "metric SwapFree_kib 3000000\nmetric use_freezer true\n"
+                  "metric freeze_debounce_ms 5000\nmetric apps_frozen 11\n")
+        result = report(sample)
+        self.assertEqual(result["readings"]["apps_frozen"], "11")
+        self.assertEqual(result["readings"]["sys.sagit.memory_expand"], "")
+        self.assertTrue(any("hidden or unavailable" in w for w in result["warnings"]))
+        self.assertFalse(any("No active swap" in w for w in result["warnings"]))
+        empty = report(sample.replace("3145724", "0").replace("3000000", "0"))
+        self.assertTrue(any("No active swap" in w for w in empty["warnings"]))
+
+    def test_invalid_aggregate(self):
+        for line in ("use_freezer 1", "apps_frozen -1", "SwapTotal_kib unknown", "package 1"):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                report("metric " + line + "\n")
+
     def test_boot_status_does_not_mask_io_failures(self):
         base = ("prop ro.sagit.memory_expand.supported true\n"
                 "prop sys.sagit.memory_expand active\n"

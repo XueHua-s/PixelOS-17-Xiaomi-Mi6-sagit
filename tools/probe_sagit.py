@@ -15,6 +15,20 @@ for prop in init.svc.vendor.thermal-engine init.svc.lmkd ro.logd.debug_rate sys.
 done
 printf 'kernel release %s\n' "$(uname -r)"
 printf 'selinux mode %s\n' "$(getenforce)"
+# Shell can read aggregate swap even when the product properties and sysfs
+# are hidden. Never infer the backing device or an expansion choice from it.
+awk '$1 ~ /^(MemTotal|SwapTotal|SwapFree):$/ && $2 ~ /^[0-9]+$/ && $3 == "kB" {
+    sub(/:$/, "_kib", $1); print "metric", $1, $2
+}' /proc/meminfo 2>/dev/null
+# Filter on the device. No process or package names from activity dumps.
+dumpsys -t 5 activity 2>/dev/null | awk '
+    NF == 1 && $1 ~ /^use_freezer=(true|false)$/ {split($1,a,"="); print "metric",a[1],a[2]}
+    NF == 1 && $1 ~ /^freeze_debounce_timeout=[0-9]+$/ {
+        split($1,a,"="); print "metric","freeze_debounce_ms",a[2]
+    }
+    NF == 3 && $1 == "Apps" && $2 == "frozen:" && $3 ~ /^[0-9]+$/ {
+        print "metric","apps_frozen",$3
+    }'
 # Production property access can hide vendor service states from ADB shell.
 # Include only the relevant children of init, never the full process list.
 ps -A -o PID,PPID,S,NAME 2>/dev/null | awk '
@@ -62,8 +76,14 @@ def report(output):
     rows, warnings = data["readings"], data["warnings"]
     for line in output.splitlines():
         kind, key, value = line.split(" ", 2)
-        if kind not in ("node", "zone", "kernel", "selinux", "prop", "service", "hal") or key in rows:
+        if kind not in ("node", "zone", "kernel", "selinux", "prop", "service", "hal", "metric") or key in rows:
             raise ValueError(f"unexpected output at {key}")
+        if kind == "metric":
+            numeric = {"MemTotal_kib", "SwapTotal_kib", "SwapFree_kib", "freeze_debounce_ms", "apps_frozen"}
+            valid = (value in {"true", "false"} if key == "use_freezer"
+                     else key in numeric and value.isdecimal())
+            if not valid:
+                raise ValueError(f"invalid aggregate metric at {key}")
         if kind == "service" and (not value.isdecimal() or int(value) < 2):
             raise ValueError(f"invalid service PID at {key}")
         rows[key] = value.strip()
@@ -88,6 +108,10 @@ def report(output):
         elif not all(v.isdecimal() and 0 < int(v) <= 710000000 for v in values):
             warnings.append(f"GPU frequency invalid or outside allowed range at {name}")
     zram = "/sys/block/zram0/"
+    if rows.get("ro.sagit.memory_expand.supported") == "":
+        warnings.append("Memory expansion support hidden or unavailable. Check Settings on the device.")
+    if rows.get("sys.boot_completed") == "1" and rows.get("SwapTotal_kib") == "0":
+        warnings.append("No active swap observed after boot. Recheck once initialization completes.")
     if rows.get("ro.sagit.memory_expand.supported") == "true":
         state = rows.get("sys.sagit.memory_expand", "")
         if state not in ("off", "active", "low_space", "error"):
