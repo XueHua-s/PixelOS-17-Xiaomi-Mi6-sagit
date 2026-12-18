@@ -34,7 +34,6 @@ constexpr char flash_status[] = "sys.sagit.flash_swap_state";
 constexpr char legacy_req[] = "persist.sys.sagit.memory_expand";
 constexpr char legacy_status[] = "sys.sagit.memory_expand";
 constexpr char key_ref[] = "/test/per_boot_ref";
-constexpr char loop_path[] = "/dev/block/loop17";
 constexpr char descriptor[] = {'a', 'b', 0, 'd', 'e', 'f', 'g', 'h'};
 enum Fd { Directory = 100, File, Controller, Loop, ZramDev, Disksize, Reset, ExtraFree, Urandom };
 
@@ -61,7 +60,16 @@ struct Model {
     std::array<uint8_t, 4096> zram_header{};
     std::array<uint8_t, 4096> flash_header{};
     bool zram_synced = false, flash_synced = false;
+    int loop_id = 17;
+    unsigned loop_shift = 0;
+    int loop_enoent_left = 0;
+    unsigned sleeps = 0;
     unsigned logs = 0;
+
+    string loop_dev_path() const { return "/dev/block/loop" + std::to_string(loop_id); }
+    string loop_sysfs_dev_path() const {
+        return "/sys/block/loop" + std::to_string(loop_id) + "/dev";
+    }
 
     bool fails(const string& stage) {
         calls.push_back(stage);
@@ -83,7 +91,10 @@ inline Model m;
     std::string(#expr) + " at " + __FILE__ + ":" + std::to_string(__LINE__)); } while (false)
 
 inline int acquire(int fd, const char* stage) {
-    if (m.fails(stage)) return -1;
+    if (m.fails(stage)) {
+        errno = EIO;
+        return -1;
+    }
     CHECK(m.fds.insert(fd).second);
     return fd;
 }
@@ -128,6 +139,11 @@ inline bool ReadFileToString(const string& path, string* result) {
     if (path == "/sys/block/zram0/disksize") {
         *result = m.disk;
         return !m.fails("read-size");
+    }
+    if (path == m.loop_sysfs_dev_path()) {
+        *result = std::to_string(7) + ":" +
+                  std::to_string(static_cast<unsigned>(m.loop_id) << m.loop_shift) + "\n";
+        return !m.fails("read-loop-dev");
     }
     CHECK(path == string("/data") + mock::key_ref);
     result->assign(mock::descriptor, sizeof(mock::descriptor));
@@ -180,8 +196,12 @@ struct loop_info64 { unsigned lo_flags; };
 inline bool S_ISDIR(unsigned mode) { return (mode & 0170000) == 0040000; }
 inline bool S_ISREG(unsigned mode) { return (mode & 0170000) == 0100000; }
 inline bool S_ISBLK(unsigned mode) { return (mode & 0170000) == 0060000; }
-inline unsigned major(unsigned device) { return device >> 8; }
-inline unsigned minor(unsigned device) { return device & 255; }
+inline unsigned major(unsigned device) { return device >> 20; }
+inline unsigned minor(unsigned device) { return device & 0xfffffU; }
+inline int usleep(unsigned) {
+    ++m.sleeps;
+    return 0;
+}
 using off_t = int64_t;
 using ssize_t = int64_t;
 
@@ -203,9 +223,16 @@ inline int open(const string& path, int flags) {
         CHECK(flags == (O_RDWR | safe));
         return acquire(ZramDev, "open-zram");
     }
-    if (path == "/dev/loop-control" || path == loop_path) {
+    if (path == "/dev/loop-control" || path == m.loop_dev_path()) {
         CHECK(flags == (O_RDWR | safe) && m.allocated && !m.named && m.flash_synced);
-        if (path == loop_path) return acquire(Loop, "open-loop");
+        if (path == m.loop_dev_path()) {
+            if (m.loop_enoent_left > 0) {
+                --m.loop_enoent_left;
+                errno = ENOENT;
+                return -1;
+            }
+            return acquire(Loop, "open-loop");
+        }
         return acquire(Controller, "open-control");
     }
     CHECK(flags == (O_WRONLY | safe));
@@ -286,8 +313,8 @@ inline int fstat(int fd, stat* st) {
     }
     CHECK(fd == Loop);
     st->st_mode = m.faults.count("not-block") ? 0100600 : 0060600;
-    st->st_rdev = ((LOOP_MAJOR + m.faults.count("bad-major")) << 8) |
-                  (17 + m.faults.count("bad-minor"));
+    st->st_rdev = ((LOOP_MAJOR + m.faults.count("bad-major")) << 20) |
+                  ((static_cast<unsigned>(m.loop_id) << m.loop_shift) + m.faults.count("bad-minor"));
     return m.fails("stat-loop") ? -1 : 0;
 }
 inline int fstatfs(int fd, statfs* fs) {
@@ -319,7 +346,7 @@ inline int ioctl(int fd, Request request, unsigned long value) {
     CHECK(m.fds.count(fd));
     if (request == LOOP_CTL_GET_FREE) {
         CHECK(fd == Controller && !value);
-        return m.fails("get-loop") ? -1 : 17;
+        return m.fails("get-loop") ? -1 : m.loop_id;
     }
     CHECK(fd == Loop);
     if (request == LOOP_SET_FD) {
@@ -356,7 +383,8 @@ inline int swapon(const char* path, int flags) {
         m.zram_swapped = true;
         return 0;
     }
-    CHECK(string(path) == loop_path && m.fds.count(Loop) && m.bound && m.autoclear && m.flash_synced);
+    CHECK(string(path) == m.loop_dev_path() && m.fds.count(Loop) && m.bound && m.autoclear &&
+          m.flash_synced);
     CHECK(flags == (SWAP_FLAG_PREFER | 10));
     if (m.fails("swapon-flash")) return -1;
     m.flash_swapped = true;

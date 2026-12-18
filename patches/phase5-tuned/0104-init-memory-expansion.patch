@@ -1,6 +1,6 @@
-From 85e99963151a8d0f606f673911eda29833043b1c Mon Sep 17 00:00:00 2001
+From 526102a48328b4a9f0c1dc5f0e604a90ffd03ce9 Mon Sep 17 00:00:00 2001
 From: litlesnow <xuehualjx@gmail.com>
-Date: Fri, 18 Dec 2026 03:29:06 +0800
+Date: Fri, 18 Dec 2026 12:50:29 +0800
 Subject: [PATCH] init: default to 0 swap on sagit with independent ZRAM and
  encrypted flash swap
 
@@ -8,16 +8,19 @@ Leave ZRAM and flash swap disabled by default (SwapTotal=0) and raise
 extra_free_kbytes=81920 unconditionally. When opted in, independently
 enable pure-RAM LZ4 ZRAM (2/4/6 GiB, prio=100) and/or a verified
 per-boot fscrypt AES-256-XTS F2FS loop swap (2/4/6/8 GiB, prio=10,
-requiring requested + 4 GiB free, no discard), formatting Linux v1
-swap headers in-process and publishing status properties idempotently.
+requiring requested + 4 GiB free, no discard), waiting briefly for
+ueventd node creation on newly allocated loop devices, validating
+/dev/block/loopN against /sys/block/loopN/dev (supporting max_part > 0
+shifted minors), formatting Linux v1 swap headers in-process and
+publishing status properties idempotently.
 ---
  init/builtins.cpp   |   3 +-
- init/sagit_memory.h | 316 ++++++++++++++++++++++++++++++++++++++++++++
- 2 files changed, 318 insertions(+), 1 deletion(-)
+ init/sagit_memory.h | 339 ++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 341 insertions(+), 1 deletion(-)
  create mode 100644 init/sagit_memory.h
 
 diff --git a/init/builtins.cpp b/init/builtins.cpp
-index 2e4a3b4dc77c57b9edbc9ed5350aa4f546af409b..191876ee506c0cae6f1cb196f250cea5fbc1f581 100644
+index 2e4a3b4..191876e 100644
 --- a/init/builtins.cpp
 +++ b/init/builtins.cpp
 @@ -81,6 +81,7 @@
@@ -39,10 +42,10 @@ index 2e4a3b4dc77c57b9edbc9ed5350aa4f546af409b..191876ee506c0cae6f1cb196f250cea5
  
 diff --git a/init/sagit_memory.h b/init/sagit_memory.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..aac52c2473dbd8eab9fe5346e654e19957361564
+index 0000000..90725f9
 --- /dev/null
 +++ b/init/sagit_memory.h
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,339 @@
 +/*
 + * Sagit optional memory compression (ZRAM) and encrypted flash swap
 + * SPDX-License-Identifier: Apache-2.0
@@ -270,10 +273,29 @@ index 0000000000000000000000000000000000000000..aac52c2473dbd8eab9fe5346e654e199
 +    const int id = ioctl(control.get(), LOOP_CTL_GET_FREE, 0);
 +    if (id < 0) return FlashResult::Error;
 +    const std::string path = "/dev/block/loop" + std::to_string(id);
-+    unique_fd loop(open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW));
++    const std::string dev_path = "/sys/block/loop" + std::to_string(id) + "/dev";
++    std::string expected_dev;
++    if (!android::base::ReadFileToString(dev_path, &expected_dev)) {
++        PLOG(ERROR) << "sagit flash swap read loop dev";
++        return FlashResult::Error;
++    }
++    while (!expected_dev.empty() &&
++           (expected_dev.back() == '\n' || expected_dev.back() == '\r')) {
++        expected_dev.pop_back();
++    }
++    int raw_loop = -1;
++    for (int attempt = 0; attempt < 40; ++attempt) {
++        raw_loop = open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW);
++        if (raw_loop >= 0 || errno != ENOENT) break;
++        usleep(25000);
++    }
++    unique_fd loop(raw_loop);
 +    if (!loop.ok() || fstat(loop.get(), &st) != 0 || !S_ISBLK(st.st_mode) ||
-+        major(st.st_rdev) != LOOP_MAJOR || minor(st.st_rdev) != static_cast<unsigned>(id) ||
++        major(st.st_rdev) != LOOP_MAJOR ||
++        expected_dev !=
++            std::to_string(major(st.st_rdev)) + ":" + std::to_string(minor(st.st_rdev)) ||
 +        ioctl(loop.get(), LOOP_SET_FD, file.get()) != 0) {
++        PLOG(ERROR) << "sagit flash swap bind loop";
 +        return FlashResult::Error;
 +    }
 +
@@ -287,11 +309,15 @@ index 0000000000000000000000000000000000000000..aac52c2473dbd8eab9fe5346e654e199
 +    // until swap claims the bdev, or auto-detaches immediately if swapon fails.
 +    if (ioctl(loop.get(), LOOP_SET_BLOCK_SIZE, static_cast<unsigned long>(kPageSize)) != 0 ||
 +        ioctl(loop.get(), LOOP_SET_DIRECT_IO, 1UL) != 0) {
++        PLOG(ERROR) << "sagit flash swap configure loop";
 +        return FlashResult::Error;
 +    }
 +    // Never pass SWAP_FLAG_DISCARD so preallocated F2FS blocks stay intact.
 +    const int flags = SWAP_FLAG_PREFER | (kFlashPriority & SWAP_FLAG_PRIO_MASK);
-+    if (swapon(path.c_str(), flags) != 0) return FlashResult::Error;
++    if (swapon(path.c_str(), flags) != 0) {
++        PLOG(ERROR) << "sagit flash swap swapon";
++        return FlashResult::Error;
++    }
 +    return FlashResult::Active;
 +}
 +

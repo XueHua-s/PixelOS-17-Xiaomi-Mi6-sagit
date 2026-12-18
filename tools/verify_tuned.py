@@ -329,15 +329,21 @@ def memory_expansion(kernel, env):
                 require(got == expected_vm, f"bad tuned VM profile for {mode}: {got} != {expected_vm}")
         for p in reversed(common_stack):
             run("git", "apply", "--reverse", p, cwd=root)
-    # Verify Module 1 + 2 kernel patches (0115, 0118) and vendor perf-hal patch (0119).
+    # Verify Module 1 + 2 + 3 kernel patches (0115, 0118, 0122).
     with tempfile.TemporaryDirectory() as ktmp:
         kr = Path(ktmp)
         khead = base.git(KERNEL, "rev-parse", CHECKPOINT + "^{commit}")
         for rel in ("arch/arm64/configs/sagit_defconfig", "drivers/devfreq/adreno_idler.c",
-                    "arch/arm/boot/dts/qcom/msm8998.dtsi", "drivers/cpufreq/sagit_thermal_vote.c"):
+                    "arch/arm/boot/dts/qcom/msm8998.dtsi", "drivers/cpufreq/sagit_thermal_vote.c",
+                    "fs/proc/task_mmu.c"):
             (kr / rel).parent.mkdir(parents=True, exist_ok=True)
             (kr / rel).write_bytes(subprocess.check_output(["git", "-C", KERNEL, "show", f"{khead}:{rel}"]))
-        for name_k in ("0115-sagit-thermal-no-early-hotplug.patch", "0118-sagit-kernel-io-and-idler.patch"):
+        k_patches = (
+            "0115-sagit-thermal-no-early-hotplug.patch",
+            "0118-sagit-kernel-io-and-idler.patch",
+            "0122-proc-status-rss-anon.patch",
+        )
+        for name_k in k_patches:
             run("git", "apply", "--whitespace=error-all", directory / name_k, cwd=kr)
         dtsi = (kr / "arch/arm/boot/dts/qcom/msm8998.dtsi").read_text()
         require("qcom,therm-reset-temp = <115>;" in dtsi and
@@ -350,6 +356,12 @@ def memory_expansion(kernel, env):
         kcfg = (kr / "arch/arm64/configs/sagit_defconfig").read_text().splitlines()
         require("CONFIG_IOSCHED_DEADLINE=y" in kcfg and "CONFIG_DEFAULT_DEADLINE=y" in kcfg and
                 "CONFIG_DEFAULT_BFQ=y" not in kcfg, "deadline must be default I/O scheduler")
+        task_mmu = (kr / "fs/proc/task_mmu.c").read_text()
+        for field in ('"RssAnon:\\t%8lu kB\\n"', '"RssFile:\\t%8lu kB\\n"', '"RssShmem:\\t%8lu kB\\n"',
+                      "get_mm_counter(mm, MM_ANONPAGES)", "get_mm_counter(mm, MM_FILEPAGES)"):
+            require(field in task_mmu, f"missing {field} in task_mmu.c")
+        for name_k in reversed(k_patches):
+            run("git", "apply", "--reverse", directory / name_k, cwd=kr)
     # Verify patched SEPolicy (0117 + 0121) against all 4 neverallow matrices.
     import check_policy
     import shutil

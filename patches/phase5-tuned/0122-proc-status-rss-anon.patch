@@ -1,0 +1,64 @@
+From 69552ac9e95c8a3d864b3d0bb8b3a6c392326445 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Fri, 18 Dec 2026 12:46:39 +0800
+Subject: [PATCH] proc: report RssAnon, RssFile and RssShmem in
+ /proc/pid/status
+
+Android 17 lmkd kill_one_process() parses RssAnon: from /proc/<pid>/status
+and silently skips every kill candidate when the field is absent on Linux
+4.4, leaving lmkd unable to kill cached processes until the kernel OOM
+killer intervenes. Backport the Linux 4.5 status breakdown fields using
+the existing MM_ANONPAGES and MM_FILEPAGES counters.
+---
+ fs/proc/task_mmu.c | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/fs/proc/task_mmu.c b/fs/proc/task_mmu.c
+index d4b15ab..f760e00 100644
+--- a/fs/proc/task_mmu.c
++++ b/fs/proc/task_mmu.c
+@@ -24,7 +24,7 @@
+ 
+ void task_mem(struct seq_file *m, struct mm_struct *mm)
+ {
+-	unsigned long data, text, lib, swap, ptes, pmds;
++	unsigned long data, text, lib, swap, ptes, pmds, anon, file;
+ 	unsigned long hiwater_vm, total_vm, hiwater_rss, total_rss;
+ 
+ 	/*
+@@ -34,10 +34,12 @@ void task_mem(struct seq_file *m, struct mm_struct *mm)
+ 	 * and rss too, which will usually be the higher.  Barriers? not
+ 	 * worth the effort, such snapshots can always be inconsistent.
+ 	 */
++	anon = get_mm_counter(mm, MM_ANONPAGES);
++	file = get_mm_counter(mm, MM_FILEPAGES);
+ 	hiwater_vm = total_vm = mm->total_vm;
+ 	if (hiwater_vm < mm->hiwater_vm)
+ 		hiwater_vm = mm->hiwater_vm;
+-	hiwater_rss = total_rss = get_mm_rss(mm);
++	hiwater_rss = total_rss = anon + file;
+ 	if (hiwater_rss < mm->hiwater_rss)
+ 		hiwater_rss = mm->hiwater_rss;
+ 
+@@ -54,6 +56,9 @@ void task_mem(struct seq_file *m, struct mm_struct *mm)
+ 		"VmPin:\t%8lu kB\n"
+ 		"VmHWM:\t%8lu kB\n"
+ 		"VmRSS:\t%8lu kB\n"
++		"RssAnon:\t%8lu kB\n"
++		"RssFile:\t%8lu kB\n"
++		"RssShmem:\t%8lu kB\n"
+ 		"VmData:\t%8lu kB\n"
+ 		"VmStk:\t%8lu kB\n"
+ 		"VmExe:\t%8lu kB\n"
+@@ -67,6 +72,9 @@ void task_mem(struct seq_file *m, struct mm_struct *mm)
+ 		mm->pinned_vm << (PAGE_SHIFT-10),
+ 		hiwater_rss << (PAGE_SHIFT-10),
+ 		total_rss << (PAGE_SHIFT-10),
++		anon << (PAGE_SHIFT-10),
++		file << (PAGE_SHIFT-10),
++		0UL,
+ 		data << (PAGE_SHIFT-10),
+ 		mm->stack_vm << (PAGE_SHIFT-10), text, lib,
+ 		ptes >> 10,
+
+base-commit: dc94467e3d73e8c1a2167da6846936dc5d1a6815

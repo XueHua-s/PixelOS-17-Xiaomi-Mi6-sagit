@@ -20,3 +20,4 @@ kernel/xiaomi/msm8998 dc94467e3d73e8c1a2167da6846936dc5d1a6815 0118-sagit-kernel
 vendor/xiaomi/msm8998-common 9f0ddab69bfebd3bad1f444c2310871ea0f89b88 0119-sagit-perf-hal-no-override.patch
 device/xiaomi/msm8998-common bb6c98e2f1348c45efe3234f1d0caf1fd469d80e 0120-sagit-scheduling-io-and-render.patch
 device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0121-sagit-game-plan-b-profiles.patch
+kernel/xiaomi/msm8998 dc94467e3d73e8c1a2167da6846936dc5d1a6815 0122-proc-status-rss-anon.patch

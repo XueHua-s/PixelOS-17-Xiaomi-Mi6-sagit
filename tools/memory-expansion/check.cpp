@@ -144,7 +144,7 @@ void flash_modes() {
         auto entries = baseline();
         CHECK(invoke(entries));
         CHECK(!m.zram_swapped && m.flash_swapped && m.bound && m.autoclear && m.allocated && !m.named);
-        CHECK(m.swapons.size() == 1 && m.swapons[0].path == loop_path &&
+        CHECK(m.swapons.size() == 1 && m.swapons[0].path == m.loop_dev_path() &&
               m.swapons[0].flags == (SWAP_FLAG_PREFER | 10));
         check_header(m.flash_header, m.expected_flash_bytes);
         CHECK(m.props.at(zram_status) == "0");
@@ -180,14 +180,38 @@ void flash_modes() {
     CHECK(invoke(entries));
     CHECK(!m.flash_swapped && !m.named && m.props.at(flash_status) == "low_space");
 
+    start("flash 2G with sagit max_part=7 shifted minor (loop43 -> 7:344) + ueventd delay");
+    m.props[flash_req] = "2";
+    m.expected_flash_bytes = 2 * GiB;
+    m.before = 6ULL * GiB / 4096;
+    m.loop_id = 43;
+    m.loop_shift = 3;
+    m.loop_enoent_left = 2;
+    auto shifted = baseline();
+    CHECK(invoke(shifted));
+    CHECK(m.flash_swapped && m.sleeps == 2 && m.swapons.size() == 1 &&
+          m.swapons[0].path == "/dev/block/loop43" &&
+          m.props.at(flash_status) == "active_2g");
+
+    start("flash ueventd ENOENT timeout fails closed");
+    m.props[flash_req] = "2";
+    m.expected_flash_bytes = 2 * GiB;
+    m.before = 6ULL * GiB / 4096;
+    m.loop_id = 43;
+    m.loop_shift = 3;
+    m.loop_enoent_left = 100;
+    auto timed_out = baseline();
+    CHECK(!invoke(timed_out));
+    CHECK(!m.flash_swapped && m.sleeps == 40 && m.props.at(flash_status) == "error");
+
     for (const string fault : {"open-dir", "stat-dir", "bad-mode", "bad-owner", "not-directory",
                                "filesystem", "other-fs", "policy", "v2", "content-mode",
                                "filename-mode", "read-key", "wrong-key", "short-key", "space-before",
                                "create", "unlink", "allocate", "stat-file", "not-regular", "linked",
                                "wrong-size", "sparse", "space-after", "pwrite-flash", "fsync-flash",
-                               "open-control", "get-loop", "open-loop", "stat-loop", "not-block",
-                               "bad-major", "bad-minor", "bind", "status", "block-size", "direct",
-                               "swapon-flash"}) {
+                               "open-control", "get-loop", "read-loop-dev", "open-loop",
+                               "stat-loop", "not-block", "bad-major", "bad-minor", "bind",
+                               "status", "block-size", "direct", "swapon-flash"}) {
         start("flash fault: " + fault, {fault});
         m.props[flash_req] = "2";
         m.expected_flash_bytes = 2 * GiB;
@@ -213,7 +237,7 @@ void combined_and_idempotency() {
     CHECK(invoke(entries));
     CHECK(m.zram_swapped && m.flash_swapped && m.swapons.size() == 2);
     CHECK(m.swapons[0].path == "/dev/block/zram0" && m.swapons[0].flags == (SWAP_FLAG_PREFER | 100));
-    CHECK(m.swapons[1].path == loop_path && m.swapons[1].flags == (SWAP_FLAG_PREFER | 10));
+    CHECK(m.swapons[1].path == m.loop_dev_path() && m.swapons[1].flags == (SWAP_FLAG_PREFER | 10));
     CHECK(m.props.at(zram_status) == "2" && m.props.at(flash_status) == "active_4g");
 
     start("combined 6G ZRAM + flash low_space keeps ZRAM active");
