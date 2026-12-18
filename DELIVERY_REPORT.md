@@ -1,10 +1,59 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-17 · Phase 5，优化版 `1797508722`（修复 Android 17 原生应用 zygote 在 Linux 4.4 上的浏览器黑屏与启动队列卡顿）已直接以公开单包 ZIP 在小米 6 上完成保留数据升级、分区读回、Chrome 网页渲染与滚动、沙箱进程验证及正常重启复测，专项限制见下文。
+2026-12-18 · Phase 5，优化版 `1797579833`（95°C 近无温控 + 电池充电保护、Plan B 四大核常驻调度与 UFS 2.1 `deadline` 优化、Linux 4.4 `RssAnon` 反向移植根治 LMKD 零击杀卡死、默认 0 ZRAM + 独立内存压缩/加密闪存扩展可选设置）已直接以公开单包 ZIP 在小米 6 上完成保留数据升级、三分区读回、LMKD 实杀、双开关开启/回退空间自动回收与正常重启验收，专项限制见下文。
 
-R7 的位图传输故障经 0018 修复。R8 通过签名、安装、分区读回、两次启动、桌面、联网、触控、声音及内存回收检查。用户确认数据保留，07:23:46 将验收记录绑定到 R8 签名清单。禁止清除数据或重装 R6。首个优化版 `1797490666` 已完成保留数据升级，随后定位并修复原生应用 zygote capability 越界问题并交付 `1797508722`。
+R7 的位图传输故障经 0018 修复。R8 通过签名、安装、分区读回、两次启动、桌面、联网、触控、声音及内存回收检查。首个优化版 `1797490666` 与浏览器沙箱修复版 `1797508722` 依次完成保留数据升级；本次 `1797579833` 在同签名链上完成四大模块全栈改造与真机闭环验收。
 
-## 优化版 1797508722
+## 优化版 1797579833
+
+[GitHub Releases](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/tag/pixelos-17-sagit-1797579833) · [新版安装指南](docs/INSTALL.md) · [优化记录](CHANGELOG_OPTIMIZATIONS.md)
+
+**同签名优化版直接刷入公开单包 `1797579833` 保留数据升级，整包 RSA 验签 `247.0 s` 通过，安装返回 0，三分区写入数据块 3/3 逐块读回一致。** 本次实机验收直接使用了公开下载的单包 ZIP（非仅验证未重压原件）。升级时请使用完整 ZIP，保留常驻 Recovery，跳过格式化 Data。
+
+### 公开单包与原始签名文件（1797579833）
+
+[单个完整 ZIP](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797579833/PixelOS_sagit-17.0-tuned.zip) · [安装与回退](docs/INSTALL.md) · [校验表](releases/1797579833/SHA256SUMS) · [发布清单](releases/1797579833/release.json) · [锁定源码](releases/1797579833/manifest.xml)
+
+| 公开单包文件（实机直接刷入） | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `PixelOS_sagit-17.0-tuned.zip` | 2,134,152,538 | `2d64a333cb6ce2a6cb277ca1f001cb1336684e1076574f1ca150310fbe193010` |
+| `boot.img` | 16,371,712 | `6839a5e1438b95377b6cf0e0bcc702cdef59b5552864ac2cc6449838d5afa874` |
+| `recovery.img` | 30,466,048 | `88684b809547f0848faa7b98015b7a96fced2b59e1ad297f6fe4c6ac0d552494` |
+| `manifest.xml` | 295,789 | `408f46a793c04731f7023c5d0bb48c4ee557c7ed438ed1f921a1c064d1f44d7c` |
+| `releasekey.x509.pem` | 1,135 | `3fd82c055b4863953bc76cde7fb0ee486696bd0f2567f16abd8ff7138edbb231` |
+| `release.json` | 12,478 | `452b82e8a6e5724085a005907f01b76c26517fb888f4e46ee788f92cd721bd78` |
+
+| 本地未重压原件（WSL2 `~/pixelos-17/releases/tuned/`） | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `PixelOS_sagit-17.0-tuned.zip` | 2,156,042,346 | `023c1071b26c1ab94f4f99704d0b154ea09e3652007a254bc038610855542c43` |
+| `release.json` | 12,478 | `ab108a8ebc133b81b72b0922fc6367eb6e93cc22a88e5246b13c7c90b28223ba` |
+
+### 改造范围、静态门控与限流构建（1797579833）
+
+- **补丁与门控**：源码检查点维持 `010b395`（1,243 个工程锁定清单不变），控制仓为 [ee5554a](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/ee5554ae53543419a6147ce9f1948b4b28b3e4aa)，应用 18 份公共补丁 + 22 份优化补丁（共 40 份，`series_sha256` 为 `daa24b44f55233237902984b40e5b5f4f3e8c295b4a49cd8e9c7694afa9cfb65`）。构建前 macOS 全量门控 100% 通过：`tools/memory-expansion/check.py` 101/101 场景（含偏移 `loop43` 次设备号 `7:344` 与 `ueventd` 竞态重试）、`unittest` 116/116、`tools/verify_tuned.py` 全部检查。
+- **游戏宿主机严格限流构建与无损单包重签**：在 WSL2 Ubuntu 24.04 原生 ext4 工作区使用 `systemd-run --wait` 严格限流（`MemoryHigh=4500M`、`MemoryMax=6G`、`MemorySwapMax=35G`、`Nice=16`、`CPUQuota=240%`、`IOSchedulingClass=idle`、`taskset -c 2,3,4`、`-j2`），单命令增量编译并完成官方发布密钥签名。随后将 `vendor.new.dat.br` 以 `brotli -q 11` 无损从 `182,039,978` 压至 `160,150,170` 字节（净省 `21,889,808` 字节）并用原发布密钥重签，签名卷经 `try/finally` 立即关闭并复核 `KEY_VOLUME_FINAL_STATE=closed`。双端（WSL2 与 macOS）均通过 `compact_ota.verify`、CMS 验签、`check_partitions.py`、`check_vendor_deps.py --strict`、`sagit_graphics` 校验、VINTF 校验与 `check_upgrade.compare`（覆盖 `1797508722 → 1797579833`）。
+
+### 升级写入范围与真机读回（1797579833）
+
+经临时引导 `1797579833` Recovery 推送公开单包 `PixelOS_sagit-17.0-tuned.zip`（`Total xfer: 1.00x`），整包 RSA 验签耗时 `247.0 s`（`whole-file signature verified against RSA key 0`），system 写入 `958,326` 块、vendor 写入 `117,110` 块，`Install completed with status 0.`。重启前 `scripts/verify_sideload.py` 逐块读回 3/3 与主机解码期望完全一致：
+
+| 物理分区 | 区段 | 块数 | 实机读回 SHA-256 |
+| --- | ---: | ---: | --- |
+| boot | 1 | 3,997 | `6839a5e1438b95377b6cf0e0bcc702cdef59b5552864ac2cc6449838d5afa874` |
+| system | 32 | 941,878 | `e1e9073cb9e2bd377788c54448eb6809362eb997eceb10b731bec999653523c7` |
+| cust | 7 | 112,758 | `4c0cd32bc3831a3ee38d260cc474b85dbd31b9a2e01b236343a45e8105d7234e` |
+
+### 1797579833 真机全项实测结果
+
+- **Boot 1 默认 `0+0` 态与四模块基线**：确认 `ro.build.version.incremental=1797579833`、`release-keys`、`SELinux Enforcing`、内核 `4.4.302-perf+ #3`；第三方应用列表哈希（`9e50eb639f9cd844…`）与升级前 100% 一致；`/proc/self/status` 实测输出 `RssAnon:` / `RssFile:` / `RssShmem:`（`0122` 生效）；默认 `sys.sagit.zram_gb=0`、`sys.sagit.flash_swap_state=off`、`SwapTotal=0 kB`、`/proc/swaps` 为空、`swappiness=0`、`vfs_cache_pressure=100`、`min_free_kbytes=16384`、`extra_free_kbytes=81920`（`/proc/zoneinfo` 水位总计 `29,321` 页 ≈ `114.5 MiB`）；原厂 `thermal-engine` 未启动，`sagit-thermal` 与 `sagit-game` 运行中，`cpu_online=0-7`、`core_ctl=4/4/en=0`、`policy4_max=2457600`、`gpu_max=710000000`、`adreno_idler=N`、HMP `65/45`（group `85/65`、`init_load=30`）、`schedutil` `500/20000/io=1` 与 `500/30000/io=1`、`cpuset` `foreground/top-app=0-7` `background=0-1`、`stune top-app=10/prefer_idle=1`、窗口模糊关闭、`skiagl` 生效、全 6 个 UFS LUN（`sd[a-f]`）均为 `[deadline]`；所有新增模块 0 AVC denial。
+- **Test 2 · LMKD 实杀后台验收（默认 `0+0` 模式）**：连续冷启动 Chrome、64 位番茄小说、抖音、哔哩哔哩、支付宝、Spotify、X、原神 8 个重载应用，日志确认 `lowmemorykiller` 实时击杀高 `oom_score_adj`（985–995）缓存后台（如 `com.google.android.apps.weather` `74084kB rss / 55484kB anon rss, reason: low watermark is breached and thrashing (113%)`、`com.google.pixel.livewallpaper`、`com.follow.clash`、`webview:sandboxed_process0` 等），`dumpsys activity exit-info` 记录真实 `reason=3 (LOW_MEMORY)` 退出；`MemAvailable` 从 `155 MB` 干净回弹至 `442 MB`，全程 **0 内核 OOM-killer、0 ANR、0 KGSL 错误**，四大核持续满血 `0-7 / 2457600 / 710000000`。
+- **Test 3 · 独立双开关实测（`2 GB ZRAM + 2 GB 加密闪存扩展` 激活与回退空间回收）**：
+  - 开启 `persist.sys.sagit.zram_gb=2` + `persist.sys.sagit.flash_swap_gb=2` 并重启：`sys.sagit.zram_gb=2`、`sys.sagit.flash_swap_state=active_2g`；`/proc/swaps` 同时挂载 `/dev/block/zram0`（`2,097,148 kB`, `prio=100`）与 `/dev/block/loop43`（`2,097,148 kB`, `prio=10`），合并 `SwapTotal = 4,194,296 kB`（`4.0 GiB`）；实际运行时优先使用 `zram0`（已压缩 `43,956 kB`），`loop43` 保持 `0` 写入；VM 自动切换为 `swappiness=35 / vfs=50 / page-cluster=0`；`/data/per_boot` 加密文件已 `unlink` 不可见，`/data` 已用增长 `2,092,888 KiB`（`19,275,608 → 21,368,496`）；`swapon_all` 耗时 `309ms` 且 0 init/loop/swap AVC denial。
+  - 随后在设置中切回默认 `0+0` 并正常重启（`44 s` 启动完成）：`SwapTotal = 0 kB`、`/proc/swaps` 为空、`swappiness=0 / vfs=100`，`/data` 已用从 `21,378,788 KiB` 回落至 `19,273,952 KiB`（约 `2.01 GiB` 空间自动彻底回收），`avc_count=0`，`crash` 日志 0 行，`perf-hal-1-0` 防回退复核通过（`hmp=65/45`、`cpu_online=0-7`、`policy4_max=2457600`、`gpu_max=710000000`）。
+- **游戏调度与充电温控实测（同模块 1/2/4 代码链实机实测）**：原神自动切入 `performance` 档（HMP `45/30`、`down_rate_limit_us=50000`、`boost=20`、`gpu_min=414 MHz`、`bus_split=0`），`UnityMain`/`UnityGfxDeviceW` 稳跑 CPU 5/6/7 `2.34–2.4576 GHz`，TSENS 79.4°C 仍满血不降频（`memPSI=0.00%`、`ioPSI=0.01%`），退出后自动恢复 `daily` 档；主板 `xo_therm` 43.0°C 实测触发电池 `system_temp_level=2` 并在 41.0°C 滞回恢复 `0`。
+- **32 位应用提示**：Android 17 + Linux 4.4 无 `userfaultfd` 下，旧 32 位 `armeabi-v7a` 大型应用（如旧 32 位番茄小说）易触及 32 位进程虚拟地址空间上限触发 KGSL `_get_svm_area -12`；换装 64 位 `arm64-v8a` 版本后 0 KGSL 报错。
+
+## 优化版 1797508722（历史版本）
 
 [GitHub Releases](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/tag/pixelos-17-sagit-1797508722) · [新版安装指南](docs/INSTALL.md) · [优化记录](CHANGELOG_OPTIMIZATIONS.md)
 

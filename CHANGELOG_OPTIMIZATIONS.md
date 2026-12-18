@@ -1,6 +1,6 @@
 # PixelOS 17 · 小米 6 优化记录
 
-设备为 sagit，MSM8998、Adreno 540、6 GB RAM。macOS 检查覆盖源代码与宿主模拟。2026-12-17 在 WSL2 完成 R8 验收、优化版 `1797490666` 与浏览器修复版 [`1797508722`](DELIVERY_REPORT.md#优化版-1797508722) 构建签名。`1797508722` 直接以公开单包 ZIP 完成保留数据升级、分区读回、Chrome 网页渲染/滚动、沙箱进程验证及两次开机复测，暂无长期续航和游戏帧率数据。不同阶段应整套取用同名标签，并使用同一批 Phase 5 兼容修复。
+设备为 sagit，MSM8998、Adreno 540、6 GB RAM。macOS 检查覆盖源代码与宿主模拟。2026-12-17 至 2026-12-18 在 WSL2 陆续完成 R8 验收、优化版 `1797490666`、浏览器修复版 `1797508722` 以及四大模块全栈改造版 [`1797579833`](DELIVERY_REPORT.md#优化版-1797579833) 构建签名。`1797579833` 直接以公开单包 ZIP 完成保留数据升级、三分区读回、LMKD 实杀、双开关内存扩展开启/回退空间回收与正常重启验证。不同阶段应整套取用同名标签，并使用同一批 Phase 5 兼容修复。
 
 | 检查点 | 分支 | 新增内容 |
 | --- | --- | --- |
@@ -73,6 +73,28 @@
 - top-app 可用 0–7，后台组、system-background 和 restricted 与小核掩码取交集。GMS 在这些组内时随组限制，前台、导航和通话等不强迁。共享小核时钟无法给单一后台任务硬锁低频。用户态保留原始值和过渡状态，退出时尊重其他控制者的后续更改。
 - 可选免打扰默认关闭。开启后抑制普通应用提示音、振动与悬浮横幅，保留来电、闹钟、系统、紧急、全屏与前台服务类通知。保持用户原有全局勿扰设置。Wi-Fi 低延迟由系统请求并归因给游戏 UID，实际效果受驱动与系统策略影响。
 - 识别后台 dexopt、Play 服务和商店的部分更新维护 Job。保留前台服务及更高偏好、用户发起和加急任务。组件名混淆或由其他调度器启动的更新可能不受此规则影响。退出后由原调度器重新评估，不停用 Play 服务或推送通道。
+
+### 优化版 1797579833：95°C 近无温控、Plan B 调度/IO、LMKD `RssAnon` 修复与 0 ZRAM / 独立双扩展
+
+控制仓 [4741300](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/47413000f563fd94834dcd6347ba1549c003c425) 与 [ee5554a](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/ee5554ae53543419a6147ce9f1948b4b28b3e4aa) 落齐 22 份优化补丁（合计 40 份 Phase 5 补丁，`series_sha256` 为 `daa24b44f55233237902984b40e5b5f4f3e8c295b4a49cd8e9c7694afa9cfb65`），完整改造四大模块并保留 Adreno V490（`0109`/`0110`/`0113`）、浏览器沙箱修复（`0114`）与 SELinux Enforcing 零回归：
+
+1. **模块 1 · 近无温控 + 电池充电保护（`0115` / `0116` / `0117`）**：
+   - `0116` 在 `init.target.rc` 中给小米闭源加密 `vendor.thermal-engine` 增加 `disabled`（保留二进制与加密配置仅供 `on charger` 关机充电使用），根治原厂温控在主板 `xo_therm` 42–45°C 时拔掉 CPU6/7 并把 GPU 腰斩至 414 MHz 的问题。
+   - `0115` 将内核 `msm_thermal` 隐性拔核与高温限频阈值从 70°C 提至 105°C，同时绝对保留 115°C TSENS 硬件复位与 PMIC BCL。
+   - `0117` 升级开源 C++ 守护进程 `sagit-thermal`（与 `sagit_thermal_vote` 遵循 `min(thermal, game)` 温控优先仲裁）：95°C 以下不对 CPU/GPU 做任何限频（2.4576 GHz / 710 MHz）且彻底不拔核；95 / 100 / 105°C 阶梯防烧（5°C 降温滞回 + 传感器异常 fail-closed）；同步持续监控电池温度与主板 `xo_therm`，写入 `/sys/class/power_supply/battery/system_temp_level`（0..6 档滞回限流）保护老电池防鼓包，并补齐最小必要 `vendor_sagit_thermal.te` 权限。
+2. **模块 2 · Plan B 源码级调度、UFS 2.1 I/O 与渲染/ART 优化（`0111` / `0118` / `0119` / `0120` / `0121`）**：
+   - `0118` 开启内核 `CONFIG_DEFAULT_DEADLINE=y` 并默认关闭 `adreno_idler`（`adreno_idler_active=false`）。
+   - `0111` 在 PELT SPC 升频基础上，于 HMP 选核路径接通 `schedtune.prefer_idle`，优先将前台线程派往空闲核或大核簇。
+   - `0119` 清理 QTI `perf-hal-1-0` 对 `CORE_CTL_MIN_CPU`、`SCHED_UPMIGRATE` 等节点的释放回写，杜绝多方抢权覆盖。
+   - `0120` 落地开机基准参数：先上线 CPU4–7 再设 `core_ctl` `4/4/enable=0`；HMP `65/45`、`85/65`、`sched_init_task_load=30`；双簇 `schedutil` `up=500`、`down=20000/30000`、`iowait_boost_enable=1`；双簇触摸加速 `0:1401600 4:1574400` 持续 `120ms`；`top-app` `schedtune.boost=10` + `prefer_idle=1`；`cpuset` `foreground`/`top-app`/`camera-daemon=0-7`，后台严格锁小核 `0-1`/`0-3`；全 6 个 UFS LUN（`sd[a-f]`）切换 `deadline` + `read_ahead_kb=128` + `nr_requests=64` + `rq_affinity=2`，`dm-*` 预读收窄至 `128`；关闭窗口级实时高斯模糊，采用 `debug.hwui.renderer=skiagl` 与 ART `8/6/4` 线程加速。
+   - `0121` 将 `sagit-game` 与 `powerhint.json` 升级为 Plan B 三档动态策略（`daily` / `balanced` / `performance`），退出游戏自动完整恢复 `daily` 基准。
+3. **模块 3 · LMKD 零击杀根治 + 默认 0 ZRAM + 独立内存压缩/加密闪存扩展（`0101`–`0106` / `0122`）**：
+   - **LMKD 根治**：`0122` 将 Linux 4.5+ 的 `/proc/<pid>/status` `RssAnon:` / `RssFile:` / `RssShmem:` 反向移植到 4.4.302，修复 Android 17 `lmkd` 在读取不到 `RssAnon:` 时对所有进程判定 `rss=0` 导致“唤醒数千次却 0 击杀”的根本原因；同步在开机无条件设置 `vm.min_free_kbytes=16384`、`vm.extra_free_kbytes=81920`（`/proc/zoneinfo` 高水位由 ~50 MB 抬升至 ~114.5 MiB）并收紧 PSI LMKD 阈值（`psi_partial_stall_ms=70`、`psi_complete_stall_ms=250`、`thrashing_limit=50`、`kill_heaviest_task=true`）。
+   - **默认 0 ZRAM + 独立双开关**：默认 `SwapTotal = 0 kB`、`vm.swappiness = 0`。`0101`–`0106` 重构为两项独立重启生效设置：
+     - **内存压缩（ZRAM）**（`persist.sys.sagit.zram_gb`：`0 / 2 / 4 / 6`）：纯内存 LZ4 压缩，`prio=100`，不写闪存；
+     - **闪存扩展**（`persist.sys.sagit.flash_swap_gb`：`0 / 2 / 4 / 6 / 8`）：要求 `/data/per_boot` 至少保留“所选容量 + 4 GiB”空间，创建并立即 `unlink` 每启动独立 fscrypt AES-256-XTS 加密文件，通过加固 `loop` 路径（`0101`：`WQ_MEM_RECLAIM` + `memalloc_noio_save` + 8 GiB 上限 + 密钥存活校验）以 `prio=10` 挂载（无 discard），`0104` 适配 `max_part=7` 的偏移次设备号与 `ueventd` 等待。两者可独立或叠加生效，关闭重启后自动彻底回收空间。
+   - 动态 VM 参数自动联动：无交换 `swappiness=0 / vfs=100`；仅 ZRAM `swappiness=60 / vfs=50`；含闪存扩展 `swappiness=35 / vfs=50`；`sagit-game-compact` 在 0 ZRAM 或启用闪存扩展时安全跳过，避免强刷匿名页到 UFS。
+4. **实机验证**：直接刷入公开单包 `PixelOS_sagit-17.0-tuned.zip`（`2,134,152,538` 字节，40 份补丁），详见[交付报告 · 优化版 1797579833](DELIVERY_REPORT.md#优化版-1797579833)。
 
 ### 优化版 1797508722：修复原生应用 zygote 浏览器黑屏
 
