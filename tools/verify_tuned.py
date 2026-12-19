@@ -9,6 +9,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
+import check_audio_mmap
 import check_bg_reclaim
 import check_camera_plan1
 import check_charging_bypass
@@ -243,7 +244,7 @@ def memory_expansion(kernel, env):
         root = Path(temp)
         rc = "rootdir/etc/init.target.rc"
         pb = "rootdir/bin/init.qcom.post_boot.sh"
-        for path in (rc, "vendor.prop", pb):
+        for path in (rc, "vendor.prop", pb, "configs/audio/audio_policy_configuration.xml"):
             (root / path).parent.mkdir(exist_ok=True, parents=True)
             (root / path).write_bytes(subprocess.check_output(
                 ["git", "-C", COMMON, "show", common_head + ":" + path]))
@@ -253,6 +254,7 @@ def memory_expansion(kernel, env):
             directory / "0116-sagit-thermal-engine-isolation.patch",
             directory / "0120-sagit-scheduling-io-and-render.patch",
             directory / "0132-msm8998-camera-isp-quality.patch",
+            directory / "0138-msm8998-disable-broken-aaudio-mmap.patch",
         ]
         for p in common_stack:
             run("git", "apply", "--whitespace=error-all", p, cwd=root)
@@ -418,11 +420,12 @@ def memory_expansion(kernel, env):
                 "incomplete qcacld allocated MAC release patch")
         for name_k in reversed(k_patches):
             run("git", "apply", "--reverse", directory / name_k, cwd=kr)
-    # Verify patched SEPolicy (0117 + 0121 + 0134), charging UBSan, camera Plan 1, and Geek UI.
+    # Verify patched SEPolicy (0117 + 0121 + 0134), charging UBSan, camera Plan 1, Geek UI, and AAudio MMAP.
     check_charging_bypass.check(directory, entries)
     check_camera_plan1.check(directory, entries)
     check_geek_ui.check(directory)
-    print("Tuned Phase 5 thermal, charging, camera, scheduling, VM, Geek UI, and SEPolicy overlays passed.")
+    check_audio_mmap.check(directory, entries)
+    print("Tuned Phase 5 thermal, charging, camera, audio, scheduling, VM, Geek UI, and SEPolicy overlays passed.")
     check_updater.check(directory, entries)
     run(sys.executable, "-B", checks / "check.py")
     run(sys.executable, "-B", checks / "check_memory_settings.py")

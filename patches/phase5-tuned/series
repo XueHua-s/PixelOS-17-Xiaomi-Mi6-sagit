@@ -36,3 +36,4 @@ device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0134-sagit-charging
 frameworks/base 1d1b7f8bdd3b157764b41d3ae7f2dd3746ee4189 0135-framework-frozen-zram-reclaim.patch
 system/memory/lmkd c3601e823bd07c9c190f67e2f9bc7486e4978328 0136-lmkd-frozen-zram-reclaim.patch
 device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0137-sagit-geek-suite-ui.patch
+device/xiaomi/msm8998-common bb6c98e2f1348c45efe3234f1d0caf1fd469d80e 0138-msm8998-disable-broken-aaudio-mmap.patch

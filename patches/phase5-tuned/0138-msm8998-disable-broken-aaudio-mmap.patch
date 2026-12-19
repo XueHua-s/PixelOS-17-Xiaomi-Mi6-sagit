@@ -1,0 +1,133 @@
+From 81aa42abaaeb3835e953f89c47992a50ae1300f7 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Sun, 20 Dec 2026 05:25:00 +0800
+Subject: [PATCH] msm8998-common: disable broken AAudio MMAP so low-latency
+ games fall back to FastMixer
+
+Live diagnostics on Xiaomi Mi 6 (sagit) running Tencent QQ Speed
+(com.tencent.tmgp.speedmobile, Wwise/Oboe AAudio USAGE_GAME
+PERF_LOW_LATENCY EXCLUSIVE) proved why modern Android games lose all
+audio while music/MediaPlayer apps work normally:
+
+- vendor.prop sets aaudio.mmap_policy=2 and aaudio.mmap_exclusive_policy=2
+  (AAUDIO_POLICY_AUTO), and audio_policy_configuration.xml advertises
+  mmap_no_irq_out / mmap_no_irq_in (PCM device 33 / MultiMedia16).
+- sagit's Oreo-era mixer_paths_tasha.xml has zero mmap-playback* or
+  mmap-record* mixer paths.
+- AAudioStreamBuilder_openStream() succeeds on PCM device 33 and returns
+  AAUDIO_OK, so AAudio's open-failure fallback to Legacy AudioTrack
+  (AudioStreamBuilder.cpp) never triggers.
+- AAudioStream_requestStart() then fails every time with -899
+  (AAUDIO_ERROR_DISCONNECTED) because audio_route cannot find
+  'mmap-playback speaker', MMAP pcm_start fails (ret -1 / -ENODATA),
+  and out_set_mmap_volume fails (q6asm paramid 0x10bff rc -131), trapping
+  the game audio engine in an infinite open/start/disconnect retry loop.
+
+Set aaudio.mmap_policy=1 and aaudio.mmap_exclusive_policy=1
+(AAUDIO_POLICY_NEVER per AAudio.h) and remove the broken mmap_no_irq_out
+and mmap_no_irq_in mixPorts and routes so AudioPolicyManager never
+advertises broken MMAP profiles (even if an API 36+ app overrides the
+client policy). AAudio low-latency game streams cleanly route through
+AudioStreamLegacy -> AudioTrack (AUDIO_OUTPUT_FLAG_FAST) on primary
+output (MultiMedia5, 48 kHz, 192-frame HAL burst, ~21 ms FastMixer
+latency) across speaker, USB-C, wired headphones, Bluetooth, and mic.
+
+SurfaceFlinger phase offsets, LMK, and camera ISP properties remain
+untouched.
+---
+ configs/audio/audio_policy_configuration.xml | 31 +++++++-------------
+ vendor.prop                                  |  4 +--
+ 2 files changed, 12 insertions(+), 23 deletions(-)
+
+diff --git a/configs/audio/audio_policy_configuration.xml b/configs/audio/audio_policy_configuration.xml
+index b2a9caffb5df9b06d3f6ca504ceaa95c8f125025..9273777c54a86f3f075943d4ab097b886959e061 100644
+--- a/configs/audio/audio_policy_configuration.xml
++++ b/configs/audio/audio_policy_configuration.xml
+@@ -67,10 +67,6 @@
+                     <profile name="" format="AUDIO_FORMAT_PCM_16_BIT"
+                              samplingRates="48000" channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>
+                 </mixPort>
+-                <mixPort name="mmap_no_irq_out" role="source" flags="AUDIO_OUTPUT_FLAG_DIRECT|AUDIO_OUTPUT_FLAG_MMAP_NOIRQ">
+-                    <profile name="" format="AUDIO_FORMAT_PCM_16_BIT"
+-                             samplingRates="48000" channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>
+-                </mixPort>
+                 <mixPort name="deep_buffer" role="source"
+                         flags="AUDIO_OUTPUT_FLAG_DEEP_BUFFER">
+                     <profile name="" format="AUDIO_FORMAT_PCM_16_BIT"
+@@ -175,11 +171,6 @@
+                     <profile name="" format="AUDIO_FORMAT_PCM_16_BIT"
+                              samplingRates="8000,16000,48000" channelMasks="AUDIO_CHANNEL_IN_MONO,AUDIO_CHANNEL_IN_STEREO"/>
+                 </mixPort>
+-                <mixPort name="mmap_no_irq_in" role="sink" flags="AUDIO_INPUT_FLAG_MMAP_NOIRQ">
+-                    <profile name="" format="AUDIO_FORMAT_PCM_16_BIT"
+-                             samplingRates="8000,11025,12000,16000,22050,24000,32000,44100,48000"
+-                             channelMasks="AUDIO_CHANNEL_IN_MONO,AUDIO_CHANNEL_IN_STEREO,AUDIO_CHANNEL_IN_FRONT_BACK,AUDIO_CHANNEL_INDEX_MASK_3"/>
+-                </mixPort>
+                 <mixPort name="hifi_input" role="sink" />
+             </mixPorts>
+ 
+@@ -271,29 +262,29 @@
+             <!-- route declaration, i.e. list all available sources for a given sink -->
+             <routes>
+                 <route type="mix" sink="Earpiece"
+-                       sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,voip_rx,mmap_no_irq_out"/>
++                       sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,voip_rx"/>
+                 <route type="mix" sink="Speaker"
+-                       sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,voip_rx,mmap_no_irq_out"/>
++                       sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,voip_rx"/>
+                 <route type="mix" sink="Wired Headset"
+-                       sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,dsd_compress_passthrough,voip_rx,mmap_no_irq_out"/>
++                       sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,dsd_compress_passthrough,voip_rx"/>
+                 <route type="mix" sink="Wired Headphones"
+-                       sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,dsd_compress_passthrough,voip_rx,mmap_no_irq_out"/>
++                       sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,dsd_compress_passthrough,voip_rx"/>
+                 <route type="mix" sink="Line"
+-                       sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,dsd_compress_passthrough,voip_rx,mmap_no_irq_out"/>
++                       sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,dsd_compress_passthrough,voip_rx"/>
+                 <route type="mix" sink="HDMI"
+                        sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,compress_passthrough"/>
+                 <route type="mix" sink="Proxy"
+                        sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload"/>
+                 <route type="mix" sink="BT SCO"
+-                       sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,voip_rx,mmap_no_irq_out"/>
++                       sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,voip_rx"/>
+                 <route type="mix" sink="BT SCO Headset"
+-                       sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,voip_rx,mmap_no_irq_out"/>
++                       sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,voip_rx"/>
+                 <route type="mix" sink="BT SCO Car Kit"
+-                       sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,voip_rx,mmap_no_irq_out"/>
++                       sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,voip_rx"/>
+                 <route type="mix" sink="USB Device Out"
+-                       sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,voip_rx,mmap_no_irq_out,hifi_playback"/>
++                       sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,voip_rx,hifi_playback"/>
+                 <route type="mix" sink="USB Headset Out"
+-                       sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,voip_rx,mmap_no_irq_out,hifi_playback"/>
++                       sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,voip_rx,hifi_playback"/>
+                 <route type="mix" sink="Telephony Tx"
+                        sources="voice_tx"/>
+                 <route type="mix" sink="voice_rx"
+@@ -302,8 +293,6 @@
+                        sources="Built-In Mic,Built-In Back Mic,Wired Headset Mic,BT SCO Headset Mic,USB Device In,USB Headset In,Telephony Rx"/>
+                 <route type="mix" sink="record_24"
+                        sources="Built-In Mic,Built-In Back Mic,Wired Headset Mic"/>
+-                <route type="mix" sink="mmap_no_irq_in"
+-                       sources="Built-In Mic,Built-In Back Mic,Wired Headset Mic,USB Device In,USB Headset In"/>
+                 <route type="mix" sink="hifi_input" sources="USB Device In,USB Headset In" />
+             </routes>
+ 
+diff --git a/vendor.prop b/vendor.prop
+index d62526a9f9848050d68861375968daeb06f4651f..a7f67443a2f569bc138f71b4bafc0d9289f42d51 100644
+--- a/vendor.prop
++++ b/vendor.prop
+@@ -1,7 +1,7 @@
+ # Audio
+ aaudio.hw_burst_min_usec=2000
+-aaudio.mmap_exclusive_policy=2
+-aaudio.mmap_policy=2
++aaudio.mmap_exclusive_policy=1
++aaudio.mmap_policy=1
+ af.fast_track_multiplier=2
+ audio.deep_buffer.media=true
+ audio.offload.min.duration.secs=15
+
+base-commit: bb6c98e2f1348c45efe3234f1d0caf1fd469d80e
