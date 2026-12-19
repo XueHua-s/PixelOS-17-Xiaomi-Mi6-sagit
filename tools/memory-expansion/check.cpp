@@ -46,55 +46,31 @@ void check_header(const std::array<uint8_t, 4096>& h, int64_t bytes) {
 }
 
 void defaults_and_gates() {
-    start("default unset props on 6 GB RAM -> 4G ZRAM + 2G flash");
-    m.mem_total_kib = 5859308;
-    m.expected_flash_bytes = 2 * GiB;
-    m.before = 6ULL * GiB / 4096;
-    m.after = 4ULL * GiB / 4096;
-    auto entries = baseline();
-    CHECK(invoke(entries));
-    CHECK(m.zram_swapped && m.flash_swapped && m.swapons.size() == 2);
-    CHECK(m.disk == std::to_string(4 * GiB) + "\n" && m.extra_free == "81920");
-    CHECK(m.props.at(zram_status) == "4");
-    CHECK(m.props.at(flash_status) == "active_2g");
-    CHECK(m.props.at(legacy_status) == "active");
-    CHECK(m.count("read-meminfo") == 1);
-
-    start("default unset props on 8 GB RAM -> 4G ZRAM + 2G flash");
-    m.mem_total_kib = 7864320;
-    m.expected_flash_bytes = 2 * GiB;
-    m.before = 6ULL * GiB / 4096;
-    entries = baseline();
-    CHECK(invoke(entries));
-    CHECK(m.props.at(zram_status) == "4" && m.props.at(flash_status) == "active_2g");
-
-    for (uint64_t ram_kib : {UINT64_C(3824640), UINT64_C(4) * 1024 * 1024}) {
-        start("default unset props on 4 GB RAM -> 2G ZRAM + 2G flash");
+    for (uint64_t ram_kib : {UINT64_C(3824640), UINT64_C(4) * 1024 * 1024,
+                             UINT64_C(5859308), UINT64_C(7864320)}) {
+        start("default unset props on " + std::to_string(ram_kib) + " KiB RAM -> 2G ZRAM + 2G flash");
         m.mem_total_kib = ram_kib;
         m.expected_flash_bytes = 2 * GiB;
         m.before = 6ULL * GiB / 4096;
-        entries = baseline();
+        m.after = 4ULL * GiB / 4096;
+        auto entries = baseline();
         CHECK(invoke(entries));
-        CHECK(m.zram_swapped && m.flash_swapped);
-        CHECK(m.disk == std::to_string(2 * GiB) + "\n");
-        CHECK(m.props.at(zram_status) == "2" && m.props.at(flash_status) == "active_2g");
+        CHECK(m.zram_swapped && m.flash_swapped && m.swapons.size() == 2);
+        CHECK(m.disk == std::to_string(2 * GiB) + "\n" && m.extra_free == "81920");
+        CHECK(m.props.at(zram_status) == "2");
+        CHECK(m.props.at(flash_status) == "active_2g");
+        CHECK(m.props.at(legacy_status) == "active");
+        CHECK(!m.count("read-meminfo"));
     }
 
-    start("unreadable /proc/meminfo falls back to 2G ZRAM + 2G flash", {"read-meminfo"});
-    m.expected_flash_bytes = 2 * GiB;
-    m.before = 6ULL * GiB / 4096;
-    entries = baseline();
-    CHECK(invoke(entries));
-    CHECK(m.props.at(zram_status) == "2" && m.props.at(flash_status) == "active_2g");
-
-    start("default unset props with <6 GiB free keeps 4G ZRAM + flash low_space");
+    start("default unset props with <6 GiB free keeps 2G ZRAM + flash low_space");
     m.mem_total_kib = 5859308;
     m.expected_flash_bytes = 2 * GiB;
     m.before = 6ULL * GiB / 4096 - 1;
-    entries = baseline();
+    auto entries = baseline();
     CHECK(invoke(entries));
     CHECK(m.zram_swapped && !m.flash_swapped && m.swapons.size() == 1);
-    CHECK(m.props.at(zram_status) == "4" && m.props.at(flash_status) == "low_space");
+    CHECK(m.props.at(zram_status) == "2" && m.props.at(flash_status) == "low_space");
 
     start("explicit 0+0 disables both cleanly");
     m.props[zram_req] = "0";
@@ -108,14 +84,14 @@ void defaults_and_gates() {
     CHECK(m.props.at(legacy_status) == "off");
     CHECK(!m.count("open-dir") && !m.count("open-disksize") && !m.count("read-meminfo"));
 
-    start("dirty upgrade ignores legacy memory_expand=1 and uses RAM-tiered defaults");
+    start("dirty upgrade ignores legacy memory_expand=1 and uses unified 2G+2G defaults");
     m.props[legacy_req] = "1";
     m.mem_total_kib = 5859308;
     m.expected_flash_bytes = 2 * GiB;
     m.before = 6ULL * GiB / 4096;
     entries = baseline();
     CHECK(invoke(entries));
-    CHECK(m.props.at(zram_status) == "4" && m.props.at(flash_status) == "active_2g");
+    CHECK(m.props.at(zram_status) == "2" && m.props.at(flash_status) == "active_2g");
 
     for (const char* bad : {"0", "1", "3", "5", "8", "12", "-2", "2 ", "abc"}) {
         start(string("invalid or zero zram fails closed: ") + bad);

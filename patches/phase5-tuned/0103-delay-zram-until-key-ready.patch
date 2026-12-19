@@ -58,7 +58,7 @@ index 20436a22c47086d3dc79b63d56217ad2bf4945a4..40589b017a0a4a321f73f2914ce3635f
 +        printf '%s\n' 35 > /proc/sys/vm/swappiness
 +        printf '%s\n' 50 > /proc/sys/vm/vfs_cache_pressure
 +    elif [ "$has_zram" -eq 1 ]; then
-+        printf '%s\n' 60 > /proc/sys/vm/swappiness
++        printf '%s\n' 35 > /proc/sys/vm/swappiness
 +        printf '%s\n' 50 > /proc/sys/vm/vfs_cache_pressure
 +    else
 +        printf '%s\n' 0 > /proc/sys/vm/swappiness

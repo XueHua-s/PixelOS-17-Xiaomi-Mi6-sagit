@@ -20,6 +20,11 @@ from wsl2 import ext4
 from wsl_release import verify_signature
 
 GAME = "/system/product/priv-app/SagitGameMode/SagitGameMode.apk"
+UPDATER = "/system/system_ext/priv-app/Updater/Updater.apk"
+TUNED_ADDED = {
+    GAME: "org.lineageos.sagit.gamemode",
+    UPDATER: "net.pixelos.ota",
+}
 SIGNER = re.compile(
     r"(?:V[123](?:\.\d+)? )?Signer(?: #\d+)?:?(?: \(minSdkVersion=\d+, maxSdkVersion=\d+\))?"
     r" certificate SHA-256 digest: [0-9a-f]{64}"
@@ -61,8 +66,9 @@ def packages(product):
 
 
 def inventory(previous, current):
-    require(GAME not in previous and current == previous | {GAME},
-            f"升级包清单变化待审查 {sorted((previous | {GAME}) ^ current)}")
+    added = set(TUNED_ADDED)
+    require(not (added & previous) and current == previous | added,
+            f"升级包清单变化待审查 {sorted((previous | added) ^ current)}")
     return sorted(current)
 
 
@@ -136,8 +142,8 @@ def compare(work, old_id, new_id):
             with TemporaryDirectory(dir=tmp) as folder:
                 here = Path(folder)
                 new = identity(host, tmp / "tuned", name, here / "new")
-                if name == GAME:
-                    require(new[0][0] == "org.lineageos.sagit.gamemode", "游戏包名异常")
+                if name in TUNED_ADDED:
+                    require(new[0][0] == TUNED_ADDED[name], f"新增系统应用包名异常 {name}: {new[0][0]}")
                 else:
                     old = identity(host, tmp / "baseline", name, here / "old")
                     require(new == old, f"包名、版本、共享 UID 或签名变化 {name}")
@@ -145,7 +151,8 @@ def compare(work, old_id, new_id):
         with ThreadPoolExecutor(max_workers=4) as pool:
             for _ in pool.map(check, names):
                 pass
-    print(f"已比对清单内 {len(names) - 1} 个原有包及新增游戏应用，SDK 37 容器签名与 APEX 公钥检查通过")
+    print(f"已比对清单内 {len(names) - len(TUNED_ADDED)} 个原有包及 {len(TUNED_ADDED)} 个优化版新增应用，"
+          "SDK 37 容器签名与 APEX 公钥检查通过")
 
 
 if __name__ == "__main__":

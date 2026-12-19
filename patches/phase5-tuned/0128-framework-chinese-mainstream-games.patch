@@ -1,0 +1,368 @@
+From 551af86ab58948ce61f4a4f5da14b26370a84445 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Sun, 20 Dec 2026 02:38:44 +0800
+Subject: [PATCH] GameManagerService: recognize mainstream Chinese & channel
+ Android games on sagit
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Add SagitGamePackages as the single source of truth behind
+GameManagerService's game recognition when ro.sagit.game.enabled=true:
+- Honor legacy android:isGame="true" (FLAG_IS_GAME).
+- Recognize mainstream Chinese & global games across Tencent (including
+  com.tencent.tmgp.* Tencent MyApp / 应用宝 channel builds), NetEase,
+  miHoYo/HoYoverse, Kuro, Hypergryph, PaperGames, Lilith, Bilibili,
+  XD/TapTap, Sunborn, Yostar, Perfect World, Seasun, ChillyRoom, etc.
+- Explicitly exclude non-game social/store/community packages (WeChat,
+  QQ, MyApp, NetEase Cloud Music, HoYoLAB/Hyperion, Skland, etc.) and
+  system apps without CATEGORY_GAME.
+- Keep non-sagit behavior strictly unchanged (CATEGORY_GAME only).
+---
+ .../server/app/GameManagerService.java        |   8 +-
+ .../android/server/app/SagitGamePackages.java | 297 ++++++++++++++++++
+ 2 files changed, 301 insertions(+), 4 deletions(-)
+ create mode 100644 services/core/java/com/android/server/app/SagitGamePackages.java
+
+diff --git a/services/core/java/com/android/server/app/GameManagerService.java b/services/core/java/com/android/server/app/GameManagerService.java
+index 014f580..a588aa1 100644
+--- a/services/core/java/com/android/server/app/GameManagerService.java
++++ b/services/core/java/com/android/server/app/GameManagerService.java
+@@ -1052,7 +1052,7 @@ public final class GameManagerService extends IGameManagerService.Stub {
+         try {
+             final ApplicationInfo applicationInfo = mPackageManager
+                     .getApplicationInfoAsUser(packageName, PackageManager.MATCH_ALL, userId);
+-            return applicationInfo.category == ApplicationInfo.CATEGORY_GAME;
++            return SagitGamePackages.isRecognizedGame(applicationInfo, SAGIT);
+         } catch (PackageManager.NameNotFoundException e) {
+             return false;
+         }
+@@ -2023,8 +2023,8 @@ public final class GameManagerService extends IGameManagerService.Stub {
+     private String[] getInstalledGamePackageNames(@UserIdInt int userId) {
+         final List<PackageInfo> packages =
+                 mPackageManager.getInstalledPackagesAsUser(0, userId);
+-        return packages.stream().filter(e -> e.applicationInfo != null && e.applicationInfo.category
+-                        == ApplicationInfo.CATEGORY_GAME)
++        return packages.stream()
++                .filter(e -> SagitGamePackages.isRecognizedGame(e.applicationInfo, SAGIT))
+                 .map(e -> e.packageName)
+                 .toArray(String[]::new);
+     }
+@@ -2080,7 +2080,7 @@ public final class GameManagerService extends IGameManagerService.Stub {
+                         final ApplicationInfo applicationInfo = mPackageManager
+                                 .getApplicationInfoAsUser(
+                                         packageName, PackageManager.MATCH_ALL, userId);
+-                        if (applicationInfo.category != ApplicationInfo.CATEGORY_GAME) {
++                        if (!SagitGamePackages.isRecognizedGame(applicationInfo, SAGIT)) {
+                             return;
+                         }
+                     } catch (NameNotFoundException e) {
+diff --git a/services/core/java/com/android/server/app/SagitGamePackages.java b/services/core/java/com/android/server/app/SagitGamePackages.java
+new file mode 100644
+index 0000000..c3c1ab9
+--- /dev/null
++++ b/services/core/java/com/android/server/app/SagitGamePackages.java
+@@ -0,0 +1,298 @@
++// SPDX-License-Identifier: Apache-2.0
++package com.android.server.app;
++
++import android.content.pm.ApplicationInfo;
++
++import java.util.Locale;
++import java.util.Set;
++
++/**
++ * Single source of truth for sagit game-package recognition inside GameManagerService.
++ *
++ * <p>Many Chinese Android games—especially Tencent MyApp (应用宝) and multi-channel builds—omit
++ * {@link ApplicationInfo#CATEGORY_GAME} (API 26+). When sagit game mode is enabled, recognize
++ * legacy {@code android:isGame="true"} flags plus mainstream domestic and global game packages
++ * while explicitly excluding non-game companion, social, and app-store packages.
++ */
++final class SagitGamePackages {
++    private SagitGamePackages() {}
++
++    // Non-game companion, store, social, and media packages that must never match.
++    private static final Set<String> EXCLUDED_PACKAGES = Set.of(
++            "com.tencent.mm",
++            "com.tencent.mobileqq",
++            "com.tencent.android.qqdownloader",
++            "com.tencent.gamehelper.smoba",
++            "com.tencent.gamehelper.pg",
++            "com.tencent.qt.qtl",
++            "com.tencent.qt.sns",
++            "com.tencent.qqmusic",
++            "com.tencent.qqlive",
++            "com.tencent.wework",
++            "com.tencent.mtt",
++            "com.tencent.docs",
++            "com.tencent.wemeet.app",
++            "com.tencent.news",
++            "com.mihoyo.hyperion",
++            "com.mihoyo.hoyolab",
++            "com.hoyoverse.hoyolab",
++            "com.netease.cloudmusic",
++            "com.netease.gl",
++            "com.netease.mail",
++            "com.netease.mobimail",
++            "com.netease.dict",
++            "com.netease.newsreader.activity",
++            "com.netease.yanxuan",
++            "com.netease.open",
++            "com.netease.vopen",
++            "com.kurogame.kjq",
++            "com.hypergryph.skland",
++            "com.m4399.gamecenter",
++            "com.taptap",
++            "com.taptap.global",
++            "tv.danmaku.bili",
++            "com.bilibili.app.in",
++            "com.bilibili.comic",
++            "com.bilibili.studio"
++    );
++
++    // Game-only publisher / channel namespaces (after EXCLUDED_PACKAGES check).
++    private static final String[] GAME_NAMESPACES = {
++            // Tencent Mobile Games Platform & Tencent MyApp (应用宝) channel games
++            "com.tencent.tmgp.",
++            "com.qqgame.",
++            "com.proximabeta.",
++            "com.levelinfinite.",
++            "com.garena.game.",
++            "com.riotgames.league.",
++            "com.riotgames.valorant.",
++            // miHoYo / HoYoverse
++            "com.mihoyo.cloudgames.",
++            "com.hoyoverse.",
++            // Domestic mainstream studios & publishers
++            "com.kurogame.",
++            "com.hypergryph.",
++            "com.papegames.",
++            "com.infoldgames.",
++            "com.lilithgame.",
++            "com.lilithgames.",
++            "com.sunborn.",
++            "com.yostar.",
++            "com.yostarcn.",
++            "com.yostarjp.",
++            "com.yo_star.",
++            "com.chillyroom.",
++            "com.zlongame.",
++            "com.zulong.",
++            "com.pwrd.",
++            "com.wanmei.",
++            "com.hotta.",
++            "com.ztgame.",
++            "com.leiting.",
++            "com.gbits.",
++            "com.moonton.",
++            "com.seasun.",
++            "com.xishanju.",
++            "com.qookkagame.",
++            "com.aligames.",
++            "com.lingxi.",
++            "com.m4399.",
++            "com.idreamsky.",
++            "com.yoka.",
++            "com.catfoodstudio.",
++            // Global game-only publishers
++            "com.supercell.",
++            "com.gameloft.",
++            "com.ubisoft.",
++            "com.rockstargames.",
++            "com.ea.gp.",
++            "com.ea.game.",
++            "com.bandainamcoent.",
++            "com.square_enix.",
++            "com.cygames.",
++            "com.habby.",
++            "com.nekki.",
++            "com.rayark.",
++            "com.playdigious.",
++            "com.feralinteractive.",
++            "com.devsisters.",
++            "com.krafton.",
++            "com.pubg.",
++            "com.blizzard.",
++            "com.miniclip.",
++            "com.rovio.",
++            "com.halfbrick.",
++            "com.smilegate.",
++            "com.pearlabyss.",
++            "com.shiftup.",
++            "com.playrix.",
++            "com.nianticlabs."
++    };
++
++    // Game roots matched as exact package or <root>.<channel> (官服/B服/华为/小米/OPPO/vivo/九游等).
++    private static final String[] GAME_ROOTS = {
++            // Tencent non-tmgp titles
++            "com.tencent.jkchess",
++            "com.tencent.lolm",
++            "com.tencent.mf.uam",
++            "com.tencent.kihan",
++            "com.tencent.letsgo",
++            "com.tencent.nfsm",
++            "com.tencent.toaa",
++            "com.tencent.ig",
++            "com.tencent.iglite",
++            "com.tencent.peng",
++            "com.tencent.pao",
++            "com.tencent.feiji",
++            "com.tencent.fifamobile",
++            "com.tencent.nbagametime",
++            "com.tencent.wefire",
++            "com.tencent.cldts",
++            "com.tencent.af",
++            "com.tencent.ace",
++            "com.tencent.qqgame",
++            "com.tencent.shihun",
++            "com.tencent.shootgame",
++            "com.tencent.qqlove",
++            // miHoYo titles (all regions & channels)
++            "com.mihoyo.yuanshen",
++            "com.mihoyo.yuanshencb",
++            "com.mihoyo.ys",
++            "com.mihoyo.genshinimpact",
++            "com.mihoyo.hkrpg",
++            "com.mihoyo.hkrpgcb",
++            "com.mihoyo.nap",
++            "com.mihoyo.bh3",
++            "com.mihoyo.bh3oversea",
++            "com.mihoyo.bh3global",
++            "com.mihoyo.bh3tw",
++            "com.mihoyo.bh3rd",
++            "com.mihoyo.enterprise.ngbh3",
++            "com.mihoyo.bh2",
++            "com.mihoyo.wd",
++            // NetEase titles (all regions & channels)
++            "com.netease.party",
++            "com.netease.dwrg",
++            "com.netease.onmyoji",
++            "com.netease.moba",
++            "com.netease.l22",
++            "com.netease.nshm",
++            "com.netease.yyslscn",
++            "com.netease.x19",
++            "com.netease.sky",
++            "com.netease.mhxyhtb",
++            "com.netease.my",
++            "com.netease.dhxy",
++            "com.netease.stzb",
++            "com.netease.mrzh",
++            "com.netease.mrzhna",
++            "com.netease.racerna",
++            "com.netease.aceracer",
++            "com.netease.dfjs",
++            "com.netease.qnyh",
++            "com.netease.hyxd",
++            "com.netease.ko",
++            "com.netease.ma84",
++            "com.netease.wyclx",
++            "com.netease.tom",
++            "com.netease.allstar",
++            "com.netease.qrzd",
++            "com.netease.pes",
++            "com.netease.yhtj",
++            "com.netease.qrsj",
++            "com.netease.h75na",
++            "com.netease.idv",
++            "com.netease.l10",
++            "com.netease.l14",
++            "com.netease.g67",
++            "com.netease.g78",
++            "com.netease.g93",
++            "com.netease.g104",
++            "com.netease.g108",
++            "com.netease.wotb",
++            "com.netease.eve",
++            "com.netease.tx",
++            "com.netease.ldxy",
++            "com.netease.h55",
++            "com.netease.jddsaef",
++            "com.netease.lglr",
++            "com.netease.mc",
++            // Bilibili / XD / Nuverse / domestic & global mainstream titles
++            "com.bilibili.azurlane",
++            "com.bilibili.fatego",
++            "com.bilibili.priconne",
++            "com.bilibili.deadcells",
++            "com.bilibili.warmsnow",
++            "com.bilibili.heaven",
++            "com.bilibili.sgmj",
++            "com.bilibili.star",
++            "com.bilibili.blhx",
++            "com.xd.xdt",
++            "com.xd.ssgp",
++            "com.xd.terraria",
++            "com.xd.tl",
++            "com.xd.t3",
++            "com.xd.ro",
++            "com.xd.swordofconvallaria",
++            "com.sofunny.sausage",
++            "com.hermes.j1game",
++            "com.hermes.h1game",
++            "com.hermes.p6game",
++            "com.mobile.legends",
++            "com.bytedance.game",
++            "com.shenlan.m.reverse1999",
++            "com.bluepoch.m.en.reverse1999",
++            "com.dragonli.projectsnow",
++            "com.kingsoft.jx3m",
++            "com.happyelements.androidanimal",
++            "com.bf.sgs",
++            "com.minitech.miniworld",
++            "com.wepie.snake",
++            "com.kiloo.subwaysurf",
++            "com.imangi.templerun",
++            "com.imangi.templerun2",
++            "com.popcap.pvz",
++            "com.popcap.pvz2",
++            "com.talkweb.pvz",
++            "com.mojang.minecraftpe",
++            "com.roblox.client",
++            "com.activision.callofduty.shooter",
++            "com.epicgames.fortnite",
++            "com.tgc.sky.android",
++            "com.nexon.bluearchive",
++            "com.pigeongames.phigros",
++            "com.pigeon.phigros",
++            "moe.low.arc",
++            "com.peropero.musedash",
++            "com.innersloth.spacemafia",
++            "com.dts.freefireth",
++            "com.dts.freefiremax",
++            "com.poncle.vampiresurvivors",
++            "com.kleientertainment.dontstarvepocket",
++            "com.robtopx.geometryjump",
++            "com.king.candycrushsaga"
++    };
++
++    static boolean isRecognizedGame(ApplicationInfo info, boolean sagitEnabled) {
++        if (info == null) return false;
++        if (info.category == ApplicationInfo.CATEGORY_GAME) return true;
++        if (!sagitEnabled) return false;
++        if ((info.flags & ApplicationInfo.FLAG_IS_GAME) != 0) return true;
++        if ((info.flags & (ApplicationInfo.FLAG_SYSTEM
++                | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0) return false;
++        return isKnownGamePackage(info.packageName);
++    }
++
++    static boolean isKnownGamePackage(String packageName) {
++        if (packageName == null || packageName.isEmpty()) return false;
++        final String pkg = packageName.toLowerCase(Locale.ROOT);
++        if (EXCLUDED_PACKAGES.contains(pkg)) return false;
++        for (final String ns : GAME_NAMESPACES) {
++            if (pkg.startsWith(ns)) return true;
++        }
++        for (final String root : GAME_ROOTS) {
++            if (pkg.equals(root) || pkg.startsWith(root + ".")) return true;
++        }
++        return false;
++    }
++}
+-- 
+2.50.1 (Apple Git-155)
+
+
+base-commit: 1d1b7f8bdd3b157764b41d3ae7f2dd3746ee4189

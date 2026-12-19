@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 import check_perf
 import check_game
 import check_game_java
+import check_updater
 import prepare_refs
 import check_common as base
 from check_common import ROOT, COMMON, SAGIT, KERNEL, REF, GMS, require, run
@@ -124,12 +125,17 @@ def platform(tree):
     check_perf.logging(tree)
     check_game.check(tree)
     repo = tree / "frameworks/base"
-    patch = ROOT / "patches/phase5-tuned/0108-preserve-active-game-on-profile-stop.patch"
-    run("git", "apply", "--index", "--whitespace=error", patch, cwd=repo)
+    fwb_patches = [
+        ROOT / "patches/phase5-tuned/0108-preserve-active-game-on-profile-stop.patch",
+        ROOT / "patches/phase5-tuned/0128-framework-chinese-mainstream-games.patch",
+    ]
+    for patch in fwb_patches:
+        run("git", "apply", "--index", "--whitespace=error", patch, cwd=repo)
     try:
         check_game_java.check(tree)
     finally:
-        run("git", "apply", "--reverse", "--index", patch, cwd=repo)
+        for patch in reversed(fwb_patches):
+            run("git", "apply", "--reverse", "--index", patch, cwd=repo)
     google = "common/proprietary/product/etc/sysconfig/google.xml"
     orig = ET.parse(REF / base.PROJECTS[GMS] / google).getroot()
     actual = ET.parse(tree / GMS / google).getroot()
@@ -310,7 +316,7 @@ def memory_expansion(kernel, env):
                                    "swappiness": "0", "vfs_cache_pressure": "100"}),
             ("zram", "normal", "/dev/block/zram0 partition 2097148 0 100\n",
              {"min_free_kbytes": "16384", "page-cluster": "0",
-              "swappiness": "60", "vfs_cache_pressure": "50"}),
+              "swappiness": "35", "vfs_cache_pressure": "50"}),
             ("flash", "normal", "/dev/block/loop17 partition 4194300 0 10\n",
              {"min_free_kbytes": "16384", "page-cluster": "0",
               "swappiness": "35", "vfs_cache_pressure": "50"}),
@@ -425,6 +431,7 @@ def memory_expansion(kernel, env):
         finally:
             check_policy.DEVICES = orig_devices
     print("Tuned Phase 5 thermal, scheduling, VM, perf-hal, and SEPolicy overlays passed.")
+    check_updater.check(directory, entries)
     run(sys.executable, "-B", checks / "check.py")
     run(sys.executable, "-B", checks / "check_memory_settings.py")
     run(sys.executable, "-B", checks / "check-zram-writeback.py", kernel,

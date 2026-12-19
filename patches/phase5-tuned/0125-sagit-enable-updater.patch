@@ -1,0 +1,33 @@
+From 1d33e5120c92af26866396a7c7872336424bbbbd Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Sun, 20 Dec 2026 01:45:09 +0800
+Subject: [PATCH] sagit: enable PixelOS Updater and set build type for GitHub
+ OTA
+
+Include the platform-signed privileged Updater app (net.pixelos.ota) in the tuned sagit build and set net.pixelos.build_type=tuned so UpdatesNetworkDataSource passes its fail-closed property check without claiming an official PixelOS CI build.
+---
+ lineage_sagit.mk | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/lineage_sagit.mk b/lineage_sagit.mk
+index feacf6dd505eb646a15d454daab7f186c6c48694..3a26a8f7ef04c33c44ac01ce2eee6c6666bb9737 100644
+--- a/lineage_sagit.mk
++++ b/lineage_sagit.mk
+@@ -54,6 +54,13 @@ PRODUCT_SYSTEM_PROPERTIES += ro.logd.debug_rate=120
+ PRODUCT_SYSTEM_PROPERTIES += ro.sagit.game.enabled=true
+ PRODUCT_SYSTEM_PROPERTIES += ro.sagit.memory_expand.supported=true
+ 
++# Enable PixelOS OTA Updater targeting the sagit GitHub feed.
++PRODUCT_PACKAGES += \
++    Updater
++
++PRODUCT_PRODUCT_PROPERTIES += \
++    net.pixelos.build_type=tuned
++
+ # Inherit from those products. Most specific first.
+ $(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit.mk)
+ $(call inherit-product, $(SRC_TARGET_DIR)/product/full_base_telephony.mk)
+-- 
+2.50.1 (Apple Git-155)
+
+base-commit: 393b24467d6f59b09c8c68d30fc84176fb784ddd

@@ -72,7 +72,7 @@ index 0000000000000000000000000000000000000000..3d264ff4e66741c2118ace247e39281b
 +    <string name="sagit_memory_expansion_need_space">开启 %2$d GB 闪存扩展至少需要 %1$d GiB 可用内部存储空间。</string>
 +    <string name="sagit_memory_expansion_save_failed">无法保存内存扩展设置，请重试。</string>
 +    <string name="sagit_memory_expansion_unavailable">无法读取内存扩展设置，请重新打开“设置”后重试。</string>
-+    <string name="sagit_memory_expansion_footer">默认配置：内存压缩（ZRAM）在 4 GB 内存机型默认 2 GB、6/8 GB 内存机型默认 4 GB，闪存扩展默认 2 GB；两项均可随时调整或关闭，修改后需重启生效。内存压缩仅使用物理内存进行 LZ4 压缩，不写入闪存；闪存扩展会在每次开机创建独立加密的 UFS 交换文件，速度低于物理内存且会增加闪存写入，要求剩余空间不少于“所选容量 + 4 GiB”，关闭重启后自动回收全部空间。</string>
++    <string name="sagit_memory_expansion_footer">默认配置：全机型默认开启 2 GB 内存压缩（ZRAM）和 2 GB 闪存扩展；两项均可随时调整或关闭，修改后需重启生效。内存压缩仅使用物理内存进行 LZ4 压缩，不写入闪存；闪存扩展会在每次开机创建独立加密的 UFS 交换文件，速度低于物理内存且会增加闪存写入，要求剩余空间不少于“所选容量 + 4 GiB”，关闭重启后自动回收全部空间。</string>
 +</resources>
 diff --git a/res/values-zh-rHK/sagit_memory_expansion.xml b/res/values-zh-rHK/sagit_memory_expansion.xml
 new file mode 100644
@@ -113,7 +113,7 @@ index 0000000000000000000000000000000000000000..76321c70ad41bf64cde92c1838e93c68
 +    <string name="sagit_memory_expansion_need_space">開啟 %2$d GB 快閃記憶體擴充至少需要 %1$d GiB 可用內部儲存空間。</string>
 +    <string name="sagit_memory_expansion_save_failed">無法儲存記憶體擴充設定，請再試。</string>
 +    <string name="sagit_memory_expansion_unavailable">無法讀取記憶體擴充設定，請重新開啟「設定」後再試。</string>
-+    <string name="sagit_memory_expansion_footer">預設配置：記憶體壓縮（ZRAM）於 4 GB 記憶體機型預設 2 GB、6/8 GB 記憶體機型預設 4 GB，快閃記憶體擴充預設 2 GB；兩項均可隨時調整或關閉，更改後須重新啟動生效。記憶體壓縮僅於實體記憶體進行 LZ4 壓縮，不會寫入快閃記憶體；快閃記憶體擴充會於每次開機建立獨立加密的 UFS 交換檔案，速度較實體記憶體慢且會增加寫入量，要求至少保留「所選容量 + 4 GiB」可用空間，關閉並重新啟動後自動釋放空間。</string>
++    <string name="sagit_memory_expansion_footer">預設配置：全機型預設開啟 2 GB 記憶體壓縮（ZRAM）及 2 GB 快閃記憶體擴充；兩項均可隨時調整或關閉，更改後須重新啟動生效。記憶體壓縮僅於實體記憶體進行 LZ4 壓縮，不會寫入快閃記憶體；快閃記憶體擴充會於每次開機建立獨立加密的 UFS 交換檔案，速度較實體記憶體慢且會增加寫入量，要求至少保留「所選容量 + 4 GiB」可用空間，關閉並重新啟動後自動釋放空間。</string>
 +</resources>
 diff --git a/res/values-zh-rTW/sagit_memory_expansion.xml b/res/values-zh-rTW/sagit_memory_expansion.xml
 new file mode 100644
@@ -154,7 +154,7 @@ index 0000000000000000000000000000000000000000..b2e6e5d5fff6e31f3d9b9cf0090d72bc
 +    <string name="sagit_memory_expansion_need_space">開啟 %2$d GB 快閃記憶體擴充至少需要 %1$d GiB 可用內部儲存空間。</string>
 +    <string name="sagit_memory_expansion_save_failed">無法儲存記憶體擴充設定，請再試一次。</string>
 +    <string name="sagit_memory_expansion_unavailable">無法讀取記憶體擴充設定，請重新開啟「設定」後再試一次。</string>
-+    <string name="sagit_memory_expansion_footer">預設配置：記憶體壓縮（ZRAM）在 4 GB 記憶體機型預設 2 GB、6/8 GB 記憶體機型預設 4 GB，快閃記憶體擴充預設 2 GB；兩項皆可隨時調整或關閉，變更後需重新啟動生效。記憶體壓縮僅使用實體記憶體進行 LZ4 壓縮，不寫入快閃記憶體；快閃記憶體擴充會在每次開機建立獨立加密的 UFS 交換檔案，速度比實體記憶體慢且會增加寫入量，要求至少保留「所選容量 + 4 GiB」可用空間，關閉並重新啟動後自動釋出空間。</string>
++    <string name="sagit_memory_expansion_footer">預設配置：全機型預設開啟 2 GB 記憶體壓縮（ZRAM）與 2 GB 快閃記憶體擴充；兩項皆可隨時調整或關閉，變更後需重新啟動生效。記憶體壓縮僅使用實體記憶體進行 LZ4 壓縮，不寫入快閃記憶體；快閃記憶體擴充會在每次開機建立獨立加密的 UFS 交換檔案，速度比實體記憶體慢且會增加寫入量，要求至少保留「所選容量 + 4 GiB」可用空間，關閉並重新啟動後自動釋出空間。</string>
 +</resources>
 diff --git a/res/values/sagit_memory_expansion.xml b/res/values/sagit_memory_expansion.xml
 new file mode 100644
@@ -195,7 +195,7 @@ index 0000000000000000000000000000000000000000..7936340621f5437b43885279faada660
 +    <string name="sagit_memory_expansion_need_space">At least %1$d GiB of free internal storage is required for %2$d GB flash expansion.</string>
 +    <string name="sagit_memory_expansion_save_failed">Could not save the memory expansion setting. Try again.</string>
 +    <string name="sagit_memory_expansion_unavailable">Could not read this setting. Reopen Settings to try again.</string>
-+    <string name="sagit_memory_expansion_footer">Defaults: Memory compression (ZRAM) defaults to 2 GB on 4 GB RAM devices and 4 GB on 6/8 GB RAM devices; Flash expansion defaults to 2 GB. Both options can be adjusted or turned off and take effect after a restart. Memory compression uses RAM only with no flash writes. Flash expansion uses a per-boot encrypted swap file on UFS storage, which is slower than RAM, increases storage writes, requires requested size plus 4 GiB free space, and is automatically reclaimed on restart.</string>
++    <string name="sagit_memory_expansion_footer">Defaults: Memory compression (ZRAM) defaults to 2 GB and Flash expansion defaults to 2 GB on all models. Both options can be adjusted or turned off and take effect after a restart. Memory compression uses RAM only with no flash writes. Flash expansion uses a per-boot encrypted swap file on UFS storage, which is slower than RAM, increases storage writes, requires requested size plus 4 GiB free space, and is automatically reclaimed on restart.</string>
 +</resources>
 diff --git a/res/xml/sagit_memory_expansion_settings.xml b/res/xml/sagit_memory_expansion_settings.xml
 new file mode 100644
@@ -454,11 +454,10 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..3d4be2da1d87345654675e520e994e54f8ec9b11
 --- /dev/null
 +++ b/src/com/android/settings/system/SagitMemoryExpansionPreferenceController.java
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,132 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package com.android.settings.system;
 +
-+import android.app.ActivityManager;
 +import android.content.Context;
 +import android.os.Build;
 +import android.os.SystemProperties;
@@ -480,9 +479,7 @@ index 0000000000000000000000000000000000000000..3d4be2da1d87345654675e520e994e54
 +    static final String ZRAM_STATUS = "sys.sagit.zram_gb";
 +    static final String FLASH_REQUEST = "persist.sys.sagit.flash_swap_gb";
 +    static final String FLASH_STATUS = "sys.sagit.flash_swap_state";
-+    static final long HIGH_RAM_THRESHOLD_BYTES = 4L << 30;
-+    static final int DEFAULT_ZRAM_LOW_RAM_GB = 2;
-+    static final int DEFAULT_ZRAM_HIGH_RAM_GB = 4;
++    static final int DEFAULT_ZRAM_GB = 2;
 +    static final int DEFAULT_FLASH_GB = 2;
 +
 +    public SagitMemoryExpansionPreferenceController(@NonNull Context context, @NonNull String key) {
@@ -504,17 +501,6 @@ index 0000000000000000000000000000000000000000..3d4be2da1d87345654675e520e994e54
 +        }
 +    }
 +
-+    static int defaultZramGb(@NonNull Context context) {
-+        final ActivityManager am = context.getSystemService(ActivityManager.class);
-+        if (am == null) {
-+            return DEFAULT_ZRAM_LOW_RAM_GB;
-+        }
-+        final ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
-+        am.getMemoryInfo(info);
-+        return info.totalMem > HIGH_RAM_THRESHOLD_BYTES
-+                ? DEFAULT_ZRAM_HIGH_RAM_GB : DEFAULT_ZRAM_LOW_RAM_GB;
-+    }
-+
 +    static int parseExplicitZramGb(String value) {
 +        if ("0".equals(value)) return 0;
 +        if ("2".equals(value)) return 2;
@@ -523,8 +509,8 @@ index 0000000000000000000000000000000000000000..3d4be2da1d87345654675e520e994e54
 +        return -1;
 +    }
 +
-+    static int resolveZramGb(@NonNull Context context, String raw) {
-+        if (raw == null || raw.isEmpty()) return defaultZramGb(context);
++    static int resolveZramGb(String raw) {
++        if (raw == null || raw.isEmpty()) return DEFAULT_ZRAM_GB;
 +        return parseExplicitZramGb(raw);
 +    }
 +
@@ -563,7 +549,7 @@ index 0000000000000000000000000000000000000000..3d4be2da1d87345654675e520e994e54
 +            return;
 +        }
 +        try {
-+            final int reqZram = resolveZramGb(mContext, SystemProperties.get(ZRAM_REQUEST, ""));
++            final int reqZram = resolveZramGb(SystemProperties.get(ZRAM_REQUEST, ""));
 +            final int reqFlash = resolveFlashGb(SystemProperties.get(FLASH_REQUEST, ""));
 +            if (reqZram < 0 || reqFlash < 0) {
 +                throw new IllegalStateException("Invalid memory expansion request");
@@ -644,7 +630,7 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..df55112d2f65e902e1f14feaf3c0df3c307074a1
 --- /dev/null
 +++ b/src/com/android/settings/system/SagitZramPreferenceController.java
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,134 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package com.android.settings.system;
 +
@@ -698,8 +684,7 @@ index 0000000000000000000000000000000000000000..df55112d2f65e902e1f14feaf3c0df3c
 +        try {
 +            final String raw = SystemProperties.get(
 +                    SagitMemoryExpansionPreferenceController.ZRAM_REQUEST, "");
-+            final int requested = SagitMemoryExpansionPreferenceController.resolveZramGb(
-+                    mContext, raw);
++            final int requested = SagitMemoryExpansionPreferenceController.resolveZramGb(raw);
 +            if (requested < 0) {
 +                throw new IllegalStateException("Invalid ZRAM request");
 +            }

@@ -1,0 +1,27 @@
+From e37e4b17e0af3f63b98d6ada12be0bc96dff1c64 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Sun, 20 Dec 2026 02:28:57 +0800
+Subject: [PATCH] sepolicy: label net.pixelos.build_type as custom_version_prop
+
+net.pixelos.build_type otherwise falls through to net. (system_prop),
+which updater_app cannot read under enforcing SELinux. Label it as
+custom_version_prop alongside net.pixelos.version so updater_app and
+shell can read it without AVC denials.
+---
+ private/property_contexts | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/private/property_contexts b/private/property_contexts
+index 12e6c7b..92ff6e1 100644
+--- a/private/property_contexts
++++ b/private/property_contexts
+@@ -1,4 +1,5 @@
+ # Custom version
++net.pixelos.build_type                 u:object_r:custom_version_prop:s0
+ net.pixelos.version                    u:object_r:custom_version_prop:s0
+ ro.custom.build.date                   u:object_r:custom_version_prop:s0
+ ro.custom.device                       u:object_r:custom_version_prop:s0
+
+base-commit: b382bc468e5f44392c181913fa6e29ff9b3727b9
+-- 
+2.50.1 (Apple Git-155)

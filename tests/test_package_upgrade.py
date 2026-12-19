@@ -40,9 +40,15 @@ class SignedApps(unittest.TestCase):
 
     def test_no_unreviewed_additions_or_removals(self):
         old = {"/system/app/A.apk", "/system/apex/B.capex", "/vendor/app/C.apk"}
-        new = old | {packages.GAME}
+        new = old | {packages.GAME, packages.UPDATER}
         self.assertEqual(packages.inventory(old, new), sorted(new))
-        for changed in (old, new - {"/vendor/app/C.apk"}, new | {"/system/app/D.apk"}):
+        for changed in (
+            old,
+            old | {packages.GAME},
+            old | {packages.UPDATER},
+            new - {"/vendor/app/C.apk"},
+            new | {"/system/app/D.apk"},
+        ):
             with self.assertRaises(ValueError):
                 packages.inventory(old, changed)
 

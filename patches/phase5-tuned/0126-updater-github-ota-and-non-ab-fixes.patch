@@ -1,0 +1,1108 @@
+From 7eb14acdbe1a7e0c3b8ac465c17e8b0402fdf652 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Sun, 20 Dec 2026 02:27:35 +0800
+Subject: [PATCH] Updater: configure sagit GitHub OTA feed and harden non-A/B
+ install flow
+
+Point updater_server_url, changelog_url, and report_issue_url to
+XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit ({branch}-{type}/ota/) with full
+zh-rCN localization and incremental build number display.
+
+Fix upstream reliability, SELinux, and non-A/B bugs:
+- Check vendor_configs_file (/vendor/etc/init/vendor_flash_recovery.rc
+  and /vendor/etc/recovery.img) instead of /vendor/bin/install-recovery.sh
+  to avoid Full-Treble coredomain neverallow AVC denials hiding the
+  Update recovery toggle.
+- Fix ChangelogRepository Okio readByteArray(MAX+1) EOFException on
+  normal changelogs by using source.request(MAX+1) like network feed.
+- Fix first-time background check notification when local DB is empty.
+- Harden HttpURLConnectionClient with 15s connect / 30s read timeouts,
+  multi-hop HTTPS-only redirects preserving Range, and premature-EOF
+  truncation detection (pause instead of deleting partial downloads).
+- Add streaming SHA-256 + exact byte-size verification before mandatory
+  RecoverySystem.verifyPackage() RSA signature verification, and fix the
+  progress-throttle sign bug in UpdaterController.
+- Fix UpdateInstaller isReinstalling detection, stream .uncrypt copies
+  with progress/cancel/fsync for F2FS FIBMAP safety, preserve VERIFIED
+  state on cancel, and harden UpdateImporter local ZIP copying.
+---
+ .../java/net/pixelos/ota/UpdateImporter.java  |  43 ++--
+ .../java/net/pixelos/ota/UpdatesActivity.java |   8 +-
+ .../java/net/pixelos/ota/UpdatesViewModel.kt  |  11 +-
+ .../ota/controller/UpdateInstaller.java       | 130 ++++++++++--
+ .../ota/controller/UpdaterController.java     |  47 ++++-
+ .../pixelos/ota/data/ChangelogRepository.kt   |  17 +-
+ .../net/pixelos/ota/data/UpdatesRepository.kt |   6 +-
+ .../ota/data/source/network/NetworkUpdate.kt  |   7 +-
+ .../network/UpdatesNetworkDataSource.kt       |   3 +-
+ .../pixelos/ota/deviceinfo/DeviceInfoUtils.kt |   3 +
+ .../ota/download/HttpURLConnectionClient.java | 100 +++++----
+ .../ota/preferences/PreferencesScreen.kt      |   6 +-
+ .../net/pixelos/ota/ui/SystemUpdateScreen.kt  |   3 +
+ .../ota/updatescheck/UpdatesCheckWorker.kt    |   2 +-
+ .../java/net/pixelos/ota/util/StringUtil.kt   |   8 +-
+ app/src/main/res/values-zh-rCN/strings.xml    | 191 ++++++++++++++++++
+ app/src/main/res/values/strings.xml           |  13 +-
+ 17 files changed, 490 insertions(+), 108 deletions(-)
+ create mode 100644 app/src/main/res/values-zh-rCN/strings.xml
+
+diff --git a/app/src/main/java/net/pixelos/ota/UpdateImporter.java b/app/src/main/java/net/pixelos/ota/UpdateImporter.java
+index b5f92a2..ac7462c 100644
+--- a/app/src/main/java/net/pixelos/ota/UpdateImporter.java
++++ b/app/src/main/java/net/pixelos/ota/UpdateImporter.java
+@@ -22,6 +22,7 @@ import java.io.File;
+ import java.io.FileInputStream;
+ import java.io.FileOutputStream;
+ import java.io.IOException;
++import java.io.InterruptedIOException;
+ 
+ public class UpdateImporter {
+     private static final int REQUEST_PICK = 9061;
+@@ -91,30 +92,36 @@ public class UpdateImporter {
+     @SuppressLint("SetWorldReadable")
+     @SuppressWarnings("ResultOfMethodCallIgnored")
+     private File importFile(Uri uri) throws IOException {
+-        final ParcelFileDescriptor parcelDescriptor = activity.getContentResolver()
+-                .openFileDescriptor(uri, "r");
+-        if (parcelDescriptor == null) {
+-            throw new IOException("Failed to obtain fileDescriptor");
+-        }
+-
+-        final FileInputStream iStream = new FileInputStream(parcelDescriptor
+-                .getFileDescriptor());
+         final File downloadDir = Utils.getDownloadPath(activity);
+         final File outFile = new File(downloadDir, FILE_NAME);
+         if (outFile.exists()) {
+             outFile.delete();
+         }
+-        final FileOutputStream oStream = new FileOutputStream(outFile);
+-
+-        int read;
+-        final byte[] buffer = new byte[4096];
+-        while ((read = iStream.read(buffer)) > 0) {
+-            oStream.write(buffer, 0, read);
++        try (ParcelFileDescriptor parcelDescriptor = activity.getContentResolver()
++                .openFileDescriptor(uri, "r")) {
++            if (parcelDescriptor == null) {
++                throw new IOException("Failed to obtain fileDescriptor");
++            }
++            try (
++                    FileInputStream iStream = new FileInputStream(
++                            parcelDescriptor.getFileDescriptor());
++                    FileOutputStream oStream = new FileOutputStream(outFile)
++            ) {
++                int read;
++                final byte[] buffer = new byte[256 * 1024];
++                while ((read = iStream.read(buffer)) > 0) {
++                    if (Thread.currentThread().isInterrupted()) {
++                        throw new InterruptedIOException("Import cancelled");
++                    }
++                    oStream.write(buffer, 0, read);
++                }
++                oStream.flush();
++                oStream.getFD().sync();
++            }
++        } catch (IOException e) {
++            outFile.delete();
++            throw e;
+         }
+-        oStream.flush();
+-        oStream.close();
+-        iStream.close();
+-        parcelDescriptor.close();
+ 
+         outFile.setReadable(true, false);
+ 
+diff --git a/app/src/main/java/net/pixelos/ota/UpdatesActivity.java b/app/src/main/java/net/pixelos/ota/UpdatesActivity.java
+index d8aefd4..2a8c9de 100644
+--- a/app/src/main/java/net/pixelos/ota/UpdatesActivity.java
++++ b/app/src/main/java/net/pixelos/ota/UpdatesActivity.java
+@@ -191,11 +191,14 @@ public class UpdatesActivity extends UpdatesScaffoldActivity implements UpdateIm
+     }
+ 
+     private void handleDownloadStatusChange(String downloadId) {
+-        if (Update.LOCAL_ID.equals(downloadId)) {
++        if (Update.LOCAL_ID.equals(downloadId) || mUpdaterService == null) {
+             return;
+         }
+ 
+         Update update = mUpdaterService.getUpdaterController().getUpdate(downloadId);
++        if (update == null) {
++            return;
++        }
+         switch (update.getStatus()) {
+             case PAUSED_ERROR:
+                 showToast(R.string.snack_download_failed, Toast.LENGTH_LONG);
+@@ -206,6 +209,9 @@ public class UpdatesActivity extends UpdatesScaffoldActivity implements UpdateIm
+             case VERIFIED:
+                 showToast(R.string.snack_download_verified, Toast.LENGTH_LONG);
+                 break;
++            case INSTALLATION_FAILED:
++                showToast(R.string.installing_update_error, Toast.LENGTH_LONG);
++                break;
+         }
+     }
+ 
+diff --git a/app/src/main/java/net/pixelos/ota/UpdatesViewModel.kt b/app/src/main/java/net/pixelos/ota/UpdatesViewModel.kt
+index 5dbd80d..52a89ba 100644
+--- a/app/src/main/java/net/pixelos/ota/UpdatesViewModel.kt
++++ b/app/src/main/java/net/pixelos/ota/UpdatesViewModel.kt
+@@ -101,7 +101,7 @@ class UpdatesViewModel(
+                 }
+                 _uiState.update { it.copy(isCheckingForUpdates = false) }
+                 if (_uiState.value.updates.any { it.isAvailableOnline }) {
+-                    loadChangelog()
++                    loadChangelog(forceRefresh = true)
+                 }
+             } catch (e: Exception) {
+                 Log.e(TAG, "Failed to fetch updates", e)
+@@ -115,16 +115,17 @@ class UpdatesViewModel(
+         }
+     }
+ 
+-    private fun loadChangelog() {
+-        if (changelogJob?.isActive == true ||
+-            _uiState.value.changelogState is ChangelogState.Loaded
++    private fun loadChangelog(forceRefresh: Boolean = false) {
++        if (!forceRefresh && (changelogJob?.isActive == true ||
++            _uiState.value.changelogState is ChangelogState.Loaded)
+         ) {
+             return
+         }
++        changelogJob?.cancel()
+         changelogJob = viewModelScope.launch {
+             _uiState.update { it.copy(changelogState = ChangelogState.Loading) }
+             val state = try {
+-                ChangelogState.Loaded(changelogRepository.fetchChangelog())
++                ChangelogState.Loaded(changelogRepository.fetchChangelog(forceRefresh))
+             } catch (e: Exception) {
+                 Log.e(TAG, "Failed to fetch changelog", e)
+                 ChangelogState.Error
+diff --git a/app/src/main/java/net/pixelos/ota/controller/UpdateInstaller.java b/app/src/main/java/net/pixelos/ota/controller/UpdateInstaller.java
+index 4b830b3..45bcd71 100644
+--- a/app/src/main/java/net/pixelos/ota/controller/UpdateInstaller.java
++++ b/app/src/main/java/net/pixelos/ota/controller/UpdateInstaller.java
+@@ -6,6 +6,7 @@ package net.pixelos.ota.controller;
+ 
+ import android.content.Context;
+ import android.content.SharedPreferences;
++import android.os.SystemClock;
+ import android.util.Log;
+ 
+ import androidx.preference.PreferenceManager;
+@@ -14,11 +15,13 @@ import net.pixelos.ota.data.Update;
+ import net.pixelos.ota.data.UpdateStatus;
+ import net.pixelos.ota.deviceinfo.DeviceInfoUtils;
+ import net.pixelos.ota.misc.Constants;
+-import net.pixelos.ota.util.FileUtils;
+ import net.pixelos.ota.misc.Utils;
+ 
+ import java.io.File;
++import java.io.FileInputStream;
++import java.io.FileOutputStream;
+ import java.io.IOException;
++import java.io.InterruptedIOException;
+ import java.nio.file.attribute.PosixFilePermission;
+ import java.nio.file.Files;
+ import java.util.HashSet;
+@@ -27,6 +30,8 @@ import java.util.Set;
+ class UpdateInstaller {
+ 
+     private static final String TAG = "UpdateInstaller";
++    private static final int COPY_BUFFER_SIZE = 256 * 1024;
++    private static final long PROGRESS_REPORT_INTERVAL_MS = 500;
+ 
+     private static UpdateInstaller sInstance = null;
+     private static String sInstallingUpdate = null;
+@@ -67,9 +72,7 @@ class UpdateInstaller {
+         Update update = mUpdaterController.getUpdate(downloadId);
+         SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(mContext);
+         long buildTimestamp = DeviceInfoUtils.getBuildDateTimestamp();
+-        long lastBuildTimestamp = preferences.getLong(Constants.PREF_INSTALL_OLD_TIMESTAMP,
+-                buildTimestamp);
+-        boolean isReinstalling = buildTimestamp == lastBuildTimestamp;
++        boolean isReinstalling = update.getTimestamp() == buildTimestamp;
+         preferences.edit()
+                 .putLong(Constants.PREF_INSTALL_OLD_TIMESTAMP, buildTimestamp)
+                 .putLong(Constants.PREF_INSTALL_NEW_TIMESTAMP, update.getTimestamp())
+@@ -83,18 +86,77 @@ class UpdateInstaller {
+             // the filesystem, so create a copy of it.
+             prepareForUncryptAndInstall(update);
+         } else {
+-            installPackage(update.getFile(), downloadId);
++            installPackage(update.getFile(), downloadId, false, true);
+         }
+     }
+ 
+-    private void installPackage(File update, String downloadId) {
++    private void installPackage(File packageFile, String downloadId,
++            boolean deleteOnError, boolean notifyChange) {
+         try {
+-            android.os.RecoverySystem.installPackage(mContext, update);
++            android.os.RecoverySystem.installPackage(mContext, packageFile);
+         } catch (IOException e) {
+             Log.e(TAG, "Could not install update", e);
+-            mUpdaterController.setUpdate(downloadId, mUpdaterController.getUpdate(downloadId)
+-                    .withStatus(UpdateStatus.INSTALLATION_FAILED));
+-            mUpdaterController.notifyUpdateChange(downloadId);
++            if (deleteOnError && packageFile.exists()) {
++                //noinspection ResultOfMethodCallIgnored
++                packageFile.delete();
++            }
++            Update current = mUpdaterController.getUpdate(downloadId);
++            if (current != null) {
++                mUpdaterController.setUpdate(downloadId, current.toBuilder()
++                        .setStatus(UpdateStatus.INSTALLATION_FAILED)
++                        .setInstallProgress(0)
++                        .build());
++            }
++            if (notifyChange) {
++                mUpdaterController.notifyUpdateChange(downloadId);
++            }
++        }
++    }
++
++    private void copyFileWithProgress(Update update, File destFile) throws IOException {
++        File sourceFile = update.getFile();
++        String downloadId = update.getDownloadId();
++        long totalBytes = sourceFile.length();
++        long copiedBytes = 0;
++        long lastReport = 0;
++        int lastProgress = -1;
++        byte[] buffer = new byte[COPY_BUFFER_SIZE];
++
++        try (
++                FileInputStream input = new FileInputStream(sourceFile);
++                FileOutputStream output = new FileOutputStream(destFile)
++        ) {
++            int count;
++            while ((count = input.read(buffer)) > 0) {
++                if (Thread.currentThread().isInterrupted()) {
++                    throw new InterruptedIOException("Uncrypt preparation cancelled");
++                }
++                output.write(buffer, 0, count);
++                copiedBytes += count;
++                if (totalBytes > 0) {
++                    int progress = (int) Math.min(100L, (copiedBytes * 100L) / totalBytes);
++                    long now = SystemClock.elapsedRealtime();
++                    if (progress != lastProgress
++                            && (progress == 100 || now - lastReport >= PROGRESS_REPORT_INTERVAL_MS)) {
++                        lastProgress = progress;
++                        lastReport = now;
++                        Update current = mUpdaterController.getUpdate(downloadId);
++                        if (current != null) {
++                            mUpdaterController.setUpdate(downloadId, current.toBuilder()
++                                    .setInstallProgress(progress)
++                                    .build());
++                            mUpdaterController.notifyInstallProgress(downloadId);
++                        }
++                    }
++                }
++            }
++            output.flush();
++            // Flush F2FS extents to storage before uncrypt queries FIBMAP.
++            output.getFD().sync();
++        } catch (IOException e) {
++            //noinspection ResultOfMethodCallIgnored
++            destFile.delete();
++            throw e;
+         }
+     }
+ 
+@@ -105,9 +167,10 @@ class UpdateInstaller {
+         Runnable copyUpdateRunnable = new Runnable() {
+             @Override
+             public void run() {
++                String downloadId = update.getDownloadId();
+                 try {
+                     mCanCancel = true;
+-                    FileUtils.copyFile(update.getFile(), uncryptFile);
++                    copyFileWithProgress(update, uncryptFile);
+                     try {
+                         Set<PosixFilePermission> perms = new HashSet<>();
+                         perms.add(PosixFilePermission.OWNER_READ);
+@@ -115,31 +178,53 @@ class UpdateInstaller {
+                         perms.add(PosixFilePermission.OTHERS_READ);
+                         perms.add(PosixFilePermission.GROUP_READ);
+                         Files.setPosixFilePermissions(uncryptFile.toPath(), perms);
+-                    } catch (IOException exception) {}
++                    } catch (IOException exception) {
++                        Log.w(TAG, "Could not set permissions on uncrypt copy", exception);
++                    }
+ 
+                     mCanCancel = false;
+                     if (mPrepareUpdateThread.isInterrupted()) {
+-                        mUpdaterController.setUpdate(update.getDownloadId(), mUpdaterController.getUpdate(update.getDownloadId()).toBuilder()
+-                                .setStatus(UpdateStatus.INSTALLATION_CANCELLED)
+-                                .setInstallProgress(0).build());
+                         //noinspection ResultOfMethodCallIgnored
+                         uncryptFile.delete();
++                        Update current = mUpdaterController.getUpdate(downloadId);
++                        if (current != null) {
++                            mUpdaterController.setUpdate(downloadId, current.toBuilder()
++                                    .setStatus(UpdateStatus.VERIFIED)
++                                    .setInstallProgress(0)
++                                    .build());
++                        }
+                     } else {
+-                        installPackage(uncryptFile, update.getDownloadId());
++                        installPackage(uncryptFile, downloadId, true, false);
++                    }
++                } catch (InterruptedIOException e) {
++                    Log.i(TAG, "Uncrypt copy cancelled");
++                    //noinspection ResultOfMethodCallIgnored
++                    uncryptFile.delete();
++                    Update current = mUpdaterController.getUpdate(downloadId);
++                    if (current != null) {
++                        mUpdaterController.setUpdate(downloadId, current.toBuilder()
++                                .setStatus(UpdateStatus.VERIFIED)
++                                .setInstallProgress(0)
++                                .build());
+                     }
+                 } catch (IOException e) {
+                     Log.e(TAG, "Could not copy update", e);
+                     //noinspection ResultOfMethodCallIgnored
+                     uncryptFile.delete();
+-                    mUpdaterController.setUpdate(update.getDownloadId(), mUpdaterController.getUpdate(update.getDownloadId())
+-                            .withStatus(UpdateStatus.INSTALLATION_FAILED));
++                    Update current = mUpdaterController.getUpdate(downloadId);
++                    if (current != null) {
++                        mUpdaterController.setUpdate(downloadId, current.toBuilder()
++                                .setStatus(UpdateStatus.INSTALLATION_FAILED)
++                                .setInstallProgress(0)
++                                .build());
++                    }
+                 } finally {
+                     synchronized (UpdateInstaller.this) {
+                         mCanCancel = false;
+                         mPrepareUpdateThread = null;
+                         sInstallingUpdate = null;
+                     }
+-                    mUpdaterController.notifyUpdateChange(update.getDownloadId());
++                    mUpdaterController.notifyUpdateChange(downloadId);
+                 }
+             }
+         };
+@@ -149,8 +234,11 @@ class UpdateInstaller {
+         sInstallingUpdate = update.getDownloadId();
+         mCanCancel = false;
+ 
+-        mUpdaterController.setUpdate(update.getDownloadId(), mUpdaterController.getUpdate(update.getDownloadId())
+-                .withStatus(UpdateStatus.INSTALLING));
++        mUpdaterController.setUpdate(update.getDownloadId(),
++                mUpdaterController.getUpdate(update.getDownloadId()).toBuilder()
++                        .setStatus(UpdateStatus.INSTALLING)
++                        .setInstallProgress(0)
++                        .build());
+         mUpdaterController.notifyUpdateChange(update.getDownloadId());
+     }
+ 
+diff --git a/app/src/main/java/net/pixelos/ota/controller/UpdaterController.java b/app/src/main/java/net/pixelos/ota/controller/UpdaterController.java
+index 3e8db37..e50b665 100644
+--- a/app/src/main/java/net/pixelos/ota/controller/UpdaterController.java
++++ b/app/src/main/java/net/pixelos/ota/controller/UpdaterController.java
+@@ -25,8 +25,11 @@ import net.pixelos.ota.misc.Constants;
+ import net.pixelos.ota.misc.Utils;
+ 
+ import java.io.File;
++import java.io.FileInputStream;
+ import java.io.IOException;
+ import java.net.HttpURLConnection;
++import java.security.MessageDigest;
++import java.security.NoSuchAlgorithmException;
+ import java.util.ArrayList;
+ import java.util.HashSet;
+ import java.util.Iterator;
+@@ -59,10 +62,11 @@ public class UpdaterController {
+ 
+     private final File mDownloadRoot;
+ 
++    private static final int SHA256_BUFFER_SIZE = 256 * 1024;
+     private static final String PREF_FAILED_INCREMENTAL_IDS = "failed_incremental_ids";
+ 
+     private int mActiveDownloads = 0;
+-    private final Set<String> mVerifyingUpdates = new HashSet<>();
++    private final Set<String> mVerifyingUpdates = ConcurrentHashMap.newKeySet();
+ 
+     public static synchronized UpdaterController getInstance(Context context) {
+         if (sUpdaterController == null) {
+@@ -261,7 +265,7 @@ public class UpdaterController {
+                 }
+                 final long now = SystemClock.elapsedRealtime();
+                 int progress = Math.round(bytesRead * 100f / contentLength);
+-                if (progress != mProgress || mLastUpdate - now > MAX_REPORT_INTERVAL_MS) {
++                if (progress != mProgress || now - mLastUpdate > MAX_REPORT_INTERVAL_MS) {
+                     mProgress = progress;
+                     mLastUpdate = now;
+                     synchronized (entry) {
+@@ -285,7 +289,7 @@ public class UpdaterController {
+             if (entry != null) {
+                 Update update = entry.mUpdate;
+                 File file = update.getFile();
+-                if (file.exists() && verifyPackage(file)) {
++                if (file != null && file.exists() && verifyPackage(update, file)) {
+                     file.setReadable(true, false);
+                     synchronized (entry) {
+                         entry.mUpdate = entry.mUpdate.withStatus(UpdateStatus.VERIFIED);
+@@ -306,10 +310,43 @@ public class UpdaterController {
+         }).start();
+     }
+ 
+-    private boolean verifyPackage(File file) {
++    private static String computeSha256(File file) throws IOException, NoSuchAlgorithmException {
++        MessageDigest digest = MessageDigest.getInstance("SHA-256");
++        byte[] buffer = new byte[SHA256_BUFFER_SIZE];
++        try (FileInputStream input = new FileInputStream(file)) {
++            int count;
++            while ((count = input.read(buffer)) > 0) {
++                digest.update(buffer, 0, count);
++            }
++        }
++        byte[] hash = digest.digest();
++        StringBuilder sb = new StringBuilder(hash.length * 2);
++        for (byte b : hash) {
++            sb.append(Character.forDigit((b >> 4) & 0xf, 16));
++            sb.append(Character.forDigit(b & 0xf, 16));
++        }
++        return sb.toString();
++    }
++
++    private boolean verifyPackage(Update update, File file) {
+         try {
++            long expectedSize = update.getFileSize();
++            if (expectedSize > 0 && file.length() != expectedSize) {
++                throw new IOException("Package size mismatch: expected " + expectedSize
++                        + ", got " + file.length());
++            }
++            String expectedSha256 = update.getDownloadId();
++            if (!Update.LOCAL_ID.equals(expectedSha256)
++                    && expectedSha256 != null
++                    && expectedSha256.matches("[0-9a-f]{64}")) {
++                String actualSha256 = computeSha256(file);
++                if (!expectedSha256.equals(actualSha256)) {
++                    throw new IOException("Package SHA-256 mismatch: expected " + expectedSha256
++                            + ", got " + actualSha256);
++                }
++            }
+             android.os.RecoverySystem.verifyPackage(file, null, null);
+-            Log.e(TAG, "Verification successful");
++            Log.i(TAG, "Verification successful");
+             return true;
+         } catch (Exception e) {
+             Log.e(TAG, "Verification failed", e);
+diff --git a/app/src/main/java/net/pixelos/ota/data/ChangelogRepository.kt b/app/src/main/java/net/pixelos/ota/data/ChangelogRepository.kt
+index 60e2fa4..0002716 100644
+--- a/app/src/main/java/net/pixelos/ota/data/ChangelogRepository.kt
++++ b/app/src/main/java/net/pixelos/ota/data/ChangelogRepository.kt
+@@ -24,7 +24,7 @@ sealed interface ChangelogState {
+ 
+ class ChangelogRepository(private val context: Context) {
+     private val client = OkHttpClient.Builder()
+-        .callTimeout(10, TimeUnit.SECONDS)
++        .callTimeout(20, TimeUnit.SECONDS)
+         .followRedirects(false)
+         .build()
+ 
+@@ -34,19 +34,22 @@ class ChangelogRepository(private val context: Context) {
+     @Volatile
+     private var cachedMarkdown: String? = null
+ 
+-    suspend fun fetchChangelog(): String = withContext(Dispatchers.IO) {
++    suspend fun fetchChangelog(forceRefresh: Boolean = false): String = withContext(Dispatchers.IO) {
+         val device = DeviceInfoUtils.device
+         val branch = DeviceInfoUtils.otaBranch
++        val buildType = DeviceInfoUtils.buildType
+         require(device.isNotBlank()) { "Missing ro.custom.device" }
+         require(branch.isNotBlank()) { "Missing net.pixelos.version" }
++        require(buildType.isNotBlank()) { "Missing net.pixelos.build_type" }
+ 
+-        val key = "$branch/$device"
+-        if (cachedKey == key) {
++        val key = "$branch-$buildType/$device"
++        if (!forceRefresh && cachedKey == key) {
+             cachedMarkdown?.let { return@withContext it }
+         }
+ 
+         val url = context.getString(R.string.changelog_url)
+             .replace("{branch}", branch)
++            .replace("{type}", buildType)
+             .replace("{device}", device)
+         require(url.startsWith("https://")) { "Changelog URL must use HTTPS" }
+ 
+@@ -59,11 +62,11 @@ class ChangelogRepository(private val context: Context) {
+             if (contentLength > MAX_RESPONSE_BYTES) {
+                 throw IOException("Changelog is too large: $contentLength bytes")
+             }
+-            val bytes = body.source().readByteArray(MAX_RESPONSE_BYTES + 1)
+-            if (bytes.size > MAX_RESPONSE_BYTES) {
++            val source = body.source()
++            if (source.request(MAX_RESPONSE_BYTES + 1)) {
+                 throw IOException("Changelog exceeds $MAX_RESPONSE_BYTES bytes")
+             }
+-            bytes.decodeToString().trim()
++            source.buffer.readByteArray().decodeToString().trim()
+         }
+ 
+         cachedKey = key
+diff --git a/app/src/main/java/net/pixelos/ota/data/UpdatesRepository.kt b/app/src/main/java/net/pixelos/ota/data/UpdatesRepository.kt
+index de3d514..d5300a9 100644
+--- a/app/src/main/java/net/pixelos/ota/data/UpdatesRepository.kt
++++ b/app/src/main/java/net/pixelos/ota/data/UpdatesRepository.kt
+@@ -52,7 +52,7 @@ class UpdatesRepository(
+      * @throws IOException on network or HTTP errors.
+      * @throws SerializationException if the response cannot be parsed.
+      */
+-    suspend fun fetchUpdates(): Long? {
++    suspend fun fetchUpdates(notifyNewUpdates: Boolean = false): Long? {
+         if (!networkMonitor.currentNetworkState.isOnline) return null
+ 
+         val networkUpdates = withContext(Dispatchers.IO) {
+@@ -71,7 +71,9 @@ class UpdatesRepository(
+             localDataSource.getUpdates()
+         }.associateBy { it.downloadId }
+ 
+-        if (localUpdates.isNotEmpty() && networkUpdates.any { it.downloadId !in localUpdates }) {
++        if ((notifyNewUpdates || localUpdates.isNotEmpty()) &&
++            networkUpdates.any { it.downloadId !in localUpdates }
++        ) {
+             notificationHelper.showNewUpdatesNotification()
+         }
+ 
+diff --git a/app/src/main/java/net/pixelos/ota/data/source/network/NetworkUpdate.kt b/app/src/main/java/net/pixelos/ota/data/source/network/NetworkUpdate.kt
+index 0ebbb83..d1aeba2 100644
+--- a/app/src/main/java/net/pixelos/ota/data/source/network/NetworkUpdate.kt
++++ b/app/src/main/java/net/pixelos/ota/data/source/network/NetworkUpdate.kt
+@@ -73,7 +73,12 @@ fun NetworkUpdateFile.validate(label: String) {
+     require(osSdkLevel > 0) { "$label.os_sdk_level must be positive" }
+     require(sha256.matches(Regex("[0-9a-f]{64}"))) { "$label.sha256 must be lowercase hex" }
+     require(size > 0) { "$label.size must be positive" }
+-    require(URI(url).scheme.equals("https", ignoreCase = true)) {
++    val parsed = URI(url)
++    require(
++        parsed.scheme.equals("https", ignoreCase = true) &&
++            !parsed.host.isNullOrBlank() &&
++            parsed.userInfo == null
++    ) {
+         "$label URL must use HTTPS"
+     }
+     // Non-A/B packages only list their metadata.
+diff --git a/app/src/main/java/net/pixelos/ota/data/source/network/UpdatesNetworkDataSource.kt b/app/src/main/java/net/pixelos/ota/data/source/network/UpdatesNetworkDataSource.kt
+index 92fe6ad..b644081 100644
+--- a/app/src/main/java/net/pixelos/ota/data/source/network/UpdatesNetworkDataSource.kt
++++ b/app/src/main/java/net/pixelos/ota/data/source/network/UpdatesNetworkDataSource.kt
+@@ -32,10 +32,11 @@ class UpdatesNetworkDataSource(private val context: Context) {
+             return base
+                 .replace("{device}", DeviceInfoUtils.device)
+                 .replace("{branch}", DeviceInfoUtils.otaBranch)
++                .replace("{type}", DeviceInfoUtils.buildType)
+         }
+ 
+     private val client = OkHttpClient.Builder()
+-        .callTimeout(10, TimeUnit.SECONDS)
++        .callTimeout(20, TimeUnit.SECONDS)
+         .followRedirects(false)
+         .build()
+ 
+diff --git a/app/src/main/java/net/pixelos/ota/deviceinfo/DeviceInfoUtils.kt b/app/src/main/java/net/pixelos/ota/deviceinfo/DeviceInfoUtils.kt
+index 024ed15..fde3819 100644
+--- a/app/src/main/java/net/pixelos/ota/deviceinfo/DeviceInfoUtils.kt
++++ b/app/src/main/java/net/pixelos/ota/deviceinfo/DeviceInfoUtils.kt
+@@ -26,6 +26,9 @@ object DeviceInfoUtils : SettingsLibDeviceInfoUtils() {
+ 
+     val buildSecurityPatch: String = Build.VERSION.SECURITY_PATCH
+ 
++    @JvmStatic
++    val buildIncremental: String = Build.VERSION.INCREMENTAL
++
+     val sdkLevel: Int = Build.VERSION.SDK_INT
+ 
+     @JvmStatic
+diff --git a/app/src/main/java/net/pixelos/ota/download/HttpURLConnectionClient.java b/app/src/main/java/net/pixelos/ota/download/HttpURLConnectionClient.java
+index 637d1d1..01c31b4 100644
+--- a/app/src/main/java/net/pixelos/ota/download/HttpURLConnectionClient.java
++++ b/app/src/main/java/net/pixelos/ota/download/HttpURLConnectionClient.java
+@@ -27,6 +27,9 @@ public class HttpURLConnectionClient implements DownloadClient {
+ 
+     // Ref: mozilla-mobile/firefox-android AbstractFetchDownloadService.CHUNK_SIZE
+     private static final int CHUNK_SIZE = 32 * 1024;
++    private static final int CONNECT_TIMEOUT_MS = 15_000;
++    private static final int READ_TIMEOUT_MS = 30_000;
++    private static final int MAX_REDIRECTS = 5;
+ 
+     private HttpURLConnection mClient;
+ 
+@@ -189,18 +192,23 @@ public class HttpURLConnectionClient implements DownloadClient {
+             mEta = (long) mLastEta;
+         }
+ 
++        private void configureConnection(HttpURLConnection connection) {
++            connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
++            connection.setReadTimeout(READ_TIMEOUT_MS);
++            connection.setInstanceFollowRedirects(false);
++        }
++
+         private void changeClientUrl(URL newUrl) throws IOException {
+             String range = mClient.getRequestProperty("Range");
+             mClient.disconnect();
+             mClient = (HttpURLConnection) newUrl.openConnection();
++            configureConnection(mClient);
+             if (range != null) {
+                 mClient.setRequestProperty("Range", range);
+             }
+         }
+ 
+-        private void handleDuplicateLinks() throws IOException {
+-            String protocol = mClient.getURL().getProtocol();
+-
++        private void handleRedirectsAndDuplicates(String initialProtocol) throws IOException {
+             class DuplicateLink {
+                 private final String mUrl;
+                 private final int mPriority;
+@@ -211,54 +219,68 @@ public class HttpURLConnectionClient implements DownloadClient {
+             }
+ 
+             PriorityQueue<DuplicateLink> duplicates = null;
+-
+-            for (Map.Entry<String, List<String>> entry : mClient.getHeaderFields().entrySet()) {
+-                if ("Link".equalsIgnoreCase((entry.getKey()))) {
+-                    duplicates = new PriorityQueue<>(entry.getValue().size(),
+-                            Comparator.comparingInt(d -> d.mPriority));
+-
+-                    // https://tools.ietf.org/html/rfc6249
+-                    // https://tools.ietf.org/html/rfc5988#section-5
+-                    String regex = "(?i)<([^>]+)>\\s*;\\s*rel=duplicate(?:.*pri=([0-9]+).*|.*)?";
+-                    Pattern pattern = Pattern.compile(regex);
+-                    for (String field : entry.getValue()) {
+-                        Matcher matcher = pattern.matcher(field);
+-                        if (matcher.matches()) {
+-                            String url = matcher.group(1);
+-                            String pri = matcher.group(2);
+-                            int priority = pri != null ? Integer.parseInt(pri) : 999999;
+-                            duplicates.add(new DuplicateLink(url, priority));
+-                            Log.d(TAG, "Adding duplicate link " + url);
+-                        } else {
+-                            Log.d(TAG, "Ignoring link " + field);
++            if (mUseDuplicateLinks) {
++                for (Map.Entry<String, List<String>> entry : mClient.getHeaderFields().entrySet()) {
++                    if ("Link".equalsIgnoreCase(entry.getKey())) {
++                        duplicates = new PriorityQueue<>(entry.getValue().size(),
++                                Comparator.comparingInt(d -> d.mPriority));
++
++                        // https://tools.ietf.org/html/rfc6249
++                        // https://tools.ietf.org/html/rfc5988#section-5
++                        String regex = "(?i)<([^>]+)>\\s*;\\s*rel=duplicate(?:.*pri=([0-9]+).*|.*)?";
++                        Pattern pattern = Pattern.compile(regex);
++                        for (String field : entry.getValue()) {
++                            Matcher matcher = pattern.matcher(field);
++                            if (matcher.matches()) {
++                                String url = matcher.group(1);
++                                String pri = matcher.group(2);
++                                int priority = pri != null ? Integer.parseInt(pri) : 999999;
++                                duplicates.add(new DuplicateLink(url, priority));
++                                Log.d(TAG, "Adding duplicate link " + url);
++                            } else {
++                                Log.d(TAG, "Ignoring link " + field);
++                            }
+                         }
+                     }
+                 }
+             }
+ 
+             String newUrl = mClient.getHeaderField("Location");
++            int redirects = 0;
+             for (;;) {
+                 try {
+-                    URL url = new URL(newUrl);
+-                    if (!url.getProtocol().equals(protocol)) {
+-                        // If we hadn't handled duplicate links, we wouldn't have
+-                        // used this url.
++                    if (newUrl == null || newUrl.isEmpty()) {
++                        throw new IOException("Redirect missing Location header");
++                    }
++                    if (++redirects > MAX_REDIRECTS) {
++                        throw new IOException("Too many redirects");
++                    }
++                    URL url = new URL(mClient.getURL(), newUrl);
++                    if ("https".equalsIgnoreCase(initialProtocol)
++                            && !"https".equalsIgnoreCase(url.getProtocol())) {
++                        throw new IOException("HTTPS protocol downgrade is not allowed");
++                    }
++                    if (!url.getProtocol().equalsIgnoreCase(initialProtocol)) {
+                         throw new IOException("Protocol changes are not allowed");
+                     }
+-                    Log.d(TAG, "Downloading from " + newUrl);
++                    Log.d(TAG, "Downloading from " + url);
+                     changeClientUrl(url);
+-                    mClient.setConnectTimeout(5000);
+                     mClient.connect();
+-                    if (!isSuccessCode(mClient.getResponseCode())) {
+-                        throw new IOException("Server replied with " + mClient.getResponseCode());
++                    int code = mClient.getResponseCode();
++                    if (isRedirectCode(code)) {
++                        newUrl = mClient.getHeaderField("Location");
++                        continue;
++                    }
++                    if (!isSuccessCode(code)) {
++                        throw new IOException("Server replied with " + code);
+                     }
+                     return;
+                 } catch (IOException e) {
+                     if (duplicates != null && !duplicates.isEmpty()) {
+                         DuplicateLink link = duplicates.poll();
+                         if (link != null) {
+-                            duplicates.remove(link);
+                             newUrl = link.mUrl;
++                            redirects = 0;
+                             Log.e(TAG, "Using duplicate link " + link.mUrl, e);
+                         }
+                     } else {
+@@ -272,12 +294,13 @@ public class HttpURLConnectionClient implements DownloadClient {
+         public void run() {
+             boolean justResumed = false;
+             try {
+-                mClient.setInstanceFollowRedirects(!mUseDuplicateLinks);
++                String initialProtocol = mClient.getURL().getProtocol();
++                configureConnection(mClient);
+                 mClient.connect();
+                 int responseCode = mClient.getResponseCode();
+ 
+-                if (mUseDuplicateLinks && isRedirectCode(responseCode)) {
+-                    handleDuplicateLinks();
++                if (isRedirectCode(responseCode)) {
++                    handleRedirectsAndDuplicates(initialProtocol);
+                     responseCode = mClient.getResponseCode();
+                 }
+ 
+@@ -297,7 +320,8 @@ public class HttpURLConnectionClient implements DownloadClient {
+                         InputStream inputStream = mClient.getInputStream();
+                         OutputStream outputStream = new FileOutputStream(mDestination, mResume)
+                 ) {
+-                    mTotalBytes = mClient.getContentLengthLong() + mTotalBytesRead;
++                    long contentLength = mClient.getContentLengthLong();
++                    mTotalBytes = contentLength > 0 ? contentLength + mTotalBytesRead : -1;
+                     byte[] b = new byte[CHUNK_SIZE];
+                     int count;
+                     while (!isInterrupted() && (count = inputStream.read(b)) > 0) {
+@@ -318,6 +342,10 @@ public class HttpURLConnectionClient implements DownloadClient {
+ 
+                     if (isInterrupted()) {
+                         mCallback.onFailure(true);
++                    } else if (mTotalBytes > 0 && mTotalBytesRead != mTotalBytes) {
++                        Log.e(TAG, "Truncated download: read " + mTotalBytesRead
++                                + " of " + mTotalBytes);
++                        mCallback.onFailure(false);
+                     } else {
+                         mCallback.onSuccess();
+                     }
+diff --git a/app/src/main/java/net/pixelos/ota/preferences/PreferencesScreen.kt b/app/src/main/java/net/pixelos/ota/preferences/PreferencesScreen.kt
+index 6e041fc..17f400b 100644
+--- a/app/src/main/java/net/pixelos/ota/preferences/PreferencesScreen.kt
++++ b/app/src/main/java/net/pixelos/ota/preferences/PreferencesScreen.kt
+@@ -192,4 +192,8 @@ private fun PreferencesContent(
+     }
+ }
+ 
+-private fun installRecoveryScriptExists() = File("/vendor/bin/install-recovery.sh").exists()
++// Check vendor_configs_file artifacts instead of /vendor/bin/install-recovery.sh
++// (which is vendor_install_recovery_exec and blocked by Full-Treble coredomain neverallow).
++private fun installRecoveryScriptExists() =
++    File("/vendor/etc/init/vendor_flash_recovery.rc").exists() &&
++        File("/vendor/etc/recovery.img").exists()
+diff --git a/app/src/main/java/net/pixelos/ota/ui/SystemUpdateScreen.kt b/app/src/main/java/net/pixelos/ota/ui/SystemUpdateScreen.kt
+index 16ca82d..9d11bab 100644
+--- a/app/src/main/java/net/pixelos/ota/ui/SystemUpdateScreen.kt
++++ b/app/src/main/java/net/pixelos/ota/ui/SystemUpdateScreen.kt
+@@ -543,6 +543,9 @@ private fun DeviceInfoText(modifier: Modifier = Modifier) {
+     Column(modifier = modifier) {
+         InfoLine(stringResource(R.string.header_android_version_full, DeviceInfoUtils.androidVersion))
+         InfoLine(stringResource(R.string.header_security_update_full, securityPatch))
++        if (DeviceInfoUtils.buildIncremental.isNotBlank()) {
++            InfoLine(stringResource(R.string.header_build_number_full, DeviceInfoUtils.buildIncremental))
++        }
+     }
+ }
+ 
+diff --git a/app/src/main/java/net/pixelos/ota/updatescheck/UpdatesCheckWorker.kt b/app/src/main/java/net/pixelos/ota/updatescheck/UpdatesCheckWorker.kt
+index faf8fd8..a816c52 100644
+--- a/app/src/main/java/net/pixelos/ota/updatescheck/UpdatesCheckWorker.kt
++++ b/app/src/main/java/net/pixelos/ota/updatescheck/UpdatesCheckWorker.kt
+@@ -33,7 +33,7 @@ class UpdatesCheckWorker(
+     override suspend fun doWork(): Result {
+         return try {
+             val application = applicationContext as UpdaterApplication
+-            val fetchedAt = application.updatesRepository.fetchUpdates()
++            val fetchedAt = application.updatesRepository.fetchUpdates(notifyNewUpdates = true)
+             if (fetchedAt != null) {
+                 application.appStateRepository.setLastCheckedTimestamp(fetchedAt)
+             }
+diff --git a/app/src/main/java/net/pixelos/ota/util/StringUtil.kt b/app/src/main/java/net/pixelos/ota/util/StringUtil.kt
+index 4387edd..1997ef4 100644
+--- a/app/src/main/java/net/pixelos/ota/util/StringUtil.kt
++++ b/app/src/main/java/net/pixelos/ota/util/StringUtil.kt
+@@ -24,14 +24,14 @@ object StringUtil {
+     @JvmStatic
+     fun getTimeLocalized(context: Context, unixTimestamp: Long): String =
+         DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
+-            .localizedBy(getCurrentLocale(context)!!)
++            .localizedBy(getCurrentLocale(context))
+             .withZone(ZoneId.systemDefault())
+             .format(Instant.ofEpochSecond(unixTimestamp))
+ 
+     @JvmStatic
+     fun getDateLocalizedUTC(context: Context, style: FormatStyle, unixTimestamp: Long): String =
+         DateTimeFormatter.ofLocalizedDate(style)
+-            .localizedBy(getCurrentLocale(context)!!)
++            .localizedBy(getCurrentLocale(context))
+             .withZone(ZoneOffset.UTC)
+             .format(Instant.ofEpochSecond(unixTimestamp))
+ 
+@@ -70,6 +70,8 @@ object StringUtil {
+     }
+ 
+     @JvmStatic
+-    fun getCurrentLocale(context: Context): Locale? =
++    fun getCurrentLocale(context: Context): Locale =
+         context.resources.configuration.locales.getFirstMatch(context.resources.assets.locales)
++            ?: context.resources.configuration.locales[0]
++            ?: Locale.getDefault()
+ }
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+new file mode 100644
+index 0000000..42159c8
+--- /dev/null
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -0,0 +1,191 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-FileCopyrightText: The LineageOS Project
++     SPDX-License-Identifier: Apache-2.0
++-->
++<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
++    <string name="app_name">系统更新</string>
++    <string name="display_name">系统更新</string>
++
++    <string name="verification_failed_notification">校验失败</string>
++    <string name="verifying_download_notification">正在校验更新包</string>
++    <string name="downloading_notification">正在下载</string>
++    <string name="download_paused_notification">下载已暂停</string>
++    <string name="download_paused_error_notification">下载出错</string>
++    <string name="download_completed_notification">下载完成</string>
++    <string name="download_starting_notification">正在开始下载</string>
++    <string name="download_switch_confirm_title">暂停当前下载？</string>
++    <string name="download_switch_confirm_message">当前已有其他更新正在下载。开始此更新将暂停当前下载。</string>
++    <string name="update_failed_notification">更新失败</string>
++    <string name="installation_suspended_notification">安装已暂停</string>
++
++    <string name="new_updates_found_title">发现系统更新</string>
++    <string name="new_updates_found_summary">点击查看可用更新</string>
++
++    <string name="text_download_speed">%1$s，%2$s/秒</string>
++
++    <string name="installing_update">正在安装系统更新</string>
++    <string name="installing_update_error">安装失败</string>
++    <string name="installing_update_finished">更新就绪，等待重启</string>
++    <string name="finalizing_package">正在完成更新包安装</string>
++    <string name="preparing_ota_first_boot">正在准备首次启动</string>
++    <string name="dialog_prepare_zip_message">正在准备重启刷入更新包</string>
++    <string name="dialog_battery_low_title">电量过低</string>
++    <string name="dialog_battery_low_message_pct">当前电量过低，未充电时需至少 <xliff:g id="percent_discharging">%1$d</xliff:g>%% 电量，充电时需至少 <xliff:g id="percent_charging">%2$d</xliff:g>%% 电量才能继续。</string>
++    <string name="dialog_scratch_mounted_message">
++        <![CDATA[
++        请执行以下命令后重试更新：\n
++        • adb root\n
++        • adb enable-verity\n
++        • adb reboot
++        ]]>
++    </string>
++    <string name="dialog_scratch_mounted_title">挂载 OverlayFS 时无法安装更新</string>
++
++    <string name="reboot">立即重启</string>
++
++    <string name="menu_preferences">更新设置</string>
++    <string name="preferences_summary">后台检查、下载与安装</string>
++
++    <!-- System update screen -->
++    <string name="system_up_to_date_title">系统已是最新版本</string>
++    <string name="update_available_title">发现可用系统更新</string>
++    <string name="checking_for_update_title">正在检查更新…</string>
++    <string name="preparing_update_title">正在准备系统更新…</string>
++    <string name="downloading_update_title">正在下载系统更新…</string>
++    <string name="installing_update_title">正在安装系统更新…</string>
++    <string name="verifying_update_title">正在校验系统更新…</string>
++    <string name="update_paused_title">系统更新已暂停</string>
++    <string name="action_download_install">下载并安装</string>
++    <string name="downloading_installing_caption">正在下载并准备安装更新</string>
++    <string name="metered_warning_footnote">通过移动网络或按流量计费的 Wi-Fi 下载更新可能会产生额外流量费用。</string>
++    <string name="changelog_loading">正在加载更新日志…</string>
++    <string name="changelog_failed">更新日志暂时无法加载。</string>
++    <string name="changelog_empty">此版本未提供更新日志。</string>
++    <string name="updates_check_failed_title">无法检查更新</string>
++    <string name="check_for_update">检查更新</string>
++    <string name="header_last_check">上次成功检查更新时间：</string>
++    <string name="header_android_version_full">Android 版本：<xliff:g id="version" example="17">%1$s</xliff:g></string>
++    <string name="header_security_update_full">Android 安全更新：<xliff:g id="date" example="2026年12月1日">%1$s</xliff:g></string>
++    <string name="header_build_number_full">版本号：<xliff:g id="version" example="1797686751">%1$s</xliff:g></string>
++    <string name="action_back">返回</string>
++    <string name="menu_more_options">更多选项</string>
++
++    <!-- Update check -->
++    <string name="check_for_updates">检查更新</string>
++    <string name="checking_for_updates">正在检查更新</string>
++    <string name="check_your_internet_connection">请检查网络连接</string>
++    <string name="updates_check_failed">检查更新失败，请稍后重试。</string>
++    <string name="header_last_updates_check_time">上次检查：<xliff:g id="time" example="01:23">%1$s</xliff:g></string>
++    <string name="header_last_updates_check">上次检查：<xliff:g id="date" example="12月20日">%1$s</xliff:g>（<xliff:g id="time" example="01:23">%2$s</xliff:g>）</string>
++
++    <!-- Background sync -->
++    <string name="pref_category_background_sync">后台检查</string>
++    <string name="menu_auto_updates_check">定期自动检查更新</string>
++    <string name="menu_auto_updates_check_summary">在后台自动检查系统更新</string>
++    <string name="menu_auto_updates_check_interval">检查间隔</string>
++    <string name="time_unit_day">每天</string>
++    <string name="time_unit_week">每周</string>
++    <string name="time_unit_two_weeks">每两周</string>
++    <string name="time_unit_month">每月</string>
++
++    <!-- Download and installation -->
++    <string name="pref_category_download_install">下载与安装</string>
++    <string name="menu_auto_delete_updates">安装后自动删除更新包</string>
++    <string name="menu_auto_delete_updates_summary">更新成功后自动清理已下载的安装包</string>
++    <string name="menu_stream_updates">流式在线安装</string>
++    <string name="menu_stream_updates_summary">边下载边安装。关闭后将保留更新包以便导出。</string>
++    <string name="menu_delete_update">删除</string>
++    <string name="menu_export_update">导出更新包</string>
++    <string name="menu_metered_network_warning">流量网络提醒</string>
++    <string name="menu_metered_network_warning_summary">使用移动数据下载更新前进行确认提示</string>
++    <string name="menu_ab_perf_mode">提高更新优先级</string>
++    <string name="menu_ab_perf_mode_summary">加快安装速度，但可能短暂影响设备流畅度</string>
++    <string name="menu_ab_perf_mode_summary_charging">连接交流电源充电时自动启用</string>
++    <string name="menu_update_recovery">同步更新 Recovery</string>
++    <string name="menu_update_recovery_summary">随系统更新自动同步常驻 PixelOS Recovery</string>
++
++    <string name="snack_updates_found">发现新版本</string>
++    <string name="snack_no_updates_found">未发现新版本</string>
++    <string name="snack_download_failed">下载失败，请检查网络后点击继续以断点续传。</string>
++    <string name="snack_download_verification_failed">更新包签名或 SHA-256 校验失败，已删除损坏文件。</string>
++    <string name="snack_download_verified">下载并校验完成。</string>
++
++    <string name="snack_update_not_installable">无法在当前系统版本上安装此更新。</string>
++
++    <string name="header_android_version">Android <xliff:g id="version" example="17">%1$s</xliff:g></string>
++
++    <!-- Banner -->
++    <string name="build_date">构建日期</string>
++    <string name="security_update">安全更新</string>
++    <string name="report_issues">反馈问题</string>
++    <string name="header_review_updates">查看历史版本与更新日志：</string>
++    <string name="found_bug">遇到问题？请在项目页面提交反馈：</string>
++
++    <string name="updates_zero_state_title">暂无可用更新</string>
++    <string name="updates_zero_state_description">有适合此设备的新版本时将在此处显示。</string>
++
++    <string name="list_build_version">PixelOS <xliff:g id="version" example="17.0">%1$s</xliff:g></string>
++    <string name="list_build_version_date">PixelOS <xliff:g id="version" example="17.0">%1$s</xliff:g> - <xliff:g id="date" example="2026年12月20日">%2$s</xliff:g></string>
++    <string name="list_update_size">更新包大小：<xliff:g id="size" example="2.14 GB">%1$s</xliff:g></string>
++    <string name="list_security_update">安全补丁：<xliff:g id="date" example="2026年12月">%1$s</xliff:g></string>
++    <string name="list_major_android_upgrade">Android 大版本升级</string>
++    <string name="list_full_install">完整更新包：可直接保留数据覆盖升级</string>
++    <string name="list_major_upgrade_recovery_install"><xliff:g id="brand_name" example="PixelOS">%1$s</xliff:g> 大版本升级需按说明手动刷入。</string>
++    <string name="list_downgrade_blocked">此版本早于当前系统，无法降级安装。</string>
++    <string name="list_download_progress_newer">已下载 <xliff:g id="filesize_without_unit" example="1.05 GB">%1$s</xliff:g> / <xliff:g id="filesize_without_unit" example="2.14 GB">%2$s</xliff:g></string>
++    <string name="list_download_progress_eta_newer">已下载 <xliff:g id="filesize_without_unit" example="1.05 GB">%1$s</xliff:g> / <xliff:g id="filesize_without_unit" example="2.14 GB">%2$s</xliff:g>（剩余 <xliff:g id="eta" example="3 分钟">%3$s</xliff:g>）</string>
++    <string name="list_verifying_update">正在校验更新包</string>
++    <string name="see_more">展开其余 %1$d 项</string>
++    <string name="see_less">收起</string>
++
++    <string name="action_download">下载</string>
++    <string name="action_pause">暂停</string>
++    <string name="action_resume">继续</string>
++    <string name="action_install">立即安装</string>
++    <string name="action_info">详情</string>
++    <string name="action_delete">删除</string>
++
++    <string name="confirm_cancel_dialog_title">取消下载</string>
++    <string name="confirm_cancel_dialog_message">确定要取消下载并删除已下载文件吗？</string>
++
++    <string name="confirm_delete_dialog_title">删除文件</string>
++    <string name="confirm_delete_dialog_message">确定要删除已下载的更新包吗？</string>
++
++    <string name="apply_update_dialog_title">安装系统更新</string>
++    <string name="apply_update_dialog_message">即将安装 <xliff:g id="update_name">%1$s</xliff:g>。\n\n点击“<xliff:g id="ok">%2$s</xliff:g>”后，系统将解密准备更新包并自动重启进入 Recovery 验证签名与刷入，完成后自动重启回系统（保留全部数据）。\n\n注意：此功能需要配套 PixelOS Recovery（或兼容 Recovery），否则需手动刷入。</string>
++    <string name="apply_update_dialog_message_ab">即将安装 <xliff:g id="update_name">%1$s</xliff:g>。\n\n点击“<xliff:g id="ok">%2$s</xliff:g>”后，设备将在后台开始安装，完成后会提示重启。</string>
++
++    <string name="cancel_installation_dialog_title">取消安装</string>
++    <string name="cancel_installation_dialog_message">确定要取消本次系统更新安装吗？</string>
++
++    <string name="label_download_url">下载地址</string>
++
++    <string name="dialog_export_title">正在导出更新包</string>
++    <string name="notification_export_success">更新包已导出</string>
++    <string name="notification_export_fail">导出失败</string>
++    <string name="toast_already_exporting">已有导出任务正在进行</string>
++    <string name="toast_export_started">已开始导出</string>
++
++    <string name="update_over_metered_network_title">流量下载提醒</string>
++    <string name="update_over_metered_network_message">当前正在使用按流量计费的网络，更新包体积较大（约 2 GB），是否继续下载？</string>
++
++    <string name="blocked_update_dialog_title">无法安装更新</string>
++    <string name="blocked_update_dialog_message">此 Android 大版本更新无法通过内置更新器直接安装。</string>
++
++    <string name="blocked_update_dialog_title_downgrade">禁止降级</string>
++    <string name="blocked_update_dialog_message_downgrade">此更新版本早于当前系统，无法安装。</string>
++
++    <string name="export_channel_title">导出完成</string>
++    <string name="new_updates_channel_title">发现新更新</string>
++    <string name="ongoing_channel_title">正在下载与安装</string>
++    <string name="update_failed_channel_title">更新失败</string>
++
++    <string name="local_update_import">本地安装更新包</string>
++    <string name="local_update_import_summary">选择本地更新包进行校验与安装</string>
++    <string name="local_update_import_progress">正在导入并校验本地更新包…</string>
++    <string name="local_update_import_success_title">更新包导入成功</string>
++    <string name="local_update_import_success_message">构建日期：<xliff:g id="build_date" example="12月20日">%1$s</xliff:g>\n\n返回后即可点击安装。</string>
++    <string name="local_update_import_failure">本地更新包导入或签名校验失败</string>
++    <string name="local_update_name">本地更新包</string>
++</resources>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 967b9bd..9550a64 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -18,9 +18,9 @@
+          The path is relative to the root of the external storage.-->
+     <string name="export_path" translatable="false">PixelOS updates/</string>
+ 
+-    <!-- Placeholders: {branch} is net.pixelos.version; {device} is ro.custom.device. -->
+-    <string name="updater_server_url" translatable="false">https://raw.githubusercontent.com/PixelOS-AOSP/official_devices/{branch}/API/updater/{device}.json</string>
+-    <string name="changelog_url" translatable="false">https://raw.githubusercontent.com/PixelOS-AOSP/official_devices/{branch}/API/updater/changelogs/{device}.md</string>
++    <!-- Placeholders: {branch} is net.pixelos.version; {type} is net.pixelos.build_type; {device} is ro.custom.device. -->
++    <string name="updater_server_url" translatable="false">https://raw.githubusercontent.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/{branch}-{type}/ota/{device}.json</string>
++    <string name="changelog_url" translatable="false">https://raw.githubusercontent.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/{branch}-{type}/ota/changelog.md</string>
+ 
+     <string name="verification_failed_notification">Verification failed</string>
+     <string name="verifying_download_notification">Verifying update</string>
+@@ -82,6 +82,7 @@
+     <string name="header_last_check">Last successful check for update:</string>
+     <string name="header_android_version_full">Android version: <xliff:g id="version" example="16">%1$s</xliff:g></string>
+     <string name="header_security_update_full">Android security update: <xliff:g id="date" example="5 July 2026">%1$s</xliff:g></string>
++    <string name="header_build_number_full">Build number: <xliff:g id="version" example="1797686751">%1$s</xliff:g></string>
+     <string name="action_back">Back</string>
+     <string name="menu_more_options">More options</string>
+ 
+@@ -135,10 +136,10 @@
+     <string name="build_date">Build date</string>
+     <string name="security_update">Security update</string>
+     <string name="report_issues">Report issues</string>
+-    <!-- Empty by default; products may overlay a canonical issue-reporting URL. -->
+-    <string name="report_issue_url" translatable="false" />
++    <!-- Canonical issue-reporting URL for Xiaomi Mi 6 (sagit) tuned builds. -->
++    <string name="report_issue_url" translatable="false">https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/issues</string>
+     <string name="header_review_updates">Review updates and recent changes on</string>
+-    <string name="header_download_url" translatable="false">download.pixelos.net</string>
++    <string name="header_download_url" translatable="false">github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit</string>
+     <string name="found_bug">Found a bug? Report it with our bug report guide:</string>
+ 
+     <string name="updates_zero_state_title">No updates available</string>
+
+base-commit: 3a80f17bc041de166895ffd2b8738c2f451fba93
+-- 
+2.50.1 (Apple Git-155)

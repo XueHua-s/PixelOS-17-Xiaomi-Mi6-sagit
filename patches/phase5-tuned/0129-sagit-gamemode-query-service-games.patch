@@ -1,0 +1,37 @@
+From e9fc39e635e7e2bc070db9537a24228cb5105473 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Sun, 20 Dec 2026 02:38:44 +0800
+Subject: [PATCH] GameMode: delegate game discovery to GameManagerService
+
+Avoid duplicating GameManagerService's game recognition rule in
+GameModeActivity. Query GameManager.getGameModeInfo() for non-system
+launcher apps so legacy isGame and recognized Chinese/channel games
+appear automatically in Settings -> System -> Game Mode.
+---
+ .../src/org/lineageos/sagit/gamemode/GameModeActivity.java  | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/GameMode/src/org/lineageos/sagit/gamemode/GameModeActivity.java b/GameMode/src/org/lineageos/sagit/gamemode/GameModeActivity.java
+index cde7aae..dad10b2 100644
+--- a/GameMode/src/org/lineageos/sagit/gamemode/GameModeActivity.java
++++ b/GameMode/src/org/lineageos/sagit/gamemode/GameModeActivity.java
+@@ -126,8 +126,12 @@ public final class GameModeActivity extends Activity {
+                         PackageManager.ResolveInfoFlags.of(0))) {
+                     if (Thread.currentThread().isInterrupted()) return;
+                     ApplicationInfo app = entry.activityInfo.applicationInfo;
+-                    if (app.category != ApplicationInfo.CATEGORY_GAME
+-                            || !seen.add(app.packageName)) continue;
++                    if (!seen.add(app.packageName)) continue;
++                    // Delegate game recognition to GameManagerService so domestic/channel
++                    // games appear without duplicating package lists here.
++                    boolean isSystem = (app.flags & (ApplicationInfo.FLAG_SYSTEM
++                            | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
++                    if (isSystem && app.category != ApplicationInfo.CATEGORY_GAME) continue;
+                     GameModeInfo info = games.getGameModeInfo(app.packageName);
+                     if (info == null) continue;
+                     int index = indexOf(info.getActiveGameMode());
+-- 
+2.50.1 (Apple Git-155)
+
+
+base-commit: 393b24467d6f59b09c8c68d30fc84176fb784ddd

@@ -23,3 +23,8 @@ device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0121-sagit-game-pla
 kernel/xiaomi/msm8998 dc94467e3d73e8c1a2167da6846936dc5d1a6815 0122-proc-status-rss-anon.patch
 kernel/xiaomi/msm8998 dc94467e3d73e8c1a2167da6846936dc5d1a6815 0123-kernel-close-range.patch
 kernel/xiaomi/msm8998 dc94467e3d73e8c1a2167da6846936dc5d1a6815 0124-qcacld-release-allocated-mac.patch
+device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0125-sagit-enable-updater.patch
+packages/apps/Updater 3a80f17bc041de166895ffd2b8738c2f451fba93 0126-updater-github-ota-and-non-ab-fixes.patch
+device/custom/sepolicy b382bc468e5f44392c181913fa6e29ff9b3727b9 0127-custom-sepolicy-label-build-type.patch
+frameworks/base 1d1b7f8bdd3b157764b41d3ae7f2dd3746ee4189 0128-framework-chinese-mainstream-games.patch
+device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0129-sagit-gamemode-query-service-games.patch
