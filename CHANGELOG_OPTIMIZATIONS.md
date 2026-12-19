@@ -1,6 +1,6 @@
 # PixelOS 17 · 小米 6 优化记录
 
-设备为 sagit，MSM8998、Adreno 540、6 GB RAM。macOS 检查覆盖源代码与宿主模拟。2026-12-17 至 2026-12-18 在 WSL2 陆续完成 R8 验收、优化版 `1797490666`、浏览器修复版 `1797508722` 以及四大模块全栈改造版 [`1797579833`](DELIVERY_REPORT.md#优化版-1797579833) 构建签名。`1797579833` 直接以公开单包 ZIP 完成保留数据升级、三分区读回、LMKD 实杀、双开关内存扩展开启/回退空间回收与正常重启验证。不同阶段应整套取用同名标签，并使用同一批 Phase 5 兼容修复。
+设备为 sagit，MSM8998、Adreno 540、6 GB RAM。macOS 检查覆盖源代码与宿主模拟。2026-12-17 至 2026-12-19 在 WSL2 陆续完成 R8 验收、优化版 `1797490666`、浏览器修复版 `1797508722`、四大模块全栈改造版 `1797579833` 以及热点修复与 RAM 分档默认内存扩展版 [`1797686751`](DELIVERY_REPORT.md#优化版-1797686751) 构建签名。`1797686751` 已在小米 6 真机完成保留数据升级、三分区与公开单包 ZIP 逐块读回一致、连续 6 次个人热点开关压测与真机默认态验证。不同阶段应整套取用同名标签，并使用同一批 Phase 5 兼容修复。
 
 | 检查点 | 分支 | 新增内容 |
 | --- | --- | --- |
@@ -73,6 +73,22 @@
 - top-app 可用 0–7，后台组、system-background 和 restricted 与小核掩码取交集。GMS 在这些组内时随组限制，前台、导航和通话等不强迁。共享小核时钟无法给单一后台任务硬锁低频。用户态保留原始值和过渡状态，退出时尊重其他控制者的后续更改。
 - 可选免打扰默认关闭。开启后抑制普通应用提示音、振动与悬浮横幅，保留来电、闹钟、系统、紧急、全屏与前台服务类通知。保持用户原有全局勿扰设置。Wi-Fi 低延迟由系统请求并归因给游戏 UID，实际效果受驱动与系统策略影响。
 - 识别后台 dexopt、Play 服务和商店的部分更新维护 Job。保留前台服务及更高偏好、用户发起和加急任务。组件名混淆或由其他调度器启动的更新可能不受此规则影响。退出后由原调度器重新评估，不停用 Play 服务或推送通道。
+
+### 优化版 1797686751：修复个人热点一开即关 + 按 RAM 分档默认内存扩展
+
+控制仓 [93be1e0](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/93be1e001d10aa2dc4f621f5eced98b9d8d85a46) 在 `1797579833` 四大模块基础上新增两份内核补丁并更新内存扩展默认策略（合计 42 份 Phase 5 补丁：18 份公共 + 24 份优化，`series_sha256` 为 `a66ce3ff91a728eb204418566968824a179cf093e665d12d137b7c6016af1c90`）：
+
+1. **彻底修复 Wi-Fi 个人热点一开即关（`0123` + `0124`）**：
+   - **根因 1（`dnsmasq` 启动即死）**：Android 17 `Tethering` 调用 Bionic `posix_spawn(..., POSIX_SPAWN_CLOEXEC_DEFAULT)` 启动 `/system/bin/dnsmasq` 时依赖 Linux 5.9 的 `close_range(2)`（系统调用号 `436`）。Linux 4.4.302 缺失该调用返回 `-ENOSYS`，导致子进程在 `execve` 前以 `127` 退出、父进程管道 `Broken pipe`、热点瞬时关闭。
+   - **修复 1（[0123-kernel-close-range.patch](patches/phase5-tuned/0123-kernel-close-range.patch)）**：为 arm64（`__NR_syscalls 437`）与 compat arm32（`__NR_compat_syscalls 437`）完整反向移植 `close_range(2)`，支持标志 `0`、`CLOSE_RANGE_UNSHARE` 与 `CLOSE_RANGE_CLOEXEC`（沿用既有 `include/linux/fdtable.h` 避免新增内核头引起全量重析）。
+   - **根因 2（随机 MAC 槽位泄漏）**：`qcacld-3.0` 为 AP/STA 分配派生 MAC 后，用户态随机 MAC 覆盖 `adapter->macAddressCurrent`，适配器销毁时用随机后的 MAC 释放派生槽位失败（`Releasing non existing MAC`），连续开关两次热点即永久耗尽槽位返回 `-ENOSPC`。
+   - **修复 2（[0124-qcacld-release-allocated-mac.patch](patches/phase5-tuned/0124-qcacld-release-allocated-mac.patch)）**：在 `struct hdd_adapter_s` 记录初始分配的 `macAddressAllocated`，并通过幂等封装 `wlan_hdd_release_adapter_intf_addr()` 统一回收全部 8 处释放与错误回退路径。
+2. **按 RAM 规格分档默认内存扩展（更新 `0104` / `0106`）**：
+   - 当用户未显式配置属性（`persist.sys.sagit.zram_gb` / `persist.sys.sagit.flash_swap_gb` 为空）时：
+     - **内存压缩（ZRAM）**：惰性读取 `/proc/meminfo` `MemTotal`，**4 GB RAM 默认 2 GB，6/8 GB RAM 默认 4 GB**（纯内存 LZ4，`prio=100`）；
+     - **闪存扩展**：**默认 2 GB**（每启动独立 fscrypt AES-256-XTS 加密文件，`prio=10`，要求 `/data/per_boot` 至少保留 `所选容量 + 4 GiB`，不足则安全回退 `low_space`）。
+   - 保留完整可调与显式关闭能力：用户手动选择“关闭”（写入 `"0"`）时不读取 `/proc/meminfo`、不创建交换设备；保留数据升级用户若此前手动设过 `"0"`，升级后不会强行覆盖。Settings UI 惰性查询 `ActivityManager.MemoryInfo` 并同步更新四套语言说明文案。
+3. **实机验证**：公开单包 `PixelOS_sagit-17.0-tuned.zip`（`2,135,430,459` 字节，42 份补丁）在小米 6 完成三分区逐块读回一致、连续 6 次随机 MAC 热点开关压测与真机默认态（`4G ZRAM + 2G Flash`，`SwapTotal = 6,291,448 kB`）及设置页验证，详见[交付报告 · 优化版 1797686751](DELIVERY_REPORT.md#优化版-1797686751)。
 
 ### 优化版 1797579833：95°C 近无温控、Plan B 调度/IO、LMKD `RssAnon` 修复与 0 ZRAM / 独立双扩展
 

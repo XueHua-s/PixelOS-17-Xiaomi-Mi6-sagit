@@ -1,10 +1,55 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-18 · Phase 5，优化版 `1797579833`（95°C 近无温控 + 电池充电保护、Plan B 四大核常驻调度与 UFS 2.1 `deadline` 优化、Linux 4.4 `RssAnon` 反向移植根治 LMKD 零击杀卡死、默认 0 ZRAM + 独立内存压缩/加密闪存扩展可选设置）已直接以公开单包 ZIP 在小米 6 上完成保留数据升级、三分区读回、LMKD 实杀、双开关开启/回退空间自动回收与正常重启验收，专项限制见下文。
+2026-12-20 · Phase 5，最新优化版 `1797686751` 在 `1797579833` 四大模块改造（95°C 近无温控 + 电池充电保护、Plan B 四大核常驻调度与 UFS 2.1 `deadline` 优化、`RssAnon` LMKD 零击杀修复、Adreno V490 与浏览器沙箱修复）的基础上，彻底修复**个人热点一开即关**（`0123` 内核 `close_range(2)` 反向移植 + `0124` `qcacld-3.0` 随机 MAC 槽位泄漏修复），并将内存扩展默认策略升级为按 RAM 分档（**4 GB RAM 默认 2 GB ZRAM、6/8 GB RAM 默认 4 GB ZRAM，闪存扩展默认 2 GB**，支持独立调档与显式关闭）。已在小米 6 完成保留数据升级、三分区与公开单包 ZIP 3/3 逐块读回一致、连续 6 次热点开关压测与真机默认态验收，专项限制见下文。
 
-R7 的位图传输故障经 0018 修复。R8 通过签名、安装、分区读回、两次启动、桌面、联网、触控、声音及内存回收检查。首个优化版 `1797490666` 与浏览器沙箱修复版 `1797508722` 依次完成保留数据升级；本次 `1797579833` 在同签名链上完成四大模块全栈改造与真机闭环验收。
+R7 的位图传输故障经 0018 修复。R8 通过签名、安装、分区读回、两次启动、桌面、联网、触控、声音及内存回收检查。优化版 `1797490666` → `1797508722` → `1797579833` → `1797686751` 在同签名链上依次完成保留数据升级与真机闭环验收。
 
-## 优化版 1797579833
+## 优化版 1797686751
+
+[GitHub Releases](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/tag/pixelos-17-sagit-1797686751) · [新版安装指南](docs/INSTALL.md) · [优化记录](CHANGELOG_OPTIMIZATIONS.md)
+
+**同签名优化版从 `1797579833` 保留数据升级至 `1797686751`，写入 `boot`/`recovery`/`cust`/`system` 后，三分区写入数据块 3/3 与公开单包 ZIP 逐块读回完全一致，用户数据完整保留。** 说明：验收现场因外接 USB Hub 约 57 秒周期断连触发 `adb sideload` 中断，现场将公开单包 `PixelOS_sagit-17.0-tuned.zip` 离线解码为纯 `RAW`/`DONT_CARE` 稀疏镜像（`system` 拆分为 9 段可续传稀疏段）经 Fastboot 写入 `boot`/`recovery`/`cust`/`system`（保持 `userdata` 未触碰），随后立即在设备块设备上逐块读回并与公开单包 ZIP 的 `expected_blocks` 核验 3/3 逐位一致；普通用户使用直连稳定数据线按[安装指南](docs/INSTALL.md)执行标准 `adb sideload` 即可，跳过格式化 Data。
+
+### 公开单包与原始签名文件（1797686751）
+
+[单个完整 ZIP](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797686751/PixelOS_sagit-17.0-tuned.zip) · [安装与回退](docs/INSTALL.md) · [校验表](releases/1797686751/SHA256SUMS) · [发布清单](releases/1797686751/release.json) · [锁定源码](releases/1797686751/manifest.xml)
+
+| 公开单包文件（实机写入源包） | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `PixelOS_sagit-17.0-tuned.zip` | 2,135,430,459 | `74e9a2f44082b7ab5ade91436344653481de64a4540cff8b586d343c53a83340` |
+| `boot.img` | 16,371,712 | `b4da763002241b99a4c37a73f7610db0df847f92033649d3619925f994c5f328` |
+| `recovery.img` | 30,470,144 | `e80552d36c28c30e710e3cba2d8946124ef4225c1083ba25e795c7c106495d8b` |
+| `manifest.xml` | 295,789 | `408f46a793c04731f7023c5d0bb48c4ee557c7ed438ed1f921a1c064d1f44d7c` |
+| `releasekey.x509.pem` | 1,135 | `3fd82c055b4863953bc76cde7fb0ee486696bd0f2567f16abd8ff7138edbb231` |
+| `release.json` | 13,066 | `f65d1b5661a3a9c0853f947a743bb75fe324af6317ad3b0d99c117fa61f5d388` |
+
+| 本地未重压原件（WSL2 `~/pixelos-17/releases/tuned/`） | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `PixelOS_sagit-17.0-tuned.zip` | 2,157,346,454 | `b1c3bd1104ae09fb55067c4c01e6bc1a5982487633f9da9e1015842c1575dc53` |
+| `release.json` | 13,066 | `342ad91f0efc4b57b172d8ccdbcda94674915c4eec3225c3af6a889b7499f260` |
+
+### 改造范围、静态门控与编译签名（1797686751）
+
+- **补丁与门控**：源码检查点维持 `010b395`（1,243 个工程锁定清单不变），控制仓为 [93be1e0](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/93be1e001d10aa2dc4f621f5eced98b9d8d85a46)，应用 18 份公共补丁 + 24 份优化补丁（共 42 份，`series_sha256` 为 `a66ce3ff91a728eb204418566968824a179cf093e665d12d137b7c6016af1c90`）。新增 `0123-kernel-close-range.patch`（arm64 + compat arm32 `close_range(2)` 系统调用 `436`，标志常量置于既有 `include/linux/fdtable.h`）、`0124-qcacld-release-allocated-mac.patch`（8 处释放/错误路径经幂等 `wlan_hdd_release_adapter_intf_addr()` 归还初始分配 MAC），并更新 `0104`/`0106` 支持 RAM 分档惰性默认策略。构建前 macOS 全量门控 100% 通过：`tools/memory-expansion/check.py` 105/105 场景、`tools/memory-expansion/check_memory_settings.py` 四语言与惰性 IPC 校验、`unittest` 116/116、`tools/verify_tuned.py` 全部检查。
+- **构建、官方签名与无损单包重签**：在 WSL2 Ubuntu 24.04 原生 ext4 工作区增量构建（`SOONG_INCREMENTAL_ANALYSIS=false`）并通过 `VERIFY_INPUTS_PASSED 93be1e0` 与官方发布密钥签名。随后将 `vendor.new.dat.br` 以 `brotli -q 11` 无损重压至 `160,128,807` 字节（完整 ZIP 净省 `21,915,995` 字节，小于 2 GiB）并用原发布密钥重签，签名卷经 `try/finally` 立即关闭并复核 `KEY_VOLUME_FINAL_STATE=closed`。WSL2 与 macOS 双端均通过 `compact_ota.verify`、`openssl cms` 整包验签与 `SHA256SUMS` 6/6 校验。
+
+### 升级写入范围与真机块读回（1797686751）
+
+实机保留 `userdata` 写入后，直接从 `/dev/block/bootdevice/by-name/{boot,system,cust}` 逐块读回并与公开单包 `PixelOS_sagit-17.0-tuned.zip` 解码期望比对，3/3 完全一致：
+
+| 物理分区 | 区段 | 块数 | 实机读回 SHA-256（与公开单包一致） |
+| --- | ---: | ---: | --- |
+| boot | 1 | 3,997 | `b4da763002241b99a4c37a73f7610db0df847f92033649d3619925f994c5f328` |
+| system | 32 | 941,880 | `28632c2c5f1ed1ebd247b0db9bc2ee75d7321098dc2d24d1969d5b3cc4f3a59f` |
+| cust | 7 | 112,758 | `1c3f750118d57876df591a008e78f2ba65417d7c8e9af8b3ae30bfbdc5682b37` |
+
+### 1797686751 真机全项实测结果
+
+- **系统基线与零回归核验**：确认 `ro.build.version.incremental=1797686751`、`release-keys`、`SELinux Enforcing`、内核 `4.4.302-perf+ #4 SMP PREEMPT Sat Dec 19 22:21:25 +08 2026 aarch64`、`RssAnon` 生效、`cpu_online=0-7`、`core_ctl=0`、HMP `65/45`、`policy4 down_rate_limit_us=30000`、`adreno_idler=N`、`policy4_max=2457600`、`gpu_max=710000000`、原厂 `vendor.thermal-engine` 未启动、`sagit-thermal` / `sagit-game` / `lmkd` 均正常运行、`GLES: Qualcomm, Adreno (TM) 540, OpenGL ES 3.2 V@0490.0`（Ganesh SkiaGL），0 新增 AVC denial。
+- **个人热点 6 次连续开关与实况验收**：启用随机 MAC（`MacRandomizationSetting=2`）连续执行 5 轮 `start-softap` / `stop-softap` + 第 6 轮驻留详检，**6/6 全部成功**。第 6 轮实测确认 `wlan2` UP（`f2:46:34:44:ea:d7`、`10.28.236.27/24`）、`hostapd` 与 `/system/bin/dnsmasq`（`dns_tether`）稳定存活并监听 `[10.28.236.27]:53` / `[fe80::...]:53` / `[127.0.0.1]:53` / `[::1]:53`，事件日志输出 `Tethering started successfully`，关闭热点时 `dnsmasq` 响应 `SIGTERM` 干净退出；全程 **0 `EREMOTEIO 121`、0 `Broken pipe`、0 `-ENOSPC` / `No free derived Addresses` / `Releasing non existing MAC`、0 AVC denial**。
+- **真机全新默认内存扩展态与设置页验收**：清空 `persist.sys.sagit.zram_gb` 与 `persist.sys.sagit.flash_swap_gb` 后完整重启模拟全新 6 GB 机型开机，验证未设属性时自动生效：`sys.sagit.zram_gb=4`、`sys.sagit.flash_swap_state=active_2g`；`/proc/swaps` 挂载 `/dev/block/zram0`（`4,194,300 kB`, `prio=100`）与 `/dev/block/loop43`（`2,097,148 kB`, `prio=10`），`MemTotal = 5,859,308 kB`、`SwapTotal = 6,291,448 kB`（`6 GiB`），VM 参数自动就位 `extra_free_kbytes=81920`、`min_free_kbytes=16384`、`swappiness=35`、`vfs_cache_pressure=50`；启动 `SagitMemoryExpansionSettings` 确认 `All preferences added, reporting fully drawn`，0 异常、0 AVC denial。
+
+## 优化版 1797579833（历史版本）
 
 [GitHub Releases](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/tag/pixelos-17-sagit-1797579833) · [新版安装指南](docs/INSTALL.md) · [优化记录](CHANGELOG_OPTIMIZATIONS.md)
 
