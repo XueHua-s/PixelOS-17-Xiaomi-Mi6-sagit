@@ -28,3 +28,11 @@ packages/apps/Updater 3a80f17bc041de166895ffd2b8738c2f451fba93 0126-updater-gith
 device/custom/sepolicy b382bc468e5f44392c181913fa6e29ff9b3727b9 0127-custom-sepolicy-label-build-type.patch
 frameworks/base 1d1b7f8bdd3b157764b41d3ae7f2dd3746ee4189 0128-framework-chinese-mainstream-games.patch
 device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0129-sagit-gamemode-query-service-games.patch
+vendor/pixel/themepicker 28a194eb2eeddb8985723501a1688a9b71d3c356 0130-themepicker-defer-heavy-wallpapers.patch
+packages/apps/Aperture 4114d9387aae5509534bee29776edbc934c64c24 0131-aperture-default-max-quality.patch
+device/xiaomi/msm8998-common bb6c98e2f1348c45efe3234f1d0caf1fd469d80e 0132-msm8998-camera-isp-quality.patch
+device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0133-sagit-aperture-and-photos.patch
+device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0134-sagit-charging-bypass-and-telemetry.patch
+frameworks/base 1d1b7f8bdd3b157764b41d3ae7f2dd3746ee4189 0135-framework-frozen-zram-reclaim.patch
+system/memory/lmkd c3601e823bd07c9c190f67e2f9bc7486e4978328 0136-lmkd-frozen-zram-reclaim.patch
+device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0137-sagit-geek-suite-ui.patch

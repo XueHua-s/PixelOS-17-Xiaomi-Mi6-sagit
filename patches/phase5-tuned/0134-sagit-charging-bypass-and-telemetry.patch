@@ -1,0 +1,1027 @@
+From 07a71c35fca3323a4cdefee1508faac483d6fa92 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Sun, 20 Dec 2026 03:34:04 +0800
+Subject: [PATCH] sagit: add charging limit, true bypass, on-demand telemetry
+ and SEPolicy
+
+Extend vendor.sagit-thermal with a fail-closed charging protection state
+machine and on-demand telemetry publisher, backed by Full-Treble SELinux
+policy with zero neverallow violations or violator attributes.
+
+Hardware & safety design:
+- Drives /sys/class/power_supply/battery/charging_enabled (USER_VOTER on
+  chg_disable_votable in qpnp-smb2.c:1174-1175 -> true USB-to-VSYS bypass
+  without touching input_suspend).
+- Adds supplementary group 'system' in sagit-thermal.rc (keeping empty
+  capabilities, no CAP_DAC_OVERRIDE) so vendor.sagit-thermal matches
+  ueventd.qcom.rc:177 (0660 system:system on battery/charging_enabled).
+- Preserves the 95/100/105 C CPU/GPU guard and battery/xo_therm
+  system_temp_level thermal charging guard (THERMAL_DAEMON_VOTER) intact.
+- Charging policy (charging.h / charging.cpp):
+  * Charge limits {75, 80, 85, 90}% with 5% resume hysteresis (limit - 5);
+    invalid/unset values fail-safe to 0 (off).
+  * Manual True Bypass with <= 15% safety floor.
+  * Game Auto-Bypass across all active sagit game profiles (balanced,
+    performance, battery via vendor.sagit.game.active / game_until_ms)
+    with <= 25% safety floor.
+  * Sysfs read fault fails safe to charging_enabled=1 and clears hold.
+  * Writes charging_enabled only on state transitions.
+- On-demand telemetry:
+  * Publishes 12-field v1 CSV to vendor.sagit.telemetry (<= 91 bytes) at
+    1 Hz when sys.sagit.telemetry.enable=1 (GPU MHz from kgsl gpuclk,
+    battery capacity, temp deci-C, signed current_now uA positive while
+    charging per qpnp-fg-gen3.c:3268,3451 + qpnp-smb2.c:1145-1149,
+    voltage_now uV, usb/pc_port/dc online, normalized status, bypass
+    reason, USER_VOTER chg_en, thermal chg_lvl).
+  * Skips extra KGSL/battery polling and extra wakeups when disabled.
+- Full-Treble SELinux policy:
+  * Declares system_restricted_prop(sagit_charging_prop) in
+    sepolicy/system_ext/{public,private} (wired in BoardConfig.mk),
+    writable only by init and platform_app (SagitGameMode) and readable
+    by vendor_sagit_thermal.
+  * Declares vendor_restricted_prop(vendor_sagit_telemetry_prop) in
+    sepolicy/property.te, writable only by vendor_sagit_thermal and
+    readable by platform_app.
+  * Labels kgsl gpuclk via genfscon (vendor_sysfs_kgsl_gpuclk) and grants
+    minimal read/write access on sysfs_battery_supply and read access on
+    sysfs_usb_supply.
+---
+ BoardConfig.mk                                |   2 +
+ configs/sagit-power/Android.bp                |   5 +-
+ configs/sagit-power/charging.cpp              | 224 +++++++++++++
+ configs/sagit-power/charging.h                |  86 +++++
+ configs/sagit-power/charging_test.cpp         | 310 ++++++++++++++++++
+ configs/sagit-power/sagit-thermal.rc          |   2 +-
+ configs/sagit-power/test-thermal.sh           |   5 +
+ configs/sagit-power/thermal.cpp               |  82 ++++-
+ sepolicy/genfs_contexts                       |   1 +
+ sepolicy/platform_app.te                      |   2 +
+ sepolicy/property.te                          |   1 +
+ sepolicy/property_contexts                    |   1 +
+ sepolicy/system_ext/private/platform_app.te   |   3 +
+ sepolicy/system_ext/private/property.te       |   2 +
+ sepolicy/system_ext/private/property_contexts |   5 +
+ sepolicy/system_ext/public/property.te        |   5 +
+ sepolicy/vendor_sagit_thermal.te              |  13 +-
+ 17 files changed, 736 insertions(+), 13 deletions(-)
+ create mode 100644 configs/sagit-power/charging.cpp
+ create mode 100644 configs/sagit-power/charging.h
+ create mode 100644 configs/sagit-power/charging_test.cpp
+ create mode 100644 sepolicy/platform_app.te
+ create mode 100644 sepolicy/system_ext/private/platform_app.te
+ create mode 100644 sepolicy/system_ext/private/property.te
+ create mode 100644 sepolicy/system_ext/private/property_contexts
+ create mode 100644 sepolicy/system_ext/public/property.te
+
+diff --git a/BoardConfig.mk b/BoardConfig.mk
+index fed891b..f640d80 100644
+--- a/BoardConfig.mk
++++ b/BoardConfig.mk
+@@ -33,6 +33,8 @@ TARGET_VENDOR_PROP += $(DEVICE_PATH)/vendor.prop
+ 
+ # SELinux
+ BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy
++SYSTEM_EXT_PUBLIC_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/system_ext/public
++SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/system_ext/private
+ 
+ # Inherit from proprietary files
+ include vendor/xiaomi/sagit/BoardConfigVendor.mk
+diff --git a/configs/sagit-power/Android.bp b/configs/sagit-power/Android.bp
+index ec1800d..3685505 100644
+--- a/configs/sagit-power/Android.bp
++++ b/configs/sagit-power/Android.bp
+@@ -3,7 +3,10 @@
+ cc_binary {
+     name: "sagit-thermal",
+     vendor: true,
+-    srcs: ["thermal.cpp"],
++    srcs: [
++        "thermal.cpp",
++        "charging.cpp",
++    ],
+     init_rc: ["sagit-thermal.rc"],
+     cpp_std: "c++17",
+     shared_libs: ["liblog"],
+diff --git a/configs/sagit-power/charging.cpp b/configs/sagit-power/charging.cpp
+new file mode 100644
+index 0000000..5af568e
+--- /dev/null
++++ b/configs/sagit-power/charging.cpp
+@@ -0,0 +1,224 @@
++// SPDX-License-Identifier: Apache-2.0
++#include "charging.h"
++
++#include <algorithm>
++#include <charconv>
++#include <cstdint>
++#include <fcntl.h>
++#include <unistd.h>
++
++namespace sagit::charging {
++namespace {
++
++constexpr int kTempMinDeciC = -200;
++constexpr int kTempMaxDeciC = 900;
++constexpr int kTempFaultDeciC = -999;
++constexpr int kCurrentBoundUa = 20000000;
++constexpr int kVoltageMaxUv = 10000000;
++constexpr int64_t kGpuMaxHz = 2000000000LL;
++
++std::string readSysfs(const std::string& path) {
++    int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
++    if (fd < 0) return {};
++    char buffer[128];
++    ssize_t count = read(fd, buffer, sizeof(buffer));
++    close(fd);
++    if (count <= 0 || count == sizeof(buffer)) return {};
++    if (buffer[count - 1] == '\n') --count;
++    return std::string(buffer, static_cast<size_t>(count));
++}
++
++template <typename T>
++bool parseDecimal(std::string_view text, T* value) {
++    if (text.empty()) return false;
++    const auto* end = text.data() + text.size();
++    const auto result = std::from_chars(text.data(), end, *value);
++    return result.ec == std::errc{} && result.ptr == end;
++}
++
++bool validTemp(int deciC) {
++    return deciC >= kTempMinDeciC && deciC <= kTempMaxDeciC;
++}
++
++bool readOnline(const std::string& powerSupplyRoot) {
++    // qpnp-smb2 reports wall/QC3/PD on usb/online and SDP USB hosts on
++    // pc_port/online; dc/online is checked for completeness if present.
++    for (const char* supply : {"usb", "pc_port", "dc"}) {
++        if (readSysfs(powerSupplyRoot + "/" + supply + "/online") == "1") {
++            return true;
++        }
++    }
++    return false;
++}
++
++}  // namespace
++
++const char* reasonName(Reason reason) {
++    switch (reason) {
++        case Reason::Normal:
++            return "normal";
++        case Reason::ManualBypass:
++            return "manual_bypass";
++        case Reason::GameBypass:
++            return "game_bypass";
++        case Reason::ChargeLimit:
++            return "charge_limit";
++        case Reason::FloorManual:
++            return "floor_manual";
++        case Reason::FloorGame:
++            return "floor_game";
++        case Reason::Fault:
++            return "fault";
++    }
++    return "fault";
++}
++
++int parseChargeLimit(std::string_view text) {
++    if (text == "75") return 75;
++    if (text == "80") return 80;
++    if (text == "85") return 85;
++    if (text == "90") return 90;
++    return 0;
++}
++
++bool parseFlag(std::string_view text) {
++    return text == "1";
++}
++
++Config parseConfig(std::string_view limitText, std::string_view manualText,
++                   std::string_view gameText, std::string_view telemetryText) {
++    return {
++        parseChargeLimit(limitText),
++        parseFlag(manualText),
++        parseFlag(gameText),
++        parseFlag(telemetryText),
++    };
++}
++
++Decision Policy::evaluate(const Config& config, bool gameActive, const BatterySample& battery) {
++    if (config.chargeLimit <= 0) {
++        limitHold_ = false;
++        lastLimit_ = 0;
++    }
++    if (!config.policyActive(gameActive)) {
++        return {true, (config.telemetry && !battery.ok) ? Reason::Fault : Reason::Normal};
++    }
++    if (!battery.ok || battery.capacity < 0 || battery.capacity > 100) {
++        limitHold_ = false;
++        return {true, Reason::Fault};
++    }
++
++    const int cap = battery.capacity;
++    if (config.chargeLimit > 0) {
++        if (config.chargeLimit != lastLimit_) {
++            limitHold_ = false;
++            lastLimit_ = config.chargeLimit;
++        }
++        if (cap >= config.chargeLimit) {
++            limitHold_ = true;
++        } else if (cap <= config.chargeLimit - kLimitHysteresis) {
++            limitHold_ = false;
++        }
++    }
++
++    if (config.manualBypass) {
++        if (cap > kManualBypassFloor) return {false, Reason::ManualBypass};
++        return {true, Reason::FloorManual};
++    }
++    if (config.gameBypass && gameActive) {
++        if (cap > kGameBypassFloor) return {false, Reason::GameBypass};
++        return {true, Reason::FloorGame};
++    }
++    if (limitHold_) {
++        return {false, Reason::ChargeLimit};
++    }
++    return {true, Reason::Normal};
++}
++
++std::string normalizeStatus(std::string_view raw) {
++    if (raw == "Charging" || raw == "charging") return "charging";
++    if (raw == "Discharging" || raw == "discharging") return "discharging";
++    if (raw == "Not charging" || raw == "not_charging") return "not_charging";
++    if (raw == "Full" || raw == "full") return "full";
++    return "unknown";
++}
++
++BatterySample sampleBattery(const std::string& powerSupplyRoot, bool fullTelemetry,
++                            int fallbackTempDeciC) {
++    BatterySample sample;
++    sample.live = fullTelemetry;
++    sample.tempDeciC = validTemp(fallbackTempDeciC) ? fallbackTempDeciC : kTempFaultDeciC;
++
++    const std::string battRoot = powerSupplyRoot + "/battery";
++    int cap = -1;
++    if (parseDecimal(readSysfs(battRoot + "/capacity"), &cap) && cap >= 0 && cap <= 100) {
++        sample.ok = true;
++        sample.capacity = cap;
++    }
++    sample.online = readOnline(powerSupplyRoot);
++
++    if (!fullTelemetry) return sample;
++
++    int temp = kTempFaultDeciC;
++    if (parseDecimal(readSysfs(battRoot + "/temp"), &temp) && validTemp(temp)) {
++        sample.tempDeciC = temp;
++    }
++    int curr = 0;
++    if (parseDecimal(readSysfs(battRoot + "/current_now"), &curr) &&
++        curr >= -kCurrentBoundUa && curr <= kCurrentBoundUa) {
++        sample.currentUa = curr;
++    }
++    int volt = -1;
++    if (parseDecimal(readSysfs(battRoot + "/voltage_now"), &volt) &&
++        volt >= 0 && volt <= kVoltageMaxUv) {
++        sample.voltageUv = volt;
++    }
++    sample.status = normalizeStatus(readSysfs(battRoot + "/status"));
++    return sample;
++}
++
++int sampleGpuMhz(const std::string& gpuclkPath) {
++    int64_t hz = -1;
++    if (!parseDecimal(readSysfs(gpuclkPath), &hz) || hz < 0 || hz > kGpuMaxHz) {
++        return -1;
++    }
++    return static_cast<int>(hz / 1000000LL);
++}
++
++std::string formatTelemetry(bool live, int gpuMhz, const BatterySample& battery,
++                            Decision decision, int thermalChargeLevel) {
++    const int gpu = (live && gpuMhz >= 0 && gpuMhz <= 9999) ? gpuMhz : -1;
++    const int cap = (battery.ok && battery.capacity >= 0 && battery.capacity <= 100)
++                        ? battery.capacity
++                        : -1;
++    const int temp = validTemp(battery.tempDeciC) ? battery.tempDeciC : kTempFaultDeciC;
++    const int curr = (live && battery.currentUa >= -kCurrentBoundUa &&
++                      battery.currentUa <= kCurrentBoundUa)
++                         ? battery.currentUa
++                         : 0;
++    const int volt = (live && battery.voltageUv >= 0 && battery.voltageUv <= kVoltageMaxUv)
++                         ? battery.voltageUv
++                         : -1;
++    const int online = battery.online ? 1 : 0;
++    const std::string status = live ? normalizeStatus(battery.status) : "unknown";
++    const int chgEn = decision.chargingEnabled ? 1 : 0;
++    const int chgLvl = std::clamp(thermalChargeLevel, 0, 7);
++
++    std::string out = "v1,";
++    out.reserve(kTelemetryMaxLen);
++    out += live ? "1," : "0,";
++    out += std::to_string(gpu) + ",";
++    out += std::to_string(cap) + ",";
++    out += std::to_string(temp) + ",";
++    out += std::to_string(curr) + ",";
++    out += std::to_string(volt) + ",";
++    out += std::to_string(online) + ",";
++    out += status + ",";
++    out += reasonName(decision.reason);
++    out += ",";
++    out += std::to_string(chgEn) + ",";
++    out += std::to_string(chgLvl);
++    return out;
++}
++
++}  // namespace sagit::charging
+diff --git a/configs/sagit-power/charging.h b/configs/sagit-power/charging.h
+new file mode 100644
+index 0000000..80f6213
+--- /dev/null
++++ b/configs/sagit-power/charging.h
+@@ -0,0 +1,86 @@
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++
++#include <cstddef>
++#include <string>
++#include <string_view>
++
++namespace sagit::charging {
++
++constexpr char kPropChargeLimit[] = "persist.sys.sagit.charge_limit";
++constexpr char kPropManualBypass[] = "persist.sys.sagit.charge_bypass";
++constexpr char kPropGameBypass[] = "persist.sys.sagit.game_bypass";
++constexpr char kPropTelemetryEnable[] = "sys.sagit.telemetry.enable";
++constexpr char kPropTelemetry[] = "vendor.sagit.telemetry";
++
++constexpr int kManualBypassFloor = 15;
++constexpr int kGameBypassFloor = 25;
++constexpr int kLimitHysteresis = 5;
++constexpr size_t kTelemetryMaxLen = 91;
++
++struct Config {
++    int chargeLimit = 0;
++    bool manualBypass = false;
++    bool gameBypass = false;
++    bool telemetry = false;
++
++    bool policyActive(bool gameActive) const {
++        return chargeLimit > 0 || manualBypass || (gameBypass && gameActive);
++    }
++};
++
++enum class Reason {
++    Normal,
++    ManualBypass,
++    GameBypass,
++    ChargeLimit,
++    FloorManual,
++    FloorGame,
++    Fault,
++};
++
++const char* reasonName(Reason reason);
++
++struct Decision {
++    bool chargingEnabled = true;
++    Reason reason = Reason::Normal;
++};
++
++struct BatterySample {
++    bool ok = false;
++    int capacity = -1;
++    bool online = false;
++    bool live = false;
++    int tempDeciC = -999;
++    int currentUa = 0;
++    int voltageUv = -1;
++    std::string status = "unknown";
++};
++
++int parseChargeLimit(std::string_view text);
++bool parseFlag(std::string_view text);
++Config parseConfig(std::string_view limitText, std::string_view manualText,
++                   std::string_view gameText, std::string_view telemetryText);
++
++// Pure charging-limit and true-bypass policy state machine.
++// Independent of the thermal system_temp_level guard (THERMAL_DAEMON_VOTER):
++// this policy drives battery/charging_enabled (USER_VOTER) only, and fails
++// safe to chargingEnabled=true on any invalid property or battery sysfs fault.
++class Policy {
++  public:
++    Decision evaluate(const Config& config, bool gameActive, const BatterySample& battery);
++    bool limitHold() const { return limitHold_; }
++
++  private:
++    bool limitHold_ = false;
++    int lastLimit_ = 0;
++};
++
++std::string normalizeStatus(std::string_view raw);
++BatterySample sampleBattery(const std::string& powerSupplyRoot, bool fullTelemetry,
++                            int fallbackTempDeciC);
++int sampleGpuMhz(const std::string& gpuclkPath);
++std::string formatTelemetry(bool live, int gpuMhz, const BatterySample& battery,
++                            Decision decision, int thermalChargeLevel);
++
++}  // namespace sagit::charging
+diff --git a/configs/sagit-power/charging_test.cpp b/configs/sagit-power/charging_test.cpp
+new file mode 100644
+index 0000000..3ee9136
+--- /dev/null
++++ b/configs/sagit-power/charging_test.cpp
+@@ -0,0 +1,310 @@
++// SPDX-License-Identifier: Apache-2.0
++#undef NDEBUG
++#include "charging.h"
++#include "game-lease.h"
++#include "thermal.h"
++
++#include <algorithm>
++#include <cassert>
++#include <cstdio>
++#include <fstream>
++#include <string>
++#include <sys/stat.h>
++#include <unistd.h>
++
++using namespace sagit::charging;
++
++namespace {
++
++void put(const std::string& path, const std::string& text) {
++    std::ofstream out(path, std::ios::binary | std::ios::trunc);
++    assert(out.good());
++    out << text;
++    assert(out.good());
++}
++
++BatterySample makeBatt(int capacity, bool online = true) {
++    BatterySample b;
++    b.ok = true;
++    b.capacity = capacity;
++    b.online = online;
++    b.tempDeciC = 350;
++    return b;
++}
++
++void testConfigParsing() {
++    assert(parseChargeLimit("0") == 0);
++    assert(parseChargeLimit("75") == 75);
++    assert(parseChargeLimit("80") == 80);
++    assert(parseChargeLimit("85") == 85);
++    assert(parseChargeLimit("90") == 90);
++    for (const char* bad : {"", "-1", "70", "74", "76", "81", "95", "100",
++                            " 80", "80 ", "80\n", "80x", "abc", "99999999999999999999"}) {
++        assert(parseChargeLimit(bad) == 0);
++    }
++
++    assert(parseFlag("1"));
++    for (const char* bad : {"", "0", "2", "-1", "true", "yes", " 1", "1 ", "1\n", "1x"}) {
++        assert(!parseFlag(bad));
++    }
++
++    const auto cfg = parseConfig("85", "1", "0", "1");
++    assert(cfg.chargeLimit == 85 && cfg.manualBypass && !cfg.gameBypass && cfg.telemetry);
++    assert(cfg.policyActive(false));
++    const auto malformed = parseConfig("99", "true", "yes", "on");
++    assert(malformed.chargeLimit == 0 && !malformed.manualBypass &&
++           !malformed.gameBypass && !malformed.telemetry);
++    assert(!malformed.policyActive(true));
++}
++
++void testChargeLimitsAndHysteresis() {
++    for (int limit : {75, 80, 85, 90}) {
++        Policy policy;
++        Config cfg{limit, false, false, false};
++
++        // Rising below threshold keeps charging enabled.
++        auto d = policy.evaluate(cfg, false, makeBatt(limit - 1));
++        assert(d.chargingEnabled && d.reason == Reason::Normal && !policy.limitHold());
++
++        // Reaching limit enters hold (charging_enabled=0).
++        d = policy.evaluate(cfg, false, makeBatt(limit));
++        assert(!d.chargingEnabled && d.reason == Reason::ChargeLimit && policy.limitHold());
++
++        // Staying above limit - 5 remains in hold (no micro-charge oscillation).
++        for (int cap = limit - 1; cap > limit - kLimitHysteresis; --cap) {
++            d = policy.evaluate(cfg, false, makeBatt(cap));
++            assert(!d.chargingEnabled && d.reason == Reason::ChargeLimit && policy.limitHold());
++        }
++
++        // Dropping to limit - 5 exits hold and resumes charging.
++        d = policy.evaluate(cfg, false, makeBatt(limit - kLimitHysteresis));
++        assert(d.chargingEnabled && d.reason == Reason::Normal && !policy.limitHold());
++
++        // Climbing back inside the 5% band keeps charging until limit is reached again.
++        d = policy.evaluate(cfg, false, makeBatt(limit - 1));
++        assert(d.chargingEnabled && d.reason == Reason::Normal && !policy.limitHold());
++        d = policy.evaluate(cfg, false, makeBatt(limit + 1));
++        assert(!d.chargingEnabled && d.reason == Reason::ChargeLimit && policy.limitHold());
++    }
++
++    // Dynamic limit adjustments reset stale hold cleanly.
++    Policy policy;
++    auto d = policy.evaluate({80, false, false, false}, false, makeBatt(82));
++    assert(!d.chargingEnabled && d.reason == Reason::ChargeLimit);
++    // Raising limit 80 -> 90 at 82% immediately resumes charging.
++    d = policy.evaluate({90, false, false, false}, false, makeBatt(82));
++    assert(d.chargingEnabled && d.reason == Reason::Normal && !policy.limitHold());
++    // Lowering limit 90 -> 80 at 86% immediately holds.
++    d = policy.evaluate({80, false, false, false}, false, makeBatt(86));
++    assert(!d.chargingEnabled && d.reason == Reason::ChargeLimit);
++    // Turning limit off immediately resumes charging.
++    d = policy.evaluate({0, false, false, false}, false, makeBatt(86));
++    assert(d.chargingEnabled && d.reason == Reason::Normal && !policy.limitHold());
++}
++
++void testManualAndGameBypassFloors() {
++    // Manual bypass + 15% safety floor.
++    {
++        Policy policy;
++        Config cfg{0, true, false, false};
++        auto d = policy.evaluate(cfg, false, makeBatt(16));
++        assert(!d.chargingEnabled && d.reason == Reason::ManualBypass);
++        d = policy.evaluate(cfg, false, makeBatt(15));
++        assert(d.chargingEnabled && d.reason == Reason::FloorManual);
++        d = policy.evaluate(cfg, false, makeBatt(0));
++        assert(d.chargingEnabled && d.reason == Reason::FloorManual);
++        d = policy.evaluate(cfg, false, makeBatt(16));
++        assert(!d.chargingEnabled && d.reason == Reason::ManualBypass);
++    }
++
++    // Game auto-bypass + 25% safety floor.
++    {
++        Policy policy;
++        Config cfg{0, false, true, false};
++        // Inactive game never blocks charging and requires no battery read.
++        assert(!cfg.policyActive(false));
++        BatterySample unpolled;
++        auto d = policy.evaluate(cfg, false, unpolled);
++        assert(d.chargingEnabled && d.reason == Reason::Normal);
++
++        // Active game blocks above 25%, resumes at <= 25%.
++        d = policy.evaluate(cfg, true, makeBatt(26));
++        assert(!d.chargingEnabled && d.reason == Reason::GameBypass);
++        d = policy.evaluate(cfg, true, makeBatt(25));
++        assert(d.chargingEnabled && d.reason == Reason::FloorGame);
++        d = policy.evaluate(cfg, true, makeBatt(10));
++        assert(d.chargingEnabled && d.reason == Reason::FloorGame);
++        d = policy.evaluate(cfg, true, makeBatt(50));
++        assert(!d.chargingEnabled && d.reason == Reason::GameBypass);
++        // Exiting game immediately resumes charging.
++        d = policy.evaluate(cfg, false, makeBatt(50));
++        assert(d.chargingEnabled && d.reason == Reason::Normal);
++    }
++}
++
++void testPriorityAndThermalIndependence() {
++    Policy policy;
++    // Manual bypass (15% floor) wins over game bypass (25% floor) at 20%.
++    auto d = policy.evaluate({80, true, true, false}, true, makeBatt(20));
++    assert(!d.chargingEnabled && d.reason == Reason::ManualBypass);
++
++    // At 15%, manual floor overrides and allows charging.
++    d = policy.evaluate({80, true, true, false}, true, makeBatt(15));
++    assert(d.chargingEnabled && d.reason == Reason::FloorManual);
++
++    // At 80% with game bypass + charge limit: exiting game stays seamlessly held.
++    d = policy.evaluate({80, false, true, false}, true, makeBatt(80));
++    assert(!d.chargingEnabled && d.reason == Reason::GameBypass && policy.limitHold());
++    d = policy.evaluate({80, false, true, false}, false, makeBatt(79));
++    assert(!d.chargingEnabled && d.reason == Reason::ChargeLimit && policy.limitHold());
++    d = policy.evaluate({80, false, true, false}, false, makeBatt(75));
++    assert(d.chargingEnabled && d.reason == Reason::Normal && !policy.limitHold());
++
++    // Thermal charging guard (THERMAL_DAEMON_VOTER) remains completely independent.
++    assert(sagit::nextChargeLevel(0, {true, 500, 350}) == 7);
++    assert(sagit::nextChargeLevel(0, {true, 350, 560}) == 7);
++    d = policy.evaluate({0, true, false, false}, false, makeBatt(10));
++    assert(d.chargingEnabled && d.reason == Reason::FloorManual);
++
++    // Battery game profile (3) still activates game bypass via vendor.sagit.game.active.
++    sagit::game::LeaseGate gate;
++    const auto hint = gate.parse("3:40000:10000", 15000, true);
++    assert(hint.profile == 3);
++    d = policy.evaluate({0, false, true, false}, hint.profile != 0, makeBatt(60));
++    assert(!d.chargingEnabled && d.reason == Reason::GameBypass);
++}
++
++void testSysfsFailureFailSafe() {
++    Policy policy;
++    // Enter hold first, then inject battery sysfs failure -> fail-safe & hold cleared.
++    auto d = policy.evaluate({80, false, false, false}, false, makeBatt(85));
++    assert(!d.chargingEnabled && d.reason == Reason::ChargeLimit && policy.limitHold());
++
++    BatterySample fault;
++    d = policy.evaluate({80, true, true, false}, true, fault);
++    assert(d.chargingEnabled && d.reason == Reason::Fault && !policy.limitHold());
++
++    // Out-of-range capacity also fails safe.
++    BatterySample bogus = makeBatt(101);
++    d = policy.evaluate({80, false, false, false}, false, bogus);
++    assert(d.chargingEnabled && d.reason == Reason::Fault);
++    bogus.capacity = -1;
++    d = policy.evaluate({0, true, false, false}, false, bogus);
++    assert(d.chargingEnabled && d.reason == Reason::Fault);
++
++    // Idle with no feature enabled does not report fault when battery is unpolled.
++    d = policy.evaluate({0, false, false, false}, false, fault);
++    assert(d.chargingEnabled && d.reason == Reason::Normal);
++    // Live telemetry with unreadable battery still keeps charging enabled and flags fault.
++    d = policy.evaluate({0, false, false, true}, false, fault);
++    assert(d.chargingEnabled && d.reason == Reason::Fault);
++}
++
++void testSysfsReadersAndTelemetryFormat(const std::string& root) {
++    const std::string psy = root + "/power_supply";
++    const std::string batt = psy + "/battery";
++    const std::string usb = psy + "/usb";
++    const std::string pc = psy + "/pc_port";
++    const std::string gpu = root + "/gpuclk";
++    assert(mkdir(psy.c_str(), 0700) == 0);
++    assert(mkdir(batt.c_str(), 0700) == 0);
++    assert(mkdir(usb.c_str(), 0700) == 0);
++    assert(mkdir(pc.c_str(), 0700) == 0);
++
++    // Missing files fail cleanly.
++    assert(!sampleBattery(psy, true, 350).ok);
++    assert(sampleGpuMhz(gpu) == -1);
++
++    // Populate live sysfs nodes (wall charger online).
++    put(batt + "/capacity", "82\n");
++    put(batt + "/temp", "365\n");
++    put(batt + "/current_now", "2450000\n");
++    put(batt + "/voltage_now", "4180000\n");
++    put(batt + "/status", "Charging\n");
++    put(usb + "/online", "1\n");
++    put(pc + "/online", "0\n");
++    put(gpu, "710000000\n");
++
++    auto s = sampleBattery(psy, true, 340);
++    assert(s.ok && s.capacity == 82 && s.online && s.live);
++    assert(s.tempDeciC == 365 && s.currentUa == 2450000 && s.voltageUv == 4180000);
++    assert(s.status == "charging");
++    assert(sampleGpuMhz(gpu) == 710);
++
++    const auto liveLine = formatTelemetry(true, 710, s, {true, Reason::Normal}, 2);
++    assert(liveLine == "v1,1,710,82,365,2450000,4180000,1,charging,normal,1,2");
++    assert(liveLine.size() <= kTelemetryMaxLen);
++    assert(std::count(liveLine.begin(), liveLine.end(), ',') == 11);
++    assert(liveLine.find(' ') == std::string::npos);
++
++    // PC USB SDP sets pc_port/online=1 while usb/online=0; bypass shows "Not charging".
++    put(usb + "/online", "0\n");
++    put(pc + "/online", "1\n");
++    put(batt + "/status", "Not charging\n");
++    put(batt + "/current_now", "-12000\n");
++    s = sampleBattery(psy, true, 340);
++    assert(s.ok && s.online && s.status == "not_charging" && s.currentUa == -12000);
++    const auto bpLine = formatTelemetry(true, 257, s, {false, Reason::ManualBypass}, 0);
++    assert(bpLine == "v1,1,257,82,365,-12000,4180000,1,not_charging,manual_bypass,0,0");
++
++    // Non-live sampling avoids extra fields and uses BoardSample fallback temp.
++    put(batt + "/temp", "bad\n");
++    auto lite = sampleBattery(psy, false, 385);
++    assert(lite.ok && lite.capacity == 82 && !lite.live && lite.tempDeciC == 385);
++    assert(lite.currentUa == 0 && lite.voltageUv == -1 && lite.status == "unknown");
++    const auto idleLine = formatTelemetry(false, 710, lite, {false, Reason::ChargeLimit}, 9);
++    assert(idleLine == "v1,0,-1,82,385,0,-1,1,unknown,charge_limit,0,7");
++
++    // Malformed battery/temp during live poll falls back to BoardSample temp.
++    auto fallbackTemp = sampleBattery(psy, true, 390);
++    assert(fallbackTemp.ok && fallbackTemp.tempDeciC == 390);
++
++    // Malformed capacity fails sampleBattery.
++    for (const char* badCap : {"", "-1\n", "101\n", "80%\n", "abc\n"}) {
++        put(batt + "/capacity", badCap);
++        assert(!sampleBattery(psy, true, 350).ok);
++    }
++
++    // Malformed gpuclk returns -1.
++    for (const char* badGpu : {"", "-1\n", "3000000000\n", "710MHz\n"}) {
++        put(gpu, badGpu);
++        assert(sampleGpuMhz(gpu) == -1);
++    }
++
++    // Worst-case length check stays strictly under PROP_VALUE_MAX - 1 (91 bytes).
++    BatterySample extreme;
++    extreme.ok = true;
++    extreme.capacity = 100;
++    extreme.online = true;
++    extreme.live = true;
++    extreme.tempDeciC = -200;
++    extreme.currentUa = -20000000;
++    extreme.voltageUv = 10000000;
++    extreme.status = "Not charging";
++    const auto maxLine = formatTelemetry(true, 9999, extreme, {false, Reason::ManualBypass}, 7);
++    assert(maxLine.size() <= kTelemetryMaxLen);
++    assert(std::count(maxLine.begin(), maxLine.end(), ',') == 11);
++    assert(maxLine.find(' ') == std::string::npos);
++
++    // Status normalization is idempotent.
++    assert(normalizeStatus("Charging") == "charging");
++    assert(normalizeStatus("charging") == "charging");
++    assert(normalizeStatus("Discharging") == "discharging");
++    assert(normalizeStatus("Not charging") == "not_charging");
++    assert(normalizeStatus("not_charging") == "not_charging");
++    assert(normalizeStatus("Full") == "full");
++    assert(normalizeStatus("Weird") == "unknown");
++}
++
++}  // namespace
++
++int main(int argc, char** argv) {
++    assert(argc == 2);
++    testConfigParsing();
++    testChargeLimitsAndHysteresis();
++    testManualAndGameBypassFloors();
++    testPriorityAndThermalIndependence();
++    testSysfsFailureFailSafe();
++    testSysfsReadersAndTelemetryFormat(argv[1]);
++    std::puts("sagit-charging: limits, hysteresis, bypass floors, fail-safes and telemetry passed");
++}
+diff --git a/configs/sagit-power/sagit-thermal.rc b/configs/sagit-power/sagit-thermal.rc
+index 93f2359..f43d49c 100644
+--- a/configs/sagit-power/sagit-thermal.rc
++++ b/configs/sagit-power/sagit-thermal.rc
+@@ -3,5 +3,5 @@
+ service vendor.sagit-thermal /vendor/bin/sagit-thermal
+     class main
+     user root
+-    group root
++    group root system
+     capabilities
+diff --git a/configs/sagit-power/test-thermal.sh b/configs/sagit-power/test-thermal.sh
+index f4f1fe9..9a73752 100755
+--- a/configs/sagit-power/test-thermal.sh
++++ b/configs/sagit-power/test-thermal.sh
+@@ -8,3 +8,8 @@ trap 'rm -r "$tmp"' EXIT
+     -fsanitize=undefined -fno-sanitize-recover=all \
+     thermal.cpp thermal_test.cpp -o "$tmp/thermal_test"
+ "$tmp/thermal_test" "$tmp"
++mkdir "$tmp/charging"
++"${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror -pedantic \
++    -fsanitize=undefined -fno-sanitize-recover=all \
++    thermal.cpp charging.cpp charging_test.cpp -o "$tmp/charging_test"
++"$tmp/charging_test" "$tmp/charging"
+diff --git a/configs/sagit-power/thermal.cpp b/configs/sagit-power/thermal.cpp
+index b704dbc..f74c65c 100644
+--- a/configs/sagit-power/thermal.cpp
++++ b/configs/sagit-power/thermal.cpp
+@@ -8,6 +8,9 @@
+ #include <unistd.h>
+ 
+ #ifdef __ANDROID__
++#include "charging.h"
++#include "game-lease.h"
++
+ #include <android/log.h>
+ #include <sys/system_properties.h>
+ #include <time.h>
+@@ -261,6 +264,12 @@ bool writeLimit(const char* path, int value) {
+ #ifdef __ANDROID__
+ namespace {
+ 
++std::string getProp(const char* key) {
++    char value[PROP_VALUE_MAX]{};
++    __system_property_get(key, value);
++    return value;
++}
++
+ struct Actuator {
+     const char* name;
+     const char* path;
+@@ -288,33 +297,45 @@ struct Actuator {
+ int main() {
+     using namespace sagit;
+     constexpr char tag[] = "SagitThermal";
++    constexpr char gpuclkPath[] =
++        "/sys/devices/soc/5000000.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpuclk";
+     Actuator bigVote{"big_max_khz", "/sys/module/sagit_thermal_vote/parameters/big_max_khz"};
+     Actuator littleVote{"little_max_khz",
+                         "/sys/module/sagit_thermal_vote/parameters/little_max_khz"};
+     Actuator gpuVote{"thermal_pwrlevel",
+                      "/sys/devices/soc/5000000.qcom,kgsl-3d0/kgsl/kgsl-3d0/thermal_pwrlevel"};
+     Actuator chargeVote{"system_temp_level", "/sys/class/power_supply/battery/system_temp_level"};
++    Actuator chargeEnableVote{"charging_enabled",
++                              "/sys/class/power_supply/battery/charging_enabled"};
+ 
+     const auto profiles = loadProfiles("/vendor/etc/sagit");
+     if (!profiles.allowGame) {
+         __android_log_print(ANDROID_LOG_WARN, tag, "Missing or invalid config, daily only");
+     }
+     GameLease lease;
++    sagit::game::LeaseGate gameGate;
+     Sensors sensors;
+     BoardSensors boardSensors;
++    charging::Policy chargePolicy;
+     Level level = Level::Critical;
+     int chargeLevel = 5;
+     bool lastGame = false;
+     bool lastSocFault = false;
+     bool lastBoardFault = false;
+     bool initialized = false;
++    bool lastChargeEnabled = true;
++    charging::Reason lastChargeReason = charging::Reason::Normal;
++    std::string lastTelemetry;
++    bool telemetryInitialized = false;
++    bool wasTelemetry = false;
+ 
+     for (;;) {
+-        char value[PROP_VALUE_MAX]{};
+-        timespec ts{};
+-        __system_property_get("vendor.sagit.thermal.game_until_ms", value);
+-        const bool game = profiles.allowGame && clock_gettime(CLOCK_BOOTTIME, &ts) == 0 &&
+-                          lease.active(value, ts.tv_sec * 1000ULL + ts.tv_nsec / 1000000);
++        const uint64_t nowMs = sagit::game::nowMs();
++        const bool game = profiles.allowGame && nowMs > 0 &&
++                          lease.active(getProp("vendor.sagit.thermal.game_until_ms"), nowMs);
++        const bool gameAny =
++            game ||
++            (nowMs > 0 && gameGate.parse(getProp(sagit::game::kActive), nowMs, true).profile != 0);
+         const int peak = sensors.sample("/sys/class/thermal");
+         const BoardSample board = boardSensors.sample("/sys/class/thermal");
+         const Level nextSoc = nextLevel(game ? profiles.game : profiles.daily, level, peak);
+@@ -323,6 +344,17 @@ int main() {
+         const bool socFault = peak < 0;
+         const bool boardFault = !board.ok;
+ 
++        const charging::Config chargeCfg = charging::parseConfig(
++            getProp(charging::kPropChargeLimit), getProp(charging::kPropManualBypass),
++            getProp(charging::kPropGameBypass), getProp(charging::kPropTelemetryEnable));
++        charging::BatterySample batt;
++        batt.tempDeciC = board.ok ? board.batteryDeciC : -999;
++        if (chargeCfg.telemetry || chargeCfg.policyActive(gameAny)) {
++            batt = charging::sampleBattery("/sys/class/power_supply", chargeCfg.telemetry,
++                                           batt.tempDeciC);
++        }
++        const charging::Decision chargeDecision = chargePolicy.evaluate(chargeCfg, gameAny, batt);
++
+         if (!initialized || game != lastGame || socFault != lastSocFault ||
+             boardFault != lastBoardFault || nextSoc != level || nextCharge != chargeLevel) {
+             __android_log_print((socFault || boardFault) ? ANDROID_LOG_WARN : ANDROID_LOG_INFO,
+@@ -332,6 +364,19 @@ int main() {
+                                 game ? "game" : "daily", peak, limits.bigKhz, limits.littleKhz,
+                                 limits.gpuPwrlevel, board.batteryDeciC, board.xoDeciC, nextCharge);
+         }
++        if (!initialized || chargeDecision.chargingEnabled != lastChargeEnabled ||
++            chargeDecision.reason != lastChargeReason) {
++            __android_log_print(
++                chargeDecision.reason == charging::Reason::Fault ? ANDROID_LOG_WARN
++                                                                 : ANDROID_LOG_INFO,
++                tag,
++                "charge_en=%d reason=%s cap=%d online=%d limit=%d manual=%d game_bp=%d",
++                chargeDecision.chargingEnabled ? 1 : 0,
++                charging::reasonName(chargeDecision.reason), batt.capacity, batt.online ? 1 : 0,
++                chargeCfg.chargeLimit, chargeCfg.manualBypass ? 1 : 0,
++                chargeCfg.gameBypass ? 1 : 0);
++        }
++        const int prevChargeLevel = chargeLevel;
+         initialized = true;
+         level = nextSoc;
+         chargeLevel = nextCharge;
+@@ -343,12 +388,33 @@ int main() {
+         littleVote.apply(tag, limits.littleKhz);
+         gpuVote.apply(tag, limits.gpuPwrlevel);
+         chargeVote.apply(tag, chargeLevel);
++        chargeEnableVote.apply(tag, chargeDecision.chargingEnabled ? 1 : 0);
++
++        const bool stateChanged = !telemetryInitialized || wasTelemetry ||
++                                  chargeDecision.chargingEnabled != lastChargeEnabled ||
++                                  chargeDecision.reason != lastChargeReason ||
++                                  chargeLevel != prevChargeLevel;
++        if (chargeCfg.telemetry || stateChanged) {
++            const int gpuMhz = chargeCfg.telemetry ? charging::sampleGpuMhz(gpuclkPath) : -1;
++            const std::string payload = charging::formatTelemetry(
++                chargeCfg.telemetry, gpuMhz, batt, chargeDecision, chargeLevel);
++            if (payload.size() < PROP_VALUE_MAX && payload != lastTelemetry) {
++                if (__system_property_set(charging::kPropTelemetry, payload.c_str()) == 0) {
++                    lastTelemetry = payload;
++                    telemetryInitialized = true;
++                }
++            }
++        }
++        lastChargeEnabled = chargeDecision.chargingEnabled;
++        lastChargeReason = chargeDecision.reason;
++        wasTelemetry = chargeCfg.telemetry;
+ 
+         // No wake locks or wakeup alarms. Hardware 115 C TSENS reset and PMIC
+         // BCL run independently while this service sleeps or suspends.
+-        const bool anyFailed =
+-            bigVote.failed || littleVote.failed || gpuVote.failed || chargeVote.failed;
+-        const bool active = game || level != Level::Normal || chargeLevel > 0 || anyFailed;
++        const bool anyFailed = bigVote.failed || littleVote.failed || gpuVote.failed ||
++                               chargeVote.failed || chargeEnableVote.failed;
++        const bool active = game || chargeCfg.telemetry || (gameAny && chargeCfg.gameBypass) ||
++                            level != Level::Normal || chargeLevel > 0 || anyFailed;
+         const bool warm = peak >= 800 || board.batteryDeciC >= 370 || board.xoDeciC >= 410;
+         sleep(active ? 1 : ((socFault || boardFault) ? 5 : (warm ? 2 : 5)));
+     }
+diff --git a/sepolicy/genfs_contexts b/sepolicy/genfs_contexts
+index d286a79..b57e56c 100644
+--- a/sepolicy/genfs_contexts
++++ b/sepolicy/genfs_contexts
+@@ -3,5 +3,6 @@ genfscon sysfs /class/thermal u:object_r:sysfs_thermal:s0
+ genfscon sysfs /module/sagit_thermal_vote/parameters/big_max_khz u:object_r:vendor_sysfs_sagit_thermal_vote:s0
+ genfscon sysfs /module/sagit_thermal_vote/parameters/little_max_khz u:object_r:vendor_sysfs_sagit_thermal_vote:s0
+ genfscon sysfs /devices/soc/5000000.qcom,kgsl-3d0/kgsl/kgsl-3d0/thermal_pwrlevel u:object_r:sysfs_kgsl:s0
++genfscon sysfs /devices/soc/5000000.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpuclk u:object_r:vendor_sysfs_kgsl_gpuclk:s0
+ genfscon sysfs /module/adreno_idler/parameters/adreno_idler_active u:object_r:vendor_sysfs_sagit_idler:s0
+ genfscon sysfs /module/sagit_game_vote/parameters/loading_ms u:object_r:vendor_sysfs_sagit_loading:s0
+diff --git a/sepolicy/platform_app.te b/sepolicy/platform_app.te
+new file mode 100644
+index 0000000..47ed959
+--- /dev/null
++++ b/sepolicy/platform_app.te
+@@ -0,0 +1,2 @@
++# SagitGameMode (platform_app) reads on-demand telemetry published by vendor.sagit-thermal.
++get_prop(platform_app, vendor_sagit_telemetry_prop)
+diff --git a/sepolicy/property.te b/sepolicy/property.te
+index d63d4de..c27acbf 100644
+--- a/sepolicy/property.te
++++ b/sepolicy/property.te
+@@ -3,3 +3,4 @@ vendor_internal_prop(vendor_sagit_game_prop)
+ vendor_internal_prop(vendor_sagit_game_snapshot_prop)
+ vendor_internal_prop(vendor_sagit_game_ufs_prop)
+ vendor_internal_prop(vendor_sagit_game_profile_prop)
++vendor_restricted_prop(vendor_sagit_telemetry_prop)
+diff --git a/sepolicy/property_contexts b/sepolicy/property_contexts
+index bfe9504..9db3206 100644
+--- a/sepolicy/property_contexts
++++ b/sepolicy/property_contexts
+@@ -3,3 +3,4 @@ vendor.sagit.game.active            u:object_r:vendor_sagit_game_prop:s0 exact s
+ vendor.sagit.game.snapshot          u:object_r:vendor_sagit_game_snapshot_prop:s0 exact string
+ vendor.sagit.game.ufs               u:object_r:vendor_sagit_game_ufs_prop:s0 exact uint
+ vendor.sagit.game.profile           u:object_r:vendor_sagit_game_profile_prop:s0 exact enum daily balanced performance
++vendor.sagit.telemetry              u:object_r:vendor_sagit_telemetry_prop:s0 exact string
+diff --git a/sepolicy/system_ext/private/platform_app.te b/sepolicy/system_ext/private/platform_app.te
+new file mode 100644
+index 0000000..6989e4b
+--- /dev/null
++++ b/sepolicy/system_ext/private/platform_app.te
+@@ -0,0 +1,3 @@
++# SagitGameMode (platform-signed product priv-app) configures charging policy
++# and toggles on-demand telemetry polling.
++set_prop(platform_app, sagit_charging_prop)
+diff --git a/sepolicy/system_ext/private/property.te b/sepolicy/system_ext/private/property.te
+new file mode 100644
+index 0000000..e403abb
+--- /dev/null
++++ b/sepolicy/system_ext/private/property.te
+@@ -0,0 +1,2 @@
++# Restrict charging policy and telemetry-enable writes strictly to init and platform_app.
++neverallow { domain -init -platform_app } sagit_charging_prop:property_service set;
+diff --git a/sepolicy/system_ext/private/property_contexts b/sepolicy/system_ext/private/property_contexts
+new file mode 100644
+index 0000000..9dde95e
+--- /dev/null
++++ b/sepolicy/system_ext/private/property_contexts
+@@ -0,0 +1,5 @@
++# Charging limit, true bypass, game auto-bypass, and on-demand telemetry toggle.
++persist.sys.sagit.charge_limit   u:object_r:sagit_charging_prop:s0 exact enum 0 75 80 85 90
++persist.sys.sagit.charge_bypass  u:object_r:sagit_charging_prop:s0 exact enum 0 1
++persist.sys.sagit.game_bypass    u:object_r:sagit_charging_prop:s0 exact enum 0 1
++sys.sagit.telemetry.enable       u:object_r:sagit_charging_prop:s0 exact enum 0 1
+diff --git a/sepolicy/system_ext/public/property.te b/sepolicy/system_ext/public/property.te
+new file mode 100644
+index 0000000..7d02064
+--- /dev/null
++++ b/sepolicy/system_ext/public/property.te
+@@ -0,0 +1,5 @@
++# User charging protection and on-demand telemetry toggle.
++# Owned by system_ext so platform_app (SagitGameMode) can write it under
++# Full-Treble, and exported via system_restricted_prop so
++# vendor.sagit-thermal can read it without any Treble violator attribute.
++system_restricted_prop(sagit_charging_prop)
+diff --git a/sepolicy/vendor_sagit_thermal.te b/sepolicy/vendor_sagit_thermal.te
+index f96ece8..b9395f0 100644
+--- a/sepolicy/vendor_sagit_thermal.te
++++ b/sepolicy/vendor_sagit_thermal.te
+@@ -4,15 +4,22 @@ type vendor_sysfs_sagit_thermal_vote, sysfs_type, fs_type;
+ 
+ init_daemon_domain(vendor_sagit_thermal)
+ 
+-# Read the lease and sensor files. The device service cannot extend a lease.
++# Read game leases and user charging policy; publish read-only telemetry.
+ get_prop(vendor_sagit_thermal, vendor_sagit_thermal_prop)
++get_prop(vendor_sagit_thermal, vendor_sagit_game_prop)
++get_prop(vendor_sagit_thermal, sagit_charging_prop)
++set_prop(vendor_sagit_thermal, vendor_sagit_telemetry_prop)
+ allow vendor_sagit_thermal sysfs_thermal:dir { getattr open read search };
+ allow vendor_sagit_thermal sysfs_thermal:lnk_file { getattr read };
+ allow vendor_sagit_thermal sysfs_thermal:file { getattr open read };
+ 
+-# Minimal sysfs writes: CPU vote ceilings, GPU thermal_pwrlevel, battery system_temp_level.
++# Minimal sysfs access: CPU vote ceilings, GPU thermal_pwrlevel/gpuclk,
++# battery charging control/telemetry, and USB/PC external-power online status.
+ allow vendor_sagit_thermal vendor_sysfs_sagit_thermal_vote:file { open write };
+ allow vendor_sagit_thermal sysfs_kgsl:dir search;
+ allow vendor_sagit_thermal sysfs_kgsl:file { open write };
++allow vendor_sagit_thermal vendor_sysfs_kgsl_gpuclk:file { getattr open read };
+ allow vendor_sagit_thermal sysfs_battery_supply:dir search;
+-allow vendor_sagit_thermal sysfs_battery_supply:file { open write };
++allow vendor_sagit_thermal sysfs_battery_supply:file { getattr open read write };
++allow vendor_sagit_thermal sysfs_usb_supply:dir search;
++allow vendor_sagit_thermal sysfs_usb_supply:file { getattr open read };
+
+base-commit: 393b24467d6f59b09c8c68d30fc84176fb784ddd

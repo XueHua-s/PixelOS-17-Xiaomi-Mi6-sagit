@@ -39,13 +39,26 @@ class SignedApps(unittest.TestCase):
             packages.manifest_ids("no manifest")
 
     def test_no_unreviewed_additions_or_removals(self):
-        old = {"/system/app/A.apk", "/system/apex/B.capex", "/vendor/app/C.apk"}
-        new = old | {packages.GAME, packages.UPDATER}
+        self.assertFalse(set(packages.TUNED_ADDED) & set(packages.TUNED_REMOVED))
+        self.assertEqual(packages.TUNED_ADDED[packages.APERTURE], "org.lineageos.aperture")
+        self.assertEqual(packages.TUNED_ADDED[packages.PHOTOS], "com.google.android.apps.photos")
+        base_kept = {"/system/app/A.apk", "/system/apex/B.capex", "/vendor/app/C.apk"}
+        old = base_kept | set(packages.TUNED_REMOVED)
+        new = base_kept | set(packages.TUNED_ADDED)
         self.assertEqual(packages.inventory(old, new), sorted(new))
+        # Missing any expected addition or retaining any removed APK must fail closed.
+        for item in packages.TUNED_ADDED:
+            with self.assertRaises(ValueError):
+                packages.inventory(old, new - {item})
+            with self.assertRaises(ValueError):
+                packages.inventory(old | {item}, new)
+        for item in packages.TUNED_REMOVED:
+            with self.assertRaises(ValueError):
+                packages.inventory(old, new | {item})
+            with self.assertRaises(ValueError):
+                packages.inventory(old - {item}, new)
         for changed in (
             old,
-            old | {packages.GAME},
-            old | {packages.UPDATER},
             new - {"/vendor/app/C.apk"},
             new | {"/system/app/D.apk"},
         ):

@@ -21,10 +21,32 @@ from wsl_release import verify_signature
 
 GAME = "/system/product/priv-app/SagitGameMode/SagitGameMode.apk"
 UPDATER = "/system/system_ext/priv-app/Updater/Updater.apk"
+APERTURE = "/system/product/app/Aperture/Aperture.apk"
+APERTURE_LENS = "/system/product/app/ApertureLensLauncher/ApertureLensLauncher.apk"
+APERTURE_OVERLAY = "/system/product/overlay/ApertureFrameworksBaseOverlay.apk"
+APERTURE_RRO = "/vendor/overlay/Aperture__lineage_sagit__auto_generated_rro_vendor.apk"
+PHOTOS = "/system/product/app/Photos/Photos.apk"
 TUNED_ADDED = {
     GAME: "org.lineageos.sagit.gamemode",
     UPDATER: "net.pixelos.ota",
+    APERTURE: "org.lineageos.aperture",
+    APERTURE_LENS: "com.google.android.apps.googlecamera.fishfood",
+    APERTURE_OVERLAY: "org.lineageos.aperture.frameworksbaseoverlay",
+    APERTURE_RRO: "org.lineageos.aperture.auto_generated_rro_vendor__",
+    PHOTOS: "com.google.android.apps.photos",
 }
+CAMERA2 = "/system/product/app/Camera2/Camera2.apk"
+GALLERY2 = "/system/product/app/Gallery2/Gallery2.apk"
+WALLPAPER_STATIC = "/system/product/app/PixelWallpapers2025/PixelWallpapers2025.apk"
+WALLPAPER_LIVE = "/system/product/priv-app/PixelLiveWallpaperPrebuilt-26000013/PixelLiveWallpaperPrebuilt-26000013.apk"
+WALLPAPER_MAGIC = "/system/system_ext/priv-app/MagicPortraitWallpapers/MagicPortraitWallpapers.apk"
+TUNED_REMOVED = frozenset({
+    CAMERA2,
+    GALLERY2,
+    WALLPAPER_STATIC,
+    WALLPAPER_LIVE,
+    WALLPAPER_MAGIC,
+})
 SIGNER = re.compile(
     r"(?:V[123](?:\.\d+)? )?Signer(?: #\d+)?:?(?: \(minSdkVersion=\d+, maxSdkVersion=\d+\))?"
     r" certificate SHA-256 digest: [0-9a-f]{64}"
@@ -67,8 +89,13 @@ def packages(product):
 
 def inventory(previous, current):
     added = set(TUNED_ADDED)
-    require(not (added & previous) and current == previous | added,
-            f"升级包清单变化待审查 {sorted((previous | added) ^ current)}")
+    removed = set(TUNED_REMOVED)
+    require(not (added & removed), "新增与移除清单存在交集")
+    require(not (added & previous), f"原有包已包含优化版新增项 {sorted(added & previous)}")
+    require(removed <= previous, f"基线镜像缺少预期移除包 {sorted(removed - previous)}")
+    expected = (previous - removed) | added
+    require(current == expected,
+            f"升级包清单变化待审查 {sorted(expected ^ current)}")
     return sorted(current)
 
 
@@ -151,7 +178,8 @@ def compare(work, old_id, new_id):
         with ThreadPoolExecutor(max_workers=4) as pool:
             for _ in pool.map(check, names):
                 pass
-    print(f"已比对清单内 {len(names) - len(TUNED_ADDED)} 个原有包及 {len(TUNED_ADDED)} 个优化版新增应用，"
+    print(f"已比对清单内 {len(names) - len(TUNED_ADDED)} 个原有包、"
+          f"{len(TUNED_ADDED)} 个优化版新增应用及 {len(TUNED_REMOVED)} 个优化版移除包，"
           "SDK 37 容器签名与 APEX 公钥检查通过")
 
 

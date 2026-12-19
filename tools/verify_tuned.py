@@ -9,6 +9,10 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
+import check_bg_reclaim
+import check_camera_plan1
+import check_charging_bypass
+import check_geek_ui
 import check_perf
 import check_game
 import check_game_java
@@ -125,15 +129,21 @@ def platform(tree):
     check_perf.logging(tree)
     check_game.check(tree)
     repo = tree / "frameworks/base"
+    lmkd_repo = tree / "system/memory/lmkd"
     fwb_patches = [
         ROOT / "patches/phase5-tuned/0108-preserve-active-game-on-profile-stop.patch",
         ROOT / "patches/phase5-tuned/0128-framework-chinese-mainstream-games.patch",
+        ROOT / "patches/phase5-tuned/0135-framework-frozen-zram-reclaim.patch",
     ]
+    lmkd_patch = ROOT / "patches/phase5-tuned/0136-lmkd-frozen-zram-reclaim.patch"
     for patch in fwb_patches:
         run("git", "apply", "--index", "--whitespace=error", patch, cwd=repo)
+    run("git", "apply", "--index", "--whitespace=error-all", lmkd_patch, cwd=lmkd_repo)
     try:
         check_game_java.check(tree)
+        check_bg_reclaim.check(tree)
     finally:
+        run("git", "apply", "--reverse", "--index", lmkd_patch, cwd=lmkd_repo)
         for patch in reversed(fwb_patches):
             run("git", "apply", "--reverse", "--index", patch, cwd=repo)
     google = "common/proprietary/product/etc/sysconfig/google.xml"
@@ -242,6 +252,7 @@ def memory_expansion(kernel, env):
             directory / "0110-sagit-vulkan-adreno.patch",
             directory / "0116-sagit-thermal-engine-isolation.patch",
             directory / "0120-sagit-scheduling-io-and-render.patch",
+            directory / "0132-msm8998-camera-isp-quality.patch",
         ]
         for p in common_stack:
             run("git", "apply", "--whitespace=error-all", p, cwd=root)
@@ -407,30 +418,11 @@ def memory_expansion(kernel, env):
                 "incomplete qcacld allocated MAC release patch")
         for name_k in reversed(k_patches):
             run("git", "apply", "--reverse", directory / name_k, cwd=kr)
-    # Verify patched SEPolicy (0117 + 0121) against all 4 neverallow matrices.
-    import check_policy
-    import shutil
-    with tempfile.TemporaryDirectory() as ptmp:
-        pr = Path(ptmp)
-        sagit_head = base.git(SAGIT, "rev-parse", CHECKPOINT + "^{commit}")
-        s_copy = pr / "sagit"
-        shutil.copytree(SAGIT / "sepolicy", s_copy / "sepolicy")
-        for p_name in ("0117-sagit-thermal-near-unthrottled.patch", "0121-sagit-game-plan-b-profiles.patch"):
-            run("git", "apply", "--whitespace=error-all", "--include=sepolicy/*",
-                directory / p_name, cwd=s_copy)
-        dev_root = pr / "devices"
-        shutil.copytree(COMMON / "sepolicy", dev_root / "msm8998-common/sepolicy")
-        shutil.copytree(s_copy / "sepolicy", dev_root / "sagit/sepolicy")
-        orig_devices = check_policy.DEVICES
-        try:
-            check_policy.DEVICES = dev_root
-            for variant in ("user", "userdebug"):
-                for flag in ("false", "true"):
-                    b_pol, d_pol = check_policy.expand(variant, flag)
-                    check_policy.screen(b_pol, d_pol)
-        finally:
-            check_policy.DEVICES = orig_devices
-    print("Tuned Phase 5 thermal, scheduling, VM, perf-hal, and SEPolicy overlays passed.")
+    # Verify patched SEPolicy (0117 + 0121 + 0134), charging UBSan, camera Plan 1, and Geek UI.
+    check_charging_bypass.check(directory, entries)
+    check_camera_plan1.check(directory, entries)
+    check_geek_ui.check(directory)
+    print("Tuned Phase 5 thermal, charging, camera, scheduling, VM, Geek UI, and SEPolicy overlays passed.")
     check_updater.check(directory, entries)
     run(sys.executable, "-B", checks / "check.py")
     run(sys.executable, "-B", checks / "check_memory_settings.py")

@@ -1,0 +1,32 @@
+From 64a0b5c7dade810da0ffa6d0f16357075681ffe5 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Sun, 20 Dec 2026 03:30:00 +0800
+Subject: [PATCH] sagit: ship Aperture camera and Google Photos on tuned build
+
+Add Aperture (overrides Camera2, activating sagit's existing overlay-lineage aux camera config for the 2x telephoto lens) and Photos (vendor/pixel/gms, overrides Gallery2 and Glimpse) to PRODUCT_PACKAGES in lineage_sagit.mk.
+
+vendor/pixel/gms/common/common-vendor.mk unconditionally registers vendor/pixel/gms/common in PRODUCT_SOONG_NAMESPACES and vendor/pixel/gms/common/Android.bp unconditionally defines the presigned Photos android_app_import. Keeping SAGIT_MINIMAL_GMS=true and patches/phase5-bringup/0017-sagit-gms-core-apk.patch untouched continues to defer Maps and PrebuiltGmail while cleanly opting Photos back in for the tuned build only.
+---
+ lineage_sagit.mk | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/lineage_sagit.mk b/lineage_sagit.mk
+index 3a26a8f7ef04c33c44ac01ce2eee6c6666bb9737..6dbd2da293c8cade63777bfae946ec6be4e3aacf 100644
+--- a/lineage_sagit.mk
++++ b/lineage_sagit.mk
+@@ -61,6 +61,13 @@ PRODUCT_PACKAGES += \
+ PRODUCT_PRODUCT_PROPERTIES += \
+     net.pixelos.build_type=tuned
+ 
++# Replace AOSP Camera2 and Gallery2 with LineageOS Aperture (activating the
++# existing sagit aux camera overlay) and Google Photos (resolved from
++# vendor/pixel/gms/common while keeping Maps and PrebuiltGmail deferred).
++PRODUCT_PACKAGES += \
++    Aperture \
++    Photos
++
+ # Inherit from those products. Most specific first.
+ $(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit.mk)
+ $(call inherit-product, $(SRC_TARGET_DIR)/product/full_base_telephony.mk)
+
+base-commit: 393b24467d6f59b09c8c68d30fc84176fb784ddd

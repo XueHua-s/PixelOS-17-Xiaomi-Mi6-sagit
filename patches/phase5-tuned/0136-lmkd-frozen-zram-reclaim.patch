@@ -1,0 +1,362 @@
+From a889fbecd3d52c752dabc3174ef55c4294683ca9 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Sun, 20 Dec 2026 03:25:17 +0800
+Subject: [PATCH] lmkd: support bounded background frozen ZRAM reclaim via
+ sagit-compact
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Extend the existing --sagit-compact oneshot (triggered on
+sys.sagit.game.compact=*) to accept a strictly distinct background wire
+format bg:<expiry>:<pid0>:<uid0>:<pid1>:<uid1> while keeping the Game
+Mode path untouched:
+- Enforce caller UID == AID_LMKD and ro.sagit.game.enabled == true
+  (already granted to lmkd via sagit_game_memory_prop — note that
+  ro.sagit.memory_expand.supported is sagit_expand_status_prop which is
+  restricted to system_app and unreadable by lmkd in Enforcing SELinux).
+- Reject whenever a Game Mode lease (sys.sagit.game.reclaim) is active.
+- Require a short live lease (0 < expiry - now <= 10 s on CLOCK_BOOTTIME)
+  so stale properties never fire after suspend or crash.
+- Independently verify swap/ZRAM headroom via sysinfo() (totalswap > 0,
+  freeswap >= 256 MiB) and memory pressure via /proc/meminfo
+  (MemAvailable < clamp(MemTotal/3, 512 MiB, 1800 MiB)).
+- For each candidate slot (max 2, distinct PID & UID), verify PID > 1,
+  regular app UID [10000..19999], /proc/<pid>/oom_score_adj in [900, 999],
+  and /proc/<pid>/cmdline non-empty and not excluded (WeChat, QQ,
+  system_server, core Android/LineageOS/QTI) before writing
+  sagit_anon:<uid> to /proc/<pid>/reclaim (where the kernel re-verifies
+  UID, oom_score_adj >= 900, age >= 30 s, zram0-only >= 256 MiB free, and
+  the 8192-page / 32 MiB cap).
+- Zero changes to lmkd.rc, kernel, or SELinux policy.
+---
+ lmkd.cpp           |  81 ++++++++++++++++-
+ sagit_bg_reclaim.h | 216 +++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 296 insertions(+), 1 deletion(-)
+ create mode 100644 sagit_bg_reclaim.h
+
+diff --git a/lmkd.cpp b/lmkd.cpp
+index b560020535da705ccd46afb03652709565eca518..080564b6db63ac5212ba741c7e8853bb7ae94643 100644
+--- a/lmkd.cpp
++++ b/lmkd.cpp
+@@ -62,6 +62,7 @@
+ #include <psi/psi.h>
+ 
+ #include "reaper.h"
++#include "sagit_bg_reclaim.h"
+ #include "sagit_game.h"
+ #include "statslog.h"
+ #include "watchdog.h"
+@@ -4221,9 +4222,87 @@ static bool update_props() {
+     return true;
+ }
+ 
++// Bounded background frozen ZRAM reclaim oneshot. Triggered via
++// sys.sagit.game.compact="bg:<expiry>:<pid0>:<uid0>:<pid1>:<uid1>" outside Game
++// Mode; reuses the existing sagit-game-compact service and SELinux labels.
++static ssize_t sagit_read_proc_file(const char* path, char* buf, size_t size) {
++    if (size < 2) return -1;
++    android::base::unique_fd fd(open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
++    if (fd.get() < 0) return -1;
++    size_t total = 0;
++    while (total < size - 1) {
++        ssize_t n = read(fd.get(), buf + total, size - 1 - total);
++        if (n < 0) {
++            if (errno == EINTR) continue;
++            return -1;
++        }
++        if (n == 0) break;
++        total += static_cast<size_t>(n);
++    }
++    buf[total] = '\0';
++    return static_cast<ssize_t>(total);
++}
++
++static int sagit_bg_compact(const char* value) {
++    SagitBgReclaimRequest req;
++    if (getuid() != AID_LMKD || !property_get_bool("ro.sagit.game.enabled", false) ||
++        !req.parse(value, sagit_now_ms())) {
++        return 0;
++    }
++    SagitGame game;
++    if (sagit_active(&game)) return 0;
++
++    char meminfo[4096];
++    uint64_t total_kb = 0, avail_kb = 0;
++    if (sagit_read_proc_file(MEMINFO_PATH, meminfo, sizeof(meminfo)) <= 0 ||
++        !SagitBgReclaimRequest::parseMeminfoKb(meminfo, &total_kb, &avail_kb) ||
++        !SagitBgReclaimRequest::memoryPressureReady(total_kb, avail_kb)) {
++        return 0;
++    }
++
++    for (int i = 0; i < SagitBgReclaimRequest::kMaxTargets; ++i) {
++        struct sysinfo si{};
++        if (!req.eligibleSlot(i)) continue;
++        int64_t now = sagit_now_ms();
++        if (now <= 0 || now >= req.until || sagit_active(&game) || sysinfo(&si) ||
++            !SagitBgReclaimRequest::swapReady(si.totalswap, si.freeswap, si.mem_unit)) {
++            break;
++        }
++        char path[64], buf[256], request[48];
++        int adj = 0;
++        snprintf(path, sizeof(path), "/proc/%d/oom_score_adj", req.pids[i]);
++        if (sagit_read_proc_file(path, buf, sizeof(buf)) <= 0 ||
++            !SagitBgReclaimRequest::parseOomScoreAdj(buf, &adj) ||
++            !SagitBgReclaimRequest::isCachedAdj(adj)) {
++            continue;
++        }
++        snprintf(path, sizeof(path), "/proc/%d/cmdline", req.pids[i]);
++        ssize_t cmd_len = sagit_read_proc_file(path, buf, sizeof(buf));
++        if (cmd_len <= 0 ||
++            SagitBgReclaimRequest::isExcludedCmdline(buf, static_cast<size_t>(cmd_len))) {
++            continue;
++        }
++        snprintf(path, sizeof(path), "/proc/%d/reclaim", req.pids[i]);
++        android::base::unique_fd fd(open(path, O_WRONLY | O_CLOEXEC | O_NOFOLLOW));
++        if (fd.get() < 0) continue;
++        int n = snprintf(request, sizeof(request), "sagit_anon:%u", req.uids[i]);
++        if (n > 0 && static_cast<size_t>(n) < sizeof(request) && write(fd.get(), request, n) != n) {
++            ALOGV("Background frozen reclaim skipped after process or memory state changed");
++        }
++    }
++    return 0;
++}
++
++static int sagit_dispatch_compact() {
++    char value[PROPERTY_VALUE_MAX];
++    if (getuid() != AID_LMKD || !property_get("sys.sagit.game.compact", value, "")) return 0;
++    if (strncmp(value, "bg:", 3) == 0) return sagit_bg_compact(value);
++    return sagit_compact();
++}
++
+ int main(int argc, char **argv) {
+     if ((argc > 1) && argv[1]) {
+-        if (!strcmp(argv[1], "--sagit-compact")) return sagit_compact();
++        if (!strcmp(argv[1], "--sagit-compact")) return sagit_dispatch_compact();
+         if (!strcmp(argv[1], "--reinit")) {
+             if (property_set(LMKD_REINIT_PROP, "")) {
+                 ALOGE("Failed to reset " LMKD_REINIT_PROP " property");
+diff --git a/sagit_bg_reclaim.h b/sagit_bg_reclaim.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..1a2ad5aa8fbd2937ef215405076e671174bd2919
+--- /dev/null
++++ b/sagit_bg_reclaim.h
+@@ -0,0 +1,216 @@
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++
++#include <ctype.h>
++#include <inttypes.h>
++#include <limits.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <private/android_filesystem_config.h>
++
++// Pure validation and policy logic for sagit background frozen ZRAM reclaim.
++// Runs in the unprivileged sagit-game-compact oneshot (UID AID_LMKD, no kill
++// or mlock capability) when sys.sagit.game.compact carries the "bg:" prefix.
++struct SagitBgReclaimRequest {
++    static constexpr int64_t kMaxLeaseMs = 10000;
++    static constexpr uint64_t kMinFreeSwapBytes = 256ULL * 1024 * 1024;
++    static constexpr uint64_t kMinAvailThresholdKb = 512ULL * 1024;
++    static constexpr uint64_t kMaxAvailThresholdKb = 1800ULL * 1024;
++    static constexpr int kMinCachedAdj = 900;
++    static constexpr int kMaxCachedAdj = 999;
++    static constexpr int kMaxTargets = 2;
++
++    int64_t until = 0;
++    int pids[kMaxTargets] = {0, 0};
++    unsigned uids[kMaxTargets] = {0, 0};
++
++    // Parse "bg:<expiry>:<pid0>:<uid0>:<pid1>:<uid1>" strictly and verify
++    // the short lease is live (0 < until - now <= 10 s).
++    bool parse(const char* value, int64_t now) {
++        if (!value || strncmp(value, "bg:", 3) != 0 || now <= 0) return false;
++        const char* p = value + 3;
++        uint64_t raw_until = 0;
++        uint64_t raw_pid0 = 0;
++        uint64_t raw_uid0 = 0;
++        uint64_t raw_pid1 = 0;
++        uint64_t raw_uid1 = 0;
++        if (!parseU64(&p, ':', &raw_until) ||
++            !parseU64(&p, ':', &raw_pid0) ||
++            !parseU64(&p, ':', &raw_uid0) ||
++            !parseU64(&p, ':', &raw_pid1) ||
++            !parseU64(&p, '\0', &raw_uid1)) {
++            return false;
++        }
++        if (raw_until > static_cast<uint64_t>(INT64_MAX) ||
++            raw_pid0 > static_cast<uint64_t>(INT_MAX) ||
++            raw_pid1 > static_cast<uint64_t>(INT_MAX) ||
++            raw_uid0 > static_cast<uint64_t>(INT_MAX) ||
++            raw_uid1 > static_cast<uint64_t>(INT_MAX)) {
++            return false;
++        }
++        until = static_cast<int64_t>(raw_until);
++        pids[0] = static_cast<int>(raw_pid0);
++        uids[0] = static_cast<unsigned>(raw_uid0);
++        pids[1] = static_cast<int>(raw_pid1);
++        uids[1] = static_cast<unsigned>(raw_uid1);
++        return until > now && until - now <= kMaxLeaseMs;
++    }
++
++    bool eligibleSlot(int idx) const {
++        if (idx < 0 || idx >= kMaxTargets) return false;
++        if (pids[idx] <= 1 || !isAppUid(uids[idx])) return false;
++        if (idx == 1 && (pids[1] == pids[0] || uids[1] == uids[0])) return false;
++        return true;
++    }
++
++    static bool isAppUid(unsigned uid) {
++        if (uid > static_cast<unsigned>(INT_MAX)) return false;
++        unsigned id = uid % AID_USER_OFFSET;
++        return id >= AID_APP_START && id <= AID_APP_END;
++    }
++
++    static bool swapReady(uint64_t total_swap, uint64_t free_swap, uint32_t mem_unit) {
++        if (total_swap == 0 || mem_unit == 0 || free_swap > total_swap) return false;
++        uint64_t unit = mem_unit;
++        uint64_t need_units = (kMinFreeSwapBytes + unit - 1) / unit;
++        return free_swap >= need_units;
++    }
++
++    static uint64_t memAvailThresholdKb(uint64_t total_kb) {
++        if (total_kb == 0) return 0;
++        uint64_t proportional = total_kb / 3ULL;
++        if (proportional < kMinAvailThresholdKb) return kMinAvailThresholdKb;
++        return proportional > kMaxAvailThresholdKb ? kMaxAvailThresholdKb : proportional;
++    }
++
++    static bool memoryPressureReady(uint64_t total_kb, uint64_t avail_kb) {
++        if (total_kb == 0 || avail_kb == 0) return false;
++        return avail_kb < memAvailThresholdKb(total_kb);
++    }
++
++    // Parse MemTotal and MemAvailable (in KiB) from a /proc/meminfo buffer.
++    static bool parseMeminfoKb(const char* buf, uint64_t* total_kb, uint64_t* avail_kb) {
++        if (!buf || !total_kb || !avail_kb) return false;
++        bool got_total = false;
++        bool got_avail = false;
++        uint64_t total = 0;
++        uint64_t avail = 0;
++        const char* line = buf;
++        while (*line) {
++            if (!got_total && strncmp(line, "MemTotal:", 9) == 0) {
++                got_total = parseMeminfoValue(line + 9, &total);
++            } else if (!got_avail && strncmp(line, "MemAvailable:", 13) == 0) {
++                got_avail = parseMeminfoValue(line + 13, &avail);
++            }
++            if (got_total && got_avail) break;
++            const char* nl = strchr(line, '\n');
++            if (!nl) break;
++            line = nl + 1;
++        }
++        if (!got_total || !got_avail || total == 0 || avail == 0) return false;
++        *total_kb = total;
++        *avail_kb = avail;
++        return true;
++    }
++
++    static bool parseOomScoreAdj(const char* buf, int* adj_out) {
++        if (!buf || !adj_out || *buf == '\0') return false;
++        const char* p = buf;
++        bool neg = false;
++        if (*p == '-') {
++            neg = true;
++            ++p;
++        }
++        if (!isdigit(static_cast<unsigned char>(*p))) return false;
++        int val = 0;
++        while (isdigit(static_cast<unsigned char>(*p))) {
++            int digit = *p - '0';
++            if (val > (2000 - digit) / 10) return false;
++            val = val * 10 + digit;
++            ++p;
++        }
++        if (*p == '\n') ++p;
++        if (*p != '\0') return false;
++        *adj_out = neg ? -val : val;
++        return true;
++    }
++
++    static bool isCachedAdj(int adj) {
++        return adj >= kMinCachedAdj && adj <= kMaxCachedAdj;
++    }
++
++    // Fail-closed process identity check against /proc/<pid>/cmdline.
++    // Protects WeChat, QQ, system_server, and core Android/LineageOS processes.
++    static bool isExcludedCmdline(const char* cmdline, size_t len) {
++        if (!cmdline || len == 0 || cmdline[0] == '\0') return true;
++        size_t name_len = 0;
++        while (name_len < len && cmdline[name_len] != '\0') ++name_len;
++        if (name_len == 0) return true;
++
++        static constexpr const char* kProtectedExactOrProc[] = {
++                "com.tencent.mm",
++                "com.tencent.mobileqq",
++                "system_server",
++                "android",
++                "com.android.systemui",
++                "com.android.settings",
++                "com.android.phone",
++                "com.android.launcher3",
++                "com.google.android.gms",
++                "com.google.android.gsf",
++                "com.google.android.apps.nexuslauncher",
++        };
++        for (const char* target : kProtectedExactOrProc) {
++            size_t tlen = strlen(target);
++            if (name_len == tlen && memcmp(cmdline, target, tlen) == 0) return true;
++            if (name_len > tlen && memcmp(cmdline, target, tlen) == 0 && cmdline[tlen] == ':') {
++                return true;
++            }
++        }
++        static constexpr const char* kProtectedPrefixes[] = {
++                "android.",
++                "org.lineageos.",
++                "com.qualcomm.",
++                "com.qti.",
++        };
++        for (const char* prefix : kProtectedPrefixes) {
++            size_t plen = strlen(prefix);
++            if (name_len >= plen && memcmp(cmdline, prefix, plen) == 0) return true;
++        }
++        return false;
++    }
++
++  private:
++    static bool parseU64(const char** cursor, char delim, uint64_t* out) {
++        const char* p = *cursor;
++        if (!isdigit(static_cast<unsigned char>(*p))) return false;
++        uint64_t val = 0;
++        while (isdigit(static_cast<unsigned char>(*p))) {
++            uint64_t digit = static_cast<uint64_t>(*p - '0');
++            if (val > (UINT64_MAX - digit) / 10ULL) return false;
++            val = val * 10ULL + digit;
++            ++p;
++        }
++        if (*p != delim) return false;
++        if (delim != '\0') ++p;
++        *cursor = p;
++        *out = val;
++        return true;
++    }
++
++    static bool parseMeminfoValue(const char* p, uint64_t* out) {
++        while (*p == ' ' || *p == '\t') ++p;
++        if (!isdigit(static_cast<unsigned char>(*p))) return false;
++        uint64_t val = 0;
++        while (isdigit(static_cast<unsigned char>(*p))) {
++            uint64_t digit = static_cast<uint64_t>(*p - '0');
++            if (val > (UINT64_MAX - digit) / 10ULL) return false;
++            val = val * 10ULL + digit;
++            ++p;
++        }
++        *out = val;
++        return true;
++    }
++};
+
+base-commit: c3601e823bd07c9c190f67e2f9bc7486e4978328

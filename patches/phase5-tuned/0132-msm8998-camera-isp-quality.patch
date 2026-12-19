@@ -1,0 +1,49 @@
+From 187554e0bfd22879f8a81f79398aebc6711a943d Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Sun, 20 Dec 2026 03:30:00 +0800
+Subject: [PATCH] msm8998-common: pin verified HAL3 camera ISP quality
+ properties
+
+Explicitly pin HAL3-verified MSM8998 ISP quality, stabilization, and lens-shading properties in vendor.prop. Every added key starts with persist.vendor.camera., matching the existing camera_prop prefix in sepolicy/vendor/property_contexts (writable by vendor_init, hal_camera, mm-qcamerad; readable by cameraserver) with zero AVC denials.
+
+Verified against installed sagit vendor blobs and QCamera3HardwareInterface:
+- persist.vendor.camera.cacmode.disable=0: keeps HAL3 chromatic aberration correction active via hardware VFE ISP libmmcamera_isp_cac47.so.
+- persist.vendor.camera.ois.disable=0 / ois.video=1: keeps 4-axis OIS (libois_bu63164.so on IMX386) enabled for stills and video.
+- persist.vendor.camera.eis.enable=1: keeps HAL3 EIS metadata and pipeline enabled (libmmcamera_ppeiscore.so + libmmcamera2_is.so).
+- persist.vendor.camera.tintless.enable=1: keeps per-request HAL3 lens-shading tintless correction enabled (libmmcamera_tintless_algo.so + libmmcamera_tintless_bg_pca_algo.so) to avoid green/magenta color cast.
+- persist.vendor.camera.isp.analysis_en=1: keeps ISP analysis stream active for 3A stats accuracy.
+- persist.vendor.camera.cache.optimize=1: keeps ION cache optimization active in QCamera3Stream.
+
+Intentionally omitted after binary disassembly of camera.msm8998.so and libmmcamera2_*:
+- persist.vendor.camera.feature.cac=1: HAL1-only in camera.msm8998.so; in libmmcamera2_imglib_modules.so::module_cac_init it attempts to dlopen libmmcamera_cac3_lib.so, which is not shipped on sagit (sagit uses VFE hardware CAC47 via libmmcamera_isp_cac47.so).
+- persist.vendor.camera.imglib.stillmore: HAL1-only (QCamera2HardwareInterface::configureStillMore) and libmmcamera_stillmore_lib.so is absent.
+- persist.vendor.camera.tintless: HAL1-only (QCameraParameters); HAL3 reads persist.vendor.camera.tintless.enable.
+- persist.vendor.camera.cpp.luma.dsdn: libmmcamera2_cpp_module.so writes 1 on the non-DSDN bypass branch while copying the property (default 0) when active; omitted to avoid unintended bypass or preview regression.
+- persist.vendor.camera.tnr.preview / tnr.video / llnoise / hal3.force.hdr: risk grey-frame insertion, daylight detail smearing, or preview failure.
+
+SurfaceFlinger phase offsets and LMK properties remain untouched.
+---
+ vendor.prop | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/vendor.prop b/vendor.prop
+index f6220df7378dd48ff6a19cb955078c47ab2d6193..d62526a9f9848050d68861375968daeb06f4651f 100644
+--- a/vendor.prop
++++ b/vendor.prop
+@@ -100,7 +100,14 @@ persist.camera.stats.test=5
+ persist.camera.xm.green.b=0.96
+ persist.camera.xm.green.r=0.97
+ persist.vendor.camera.HAL3.enabled=1
++persist.vendor.camera.cacmode.disable=0
++persist.vendor.camera.cache.optimize=1
++persist.vendor.camera.eis.enable=1
++persist.vendor.camera.isp.analysis_en=1
++persist.vendor.camera.ois.disable=0
++persist.vendor.camera.ois.video=1
+ persist.vendor.camera.set.afd=4
++persist.vendor.camera.tintless.enable=1
+ vidc.enc.dcvs.extra-buff-count=2
+ 
+ # CNE
+
+base-commit: bb6c98e2f1348c45efe3234f1d0caf1fd469d80e

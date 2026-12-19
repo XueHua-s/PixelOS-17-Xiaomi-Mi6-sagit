@@ -1,0 +1,44 @@
+From a7d57c995371d5e4942a0ea08e7f3e17d558b720 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Sun, 20 Dec 2026 03:30:00 +0800
+Subject: [PATCH] themepicker: defer heavy standalone wallpaper APKs on sagit
+
+Drop the three largest standalone wallpaper packages from common/common-vendor.mk: PixelWallpapers2025 (89 MB), PixelLiveWallpaperPrebuilt-26000013 (65 MB), and MagicPortraitWallpapers (57 MB), saving ~211 MB so the signed single-ZIP OTA stays safely below 2 GiB after enabling Aperture and Google Photos.
+
+Also drop the orphan MagicPortraitSymLink entry in products/themepicker.mk so /system_ext/priv-app/MagicPortraitWallpapers is not left as an APK-less symlink directory. Keep WallpaperPickerGoogleRelease, PixelThemesStub2025, WallpaperAIPrebuilt_10000372, WallpaperEmojiPrebuilt-foldable-wallpaper, WallpaperEffect, libtensorflowlite_jni, and all ThemePicker overlays intact.
+---
+ common/common-vendor.mk | 3 ---
+ products/themepicker.mk | 3 +--
+ 2 files changed, 1 insertion(+), 5 deletions(-)
+
+diff --git a/common/common-vendor.mk b/common/common-vendor.mk
+index 003eb047ffbe5bb8d143f0ed6a0ba49b2ceb601c..120f098e7dc8578940c4555aedc1f357fb653723 100644
+--- a/common/common-vendor.mk
++++ b/common/common-vendor.mk
+@@ -7,10 +7,7 @@ PRODUCT_SOONG_NAMESPACES += \
+ 
+ PRODUCT_PACKAGES += \
+     PixelThemesStub2025 \
+-    PixelWallpapers2025 \
+     WallpaperAIPrebuilt_10000372 \
+     WallpaperEmojiPrebuilt-foldable-wallpaper \
+-    PixelLiveWallpaperPrebuilt-26000013 \
+     WallpaperEffect \
+-    MagicPortraitWallpapers \
+     WallpaperPickerGoogleRelease
+diff --git a/products/themepicker.mk b/products/themepicker.mk
+index c836f9c8553d91a44615ef2e1e9578aefc41860b..c6e06c5c73cd02cc0ef62cf26a33551656466a0a 100644
+--- a/products/themepicker.mk
++++ b/products/themepicker.mk
+@@ -18,8 +18,7 @@ PRODUCT_PACKAGES += \
+ 
+ # Tensorflow
+ PRODUCT_PACKAGES += \
+-    libtensorflowlite_jni \
+-    MagicPortraitSymLink
++    libtensorflowlite_jni
+ 
+ # Config
+ PRODUCT_COPY_FILES += \
+
+base-commit: 28a194eb2eeddb8985723501a1688a9b71d3c356

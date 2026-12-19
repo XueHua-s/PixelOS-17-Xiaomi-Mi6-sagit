@@ -1,0 +1,41 @@
+From 0f14d6e3ec41d0b977efab659d7158a88588a72a Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Sun, 20 Dec 2026 03:30:00 +0800
+Subject: [PATCH] Aperture: default photo capture mode to maximize quality
+
+Switch PreferencesRepository.photoCaptureMode default from ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY to ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY and align root_preferences.xml app:defaultValue to maximize_quality.
+
+On MSM8998 HAL3, CAPTURE_MODE_MAXIMIZE_QUALITY requests full Camera2 HIGH_QUALITY noise reduction, edge enhancement, shading, and chromatic aberration correction instead of low-latency shortcuts. Users can still switch back to Minimize latency (and ZSL) in Settings.
+---
+ .../lineageos/aperture/repositories/PreferencesRepository.kt    | 2 +-
+ app/src/main/res/xml/root_preferences.xml                       | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/main/java/org/lineageos/aperture/repositories/PreferencesRepository.kt b/app/src/main/java/org/lineageos/aperture/repositories/PreferencesRepository.kt
+index 0d249b89aaf48cc563c781644908d7363359bb38..76b4848ef31ef8e5e2ad00d4eedd76c8949efc04 100644
+--- a/app/src/main/java/org/lineageos/aperture/repositories/PreferencesRepository.kt
++++ b/app/src/main/java/org/lineageos/aperture/repositories/PreferencesRepository.kt
+@@ -124,7 +124,7 @@ class PreferencesRepository(
+      */
+     val photoCaptureMode = enumPreference(
+         key = "photo_capture_mode",
+-        defaultValue = ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY,
++        defaultValue = ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY,
+         enumToPreferenceValue = mapOf(
+             ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY to "maximize_quality",
+             ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY to "minimize_latency",
+diff --git a/app/src/main/res/xml/root_preferences.xml b/app/src/main/res/xml/root_preferences.xml
+index e3f847b4541db549b06676f9c864f2fa03a0003a..2894f0de2ccdc33453e5bffa612b7cfaf6f26cf4 100644
+--- a/app/src/main/res/xml/root_preferences.xml
++++ b/app/src/main/res/xml/root_preferences.xml
+@@ -49,7 +49,7 @@
+         app:title="@string/photos_header">
+ 
+         <ListPreference
+-            app:defaultValue="minimize_latency"
++            app:defaultValue="maximize_quality"
+             app:entries="@array/photo_capture_mode_entries"
+             app:entryValues="@array/photo_capture_mode_values"
+             app:iconSpaceReserved="false"
+
+base-commit: 4114d9387aae5509534bee29776edbc934c64c24

@@ -1,8 +1,8 @@
-From 551af86ab58948ce61f4a4f5da14b26370a84445 Mon Sep 17 00:00:00 2001
+From b4c852930aa492bbb12bbad6f9723d2b1ed702fb Mon Sep 17 00:00:00 2001
 From: litlesnow <xuehualjx@gmail.com>
-Date: Sun, 20 Dec 2026 02:38:44 +0800
-Subject: [PATCH] GameManagerService: recognize mainstream Chinese & channel
- Android games on sagit
+Date: Sun, 20 Dec 2026 03:22:33 +0800
+Subject: [PATCH] GameManagerService: recognize mainstream Chinese, channel &
+ custom games on sagit
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -15,17 +15,23 @@ GameManagerService's game recognition when ro.sagit.game.enabled=true:
   miHoYo/HoYoverse, Kuro, Hypergryph, PaperGames, Lilith, Bilibili,
   XD/TapTap, Sunborn, Yostar, Perfect World, Seasun, ChillyRoom, etc.
 - Explicitly exclude non-game social/store/community packages (WeChat,
-  QQ, MyApp, NetEase Cloud Music, HoYoLAB/Hyperion, Skland, etc.) and
-  system apps without CATEGORY_GAME.
+  QQ, MyApp, NetEase Cloud Music, NetEase CBG / 网易藏宝阁, HoYoLAB/
+  Hyperion, Skland, etc.) and system/persistent apps without CATEGORY_GAME.
+- Observe Settings.Secure sagit_game_custom_packages (comma-separated,
+  max 64 entries, strict Android package-name syntax, fail-safe volatile
+  immutable Set<String>, hard rejection of system/core/Android/launcher/
+  telephony/Settings/SystemUI/critical packages) so user-selected games
+  automatically appear in GameManager.getGameModeInfo() and activate full
+  sagit game profiles.
 - Keep non-sagit behavior strictly unchanged (CATEGORY_GAME only).
 ---
- .../server/app/GameManagerService.java        |   8 +-
- .../android/server/app/SagitGamePackages.java | 297 ++++++++++++++++++
- 2 files changed, 301 insertions(+), 4 deletions(-)
+ .../server/app/GameManagerService.java        |  70 ++-
+ .../android/server/app/SagitGamePackages.java | 421 ++++++++++++++++++
+ 2 files changed, 485 insertions(+), 6 deletions(-)
  create mode 100644 services/core/java/com/android/server/app/SagitGamePackages.java
 
 diff --git a/services/core/java/com/android/server/app/GameManagerService.java b/services/core/java/com/android/server/app/GameManagerService.java
-index 014f580..a588aa1 100644
+index 014f58096311aaa95fa2c401e56cacb83f24f031..e437bca278a005ad5d856d59ef26655ee451c6d0 100644
 --- a/services/core/java/com/android/server/app/GameManagerService.java
 +++ b/services/core/java/com/android/server/app/GameManagerService.java
 @@ -1052,7 +1052,7 @@ public final class GameManagerService extends IGameManagerService.Stub {
@@ -37,7 +43,69 @@ index 014f580..a588aa1 100644
          } catch (PackageManager.NameNotFoundException e) {
              return false;
          }
-@@ -2023,8 +2023,8 @@ public final class GameManagerService extends IGameManagerService.Stub {
+@@ -1137,12 +1137,21 @@ public final class GameManagerService extends IGameManagerService.Stub {
+         // Check the caller has the necessary permission.
+         checkPermission(Manifest.permission.MANAGE_GAME_MODE);
+ 
++        syncSagitCustomPackages(userId);
+         if (!isPackageGame(packageName, userId)) {
+             return null;
+         }
+ 
+         final @GameMode int activeGameMode = getGameModeFromSettingsUnchecked(packageName, userId);
+-        final GamePackageConfiguration config = getConfig(packageName, userId);
++        GamePackageConfiguration config = getConfig(packageName, userId);
++        if (config == null && SAGIT) {
++            final long token = Binder.clearCallingIdentity();
++            try {
++                config = new GamePackageConfiguration(mPackageManager, packageName, userId);
++            } finally {
++                Binder.restoreCallingIdentity(token);
++            }
++        }
+         if (config != null) {
+             final @GameMode int[] overriddenGameModes = config.getOverriddenGameModes();
+             final @GameMode int[] availableGameModes = config.getAvailableGameModes();
+@@ -1180,6 +1189,7 @@ public final class GameManagerService extends IGameManagerService.Stub {
+     public void setGameMode(String packageName, @GameMode int gameMode, int userId)
+             throws SecurityException {
+         checkPermission(Manifest.permission.MANAGE_GAME_MODE);
++        syncSagitCustomPackages(userId);
+         if (gameMode == GameManager.GAME_MODE_UNSUPPORTED) {
+             Slog.d(TAG, "No-op for attempt to set UNSUPPORTED mode for app: " + packageName);
+             return;
+@@ -1418,6 +1428,7 @@ public final class GameManagerService extends IGameManagerService.Stub {
+             GameModeConfiguration gameModeConfig, int userId)
+             throws SecurityException, IllegalArgumentException {
+         checkPermission(Manifest.permission.MANAGE_GAME_MODE);
++        syncSagitCustomPackages(userId);
+         if (!isPackageGame(packageName, userId)) {
+             Slog.d(TAG, "No-op for attempt to update custom game mode for non-game app: "
+                     + packageName);
+@@ -1632,6 +1643,9 @@ public final class GameManagerService extends IGameManagerService.Stub {
+     }
+ 
+     void onUserUnlocking(@NonNull TargetUser user) {
++        if (SAGIT && user.getUserIdentifier() == ActivityManager.getCurrentUser()) {
++            mHandler.post(() -> reloadSagitCustomPackages(user.getUserIdentifier()));
++        }
+         if (mGameServiceController != null) {
+             mGameServiceController.notifyUserUnlocking(user);
+         }
+@@ -1654,8 +1668,11 @@ public final class GameManagerService extends IGameManagerService.Stub {
+     }
+ 
+     void onUserSwitching(TargetUser from, TargetUser to) {
+-        if (SAGIT) mHandler.post(this::stopSagitGame);
+         final int toUserId = to.getUserIdentifier();
++        if (SAGIT) {
++            mHandler.post(this::stopSagitGame);
++            mHandler.post(() -> reloadSagitCustomPackages(toUserId));
++        }
+         // we want to re-populate the setting when switching user as the device config may have
+         // changed, which will only update for the previous user, see
+         // DeviceConfigListener#onPropertiesChanged.
+@@ -2023,8 +2040,8 @@ public final class GameManagerService extends IGameManagerService.Stub {
      private String[] getInstalledGamePackageNames(@UserIdInt int userId) {
          final List<PackageInfo> packages =
                  mPackageManager.getInstalledPackagesAsUser(0, userId);
@@ -48,7 +116,7 @@ index 014f580..a588aa1 100644
                  .map(e -> e.packageName)
                  .toArray(String[]::new);
      }
-@@ -2080,7 +2080,7 @@ public final class GameManagerService extends IGameManagerService.Stub {
+@@ -2080,7 +2097,7 @@ public final class GameManagerService extends IGameManagerService.Stub {
                          final ApplicationInfo applicationInfo = mPackageManager
                                  .getApplicationInfoAsUser(
                                          packageName, PackageManager.MATCH_ALL, userId);
@@ -57,17 +125,69 @@ index 014f580..a588aa1 100644
                              return;
                          }
                      } catch (NameNotFoundException e) {
+@@ -2339,9 +2356,50 @@ public final class GameManagerService extends IGameManagerService.Stub {
+                         scheduleSagitGame();
+                     }
+                 }, UserHandle.USER_ALL);
++        mContext.getContentResolver().registerContentObserver(
++                android.provider.Settings.Secure.getUriFor(
++                        SagitGamePackages.CUSTOM_PACKAGES_SETTING), false,
++                new android.database.ContentObserver(mHandler) {
++                    @Override
++                    public void onChange(boolean selfChange) {
++                        reloadSagitCustomPackages(ActivityManager.getCurrentUser());
++                        scheduleSagitGame();
++                    }
++                }, UserHandle.USER_ALL);
++        mSagitCustomObserverReady = true;
++        reloadSagitCustomPackages(ActivityManager.getCurrentUser());
+         scheduleSagitGame();
+     }
+ 
++    private volatile boolean mSagitCustomObserverReady;
++
++    private void reloadSagitCustomPackages(int userId) {
++        final long token = Binder.clearCallingIdentity();
++        try {
++            final String raw = android.provider.Settings.Secure.getStringForUser(
++                    mContext.getContentResolver(),
++                    SagitGamePackages.CUSTOM_PACKAGES_SETTING, userId);
++            SagitGamePackages.setCustomPackages(raw);
++        } catch (RuntimeException error) {
++            Slog.w(TAG, "Unable to read custom sagit game packages", error);
++        } finally {
++            Binder.restoreCallingIdentity(token);
++        }
++    }
++
++    private void syncSagitCustomPackages(int userId) {
++        if (!SAGIT || !mSagitCustomObserverReady) return;
++        final long token = Binder.clearCallingIdentity();
++        try {
++            final int current = ActivityManager.getCurrentUser();
++            if (userId == current || userId == UserHandle.USER_CURRENT) {
++                reloadSagitCustomPackages(current);
++            }
++        } finally {
++            Binder.restoreCallingIdentity(token);
++        }
++    }
++
+     /** Silence only ordinary app alerts. Keep calls, alarms, emergency and system channels. */
+     public static boolean suppressSagitAlert(android.app.Notification n, int uid) {
+         if (!SAGIT || !UserHandle.isApp(uid) || UserHandle.getUserId(uid) != sQuietUser
 diff --git a/services/core/java/com/android/server/app/SagitGamePackages.java b/services/core/java/com/android/server/app/SagitGamePackages.java
 new file mode 100644
-index 0000000..c3c1ab9
+index 0000000000000000000000000000000000000000..62f7eac3aa9058a66b07914665484a94c9f9bc0b
 --- /dev/null
 +++ b/services/core/java/com/android/server/app/SagitGamePackages.java
-@@ -0,0 +1,298 @@
+@@ -0,0 +1,421 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package com.android.server.app;
 +
 +import android.content.pm.ApplicationInfo;
 +
++import java.util.HashSet;
 +import java.util.Locale;
 +import java.util.Set;
 +
@@ -76,13 +196,44 @@ index 0000000..c3c1ab9
 + *
 + * <p>Many Chinese Android games—especially Tencent MyApp (应用宝) and multi-channel builds—omit
 + * {@link ApplicationInfo#CATEGORY_GAME} (API 26+). When sagit game mode is enabled, recognize
-+ * legacy {@code android:isGame="true"} flags plus mainstream domestic and global game packages
-+ * while explicitly excluding non-game companion, social, and app-store packages.
++ * legacy {@code android:isGame="true"} flags, mainstream domestic and global game packages, and
++ * validated user-selected packages in {@code Settings.Secure.sagit_game_custom_packages} while
++ * strictly rejecting system, core Android/telephony/launcher/UI, and excluded companion packages.
 + */
 +final class SagitGamePackages {
 +    private SagitGamePackages() {}
 +
-+    // Non-game companion, store, social, and media packages that must never match.
++    /** Settings.Secure key storing comma-separated user-selected game package names. */
++    static final String CUSTOM_PACKAGES_SETTING = "sagit_game_custom_packages";
++    static final int MAX_CUSTOM_PACKAGES = 64;
++
++    private static final int MAX_SETTING_LENGTH = 16384;
++    private static final int MAX_PACKAGE_NAME_LENGTH = 255;
++    private static final Object CUSTOM_LOCK = new Object();
++
++    private static volatile String sLastCustomRaw = "";
++    private static volatile Set<String> sCustomPackages = Set.of();
++
++    // Core system, Android, launcher, telephony, Settings, SystemUI, and critical messaging
++    // namespaces/packages that must NEVER match via catalog or custom user list.
++    private static final String[] CORE_PROTECTED_PREFIXES = {
++            "android.",
++            "com.android.",
++            "com.google.android.",
++            "org.lineageos.",
++            "org.pixelos.",
++            "com.qualcomm.",
++            "com.qti.",
++            "com.codeaurora."
++    };
++
++    private static final Set<String> CORE_PROTECTED_EXACT = Set.of(
++            "android",
++            "com.tencent.mm",
++            "com.tencent.mobileqq"
++    );
++
++    // Non-game companion, store, social, and media packages that must never auto-match.
 +    private static final Set<String> EXCLUDED_PACKAGES = Set.of(
 +            "com.tencent.mm",
 +            "com.tencent.mobileqq",
@@ -101,6 +252,7 @@ index 0000000..c3c1ab9
 +            "com.mihoyo.hyperion",
 +            "com.mihoyo.hoyolab",
 +            "com.hoyoverse.hoyolab",
++            "com.netease.cbg",
 +            "com.netease.cloudmusic",
 +            "com.netease.gl",
 +            "com.netease.mail",
@@ -338,14 +490,104 @@ index 0000000..c3c1ab9
 +            "com.king.candycrushsaga"
 +    };
 +
++    /** Update the cached custom package set atomically; readers stay lock-free via volatile. */
++    static void setCustomPackages(String raw) {
++        final String normalized = raw == null ? "" : raw;
++        if (normalized.equals(sLastCustomRaw)) return;
++        synchronized (CUSTOM_LOCK) {
++            if (normalized.equals(sLastCustomRaw)) return;
++            sCustomPackages = parseCustomPackages(normalized);
++            sLastCustomRaw = normalized;
++        }
++    }
++
++    static Set<String> getCustomPackages() {
++        return sCustomPackages;
++    }
++
++    /**
++     * Parse a comma-separated {@code sagit_game_custom_packages} string into an immutable lowercase
++     * set. Fail-safe: null, empty, oversized, malformed, or protected entries are ignored cleanly.
++     */
++    static Set<String> parseCustomPackages(String raw) {
++        if (raw == null || raw.isEmpty() || raw.length() > MAX_SETTING_LENGTH) {
++            return Set.of();
++        }
++        final HashSet<String> parsed = new HashSet<>();
++        final int len = raw.length();
++        int start = 0;
++        int tokens = 0;
++        while (start <= len && parsed.size() < MAX_CUSTOM_PACKAGES
++                && tokens < MAX_CUSTOM_PACKAGES * 4) {
++            int comma = raw.indexOf(',', start);
++            int end = comma < 0 ? len : comma;
++            final String token = raw.substring(start, end).trim();
++            ++tokens;
++            if (!token.isEmpty() && isValidPackageName(token)) {
++                final String lower = token.toLowerCase(Locale.ROOT);
++                if (!isCoreProtectedPackage(lower)) {
++                    parsed.add(lower);
++                }
++            }
++            if (comma < 0) break;
++            start = comma + 1;
++        }
++        return parsed.isEmpty() ? Set.of() : Set.copyOf(parsed);
++    }
++
++    /** Standard Android package-name syntax: 2+ dot-separated [A-Za-z][A-Za-z0-9_]* segments. */
++    static boolean isValidPackageName(String packageName) {
++        if (packageName == null) return false;
++        final int len = packageName.length();
++        if (len < 3 || len > MAX_PACKAGE_NAME_LENGTH) return false;
++        boolean hasDot = false;
++        boolean segStart = true;
++        for (int i = 0; i < len; ++i) {
++            final char c = packageName.charAt(i);
++            if (c == '.') {
++                if (segStart) return false;
++                hasDot = true;
++                segStart = true;
++            } else if (segStart) {
++                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) return false;
++                segStart = false;
++            } else {
++                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
++                        || (c >= '0' && c <= '9') || c == '_')) {
++                    return false;
++                }
++            }
++        }
++        return hasDot && !segStart;
++    }
++
++    static boolean isCoreProtectedPackage(String packageName) {
++        if (packageName == null || packageName.isEmpty()) return true;
++        final String pkg = packageName.toLowerCase(Locale.ROOT);
++        if (CORE_PROTECTED_EXACT.contains(pkg)) return true;
++        for (final String prefix : CORE_PROTECTED_PREFIXES) {
++            if (pkg.startsWith(prefix)) return true;
++        }
++        return false;
++    }
++
++    static boolean isCustomGamePackage(String packageName) {
++        if (!isValidPackageName(packageName)) return false;
++        final String pkg = packageName.toLowerCase(Locale.ROOT);
++        if (isCoreProtectedPackage(pkg)) return false;
++        return sCustomPackages.contains(pkg);
++    }
++
 +    static boolean isRecognizedGame(ApplicationInfo info, boolean sagitEnabled) {
 +        if (info == null) return false;
 +        if (info.category == ApplicationInfo.CATEGORY_GAME) return true;
 +        if (!sagitEnabled) return false;
 +        if ((info.flags & ApplicationInfo.FLAG_IS_GAME) != 0) return true;
 +        if ((info.flags & (ApplicationInfo.FLAG_SYSTEM
-+                | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0) return false;
-+        return isKnownGamePackage(info.packageName);
++                | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
++                | ApplicationInfo.FLAG_PERSISTENT)) != 0) return false;
++        if (isCoreProtectedPackage(info.packageName)) return false;
++        return isKnownGamePackage(info.packageName) || isCustomGamePackage(info.packageName);
 +    }
 +
 +    static boolean isKnownGamePackage(String packageName) {
@@ -361,8 +603,5 @@ index 0000000..c3c1ab9
 +        return false;
 +    }
 +}
--- 
-2.50.1 (Apple Git-155)
-
 
 base-commit: 1d1b7f8bdd3b157764b41d3ae7f2dd3746ee4189
