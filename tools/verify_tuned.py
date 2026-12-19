@@ -370,8 +370,9 @@ def memory_expansion(kernel, env):
                       "get_mm_counter(mm, MM_ANONPAGES)", "get_mm_counter(mm, MM_FILEPAGES)"):
             require(field in task_mmu, f"missing {field} in task_mmu.c")
         # 0123: close_range(2) syscall 436 for arm64 + compat arm32.
-        require("#define CLOSE_RANGE_UNSHARE\t(1U << 1)" in (kr / "include/uapi/linux/close_range.h").read_text() and
-                "#define CLOSE_RANGE_CLOEXEC\t(1U << 2)" in (kr / "include/uapi/linux/close_range.h").read_text(),
+        fdtable_h = (kr / "include/linux/fdtable.h").read_text()
+        require("#define CLOSE_RANGE_UNSHARE\t(1U << 1)" in fdtable_h and
+                "#define CLOSE_RANGE_CLOEXEC\t(1U << 2)" in fdtable_h,
                 "missing close_range flags")
         require("#define __NR_close_range 436" in (kr / "include/uapi/asm-generic/unistd.h").read_text() and
                 "#define __NR_syscalls 437" in (kr / "include/uapi/asm-generic/unistd.h").read_text() and
