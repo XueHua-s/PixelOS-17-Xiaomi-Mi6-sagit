@@ -349,7 +349,7 @@ index 0000000000000000000000000000000000000000..63bec07d2bf7b8b024a298ec8f13b1f1
 +        try {
 +            final String raw = SystemProperties.get(
 +                    SagitMemoryExpansionPreferenceController.FLASH_REQUEST, "");
-+            final int requested = SagitMemoryExpansionPreferenceController.parseFlashGb(raw);
++            final int requested = SagitMemoryExpansionPreferenceController.resolveFlashGb(raw);
 +            if (requested < 0) {
 +                throw new IllegalStateException("Invalid flash swap request");
 +            }
@@ -454,7 +454,7 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..3d4be2da1d87345654675e520e994e54f8ec9b11
 --- /dev/null
 +++ b/src/com/android/settings/system/SagitMemoryExpansionPreferenceController.java
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,146 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package com.android.settings.system;
 +
@@ -523,9 +523,9 @@ index 0000000000000000000000000000000000000000..3d4be2da1d87345654675e520e994e54
 +        return -1;
 +    }
 +
-+    static int parseZramGb(String value, int defaultGb) {
-+        if (value == null || value.isEmpty()) return defaultGb;
-+        return parseExplicitZramGb(value);
++    static int resolveZramGb(@NonNull Context context, String raw) {
++        if (raw == null || raw.isEmpty()) return defaultZramGb(context);
++        return parseExplicitZramGb(raw);
 +    }
 +
 +    static int parseExplicitFlashGb(String value) {
@@ -537,9 +537,9 @@ index 0000000000000000000000000000000000000000..3d4be2da1d87345654675e520e994e54
 +        return -1;
 +    }
 +
-+    static int parseFlashGb(String value) {
-+        if (value == null || value.isEmpty()) return DEFAULT_FLASH_GB;
-+        return parseExplicitFlashGb(value);
++    static int resolveFlashGb(String raw) {
++        if (raw == null || raw.isEmpty()) return DEFAULT_FLASH_GB;
++        return parseExplicitFlashGb(raw);
 +    }
 +
 +    static int activeFlashGb(String status) {
@@ -563,9 +563,8 @@ index 0000000000000000000000000000000000000000..3d4be2da1d87345654675e520e994e54
 +            return;
 +        }
 +        try {
-+            final int reqZram = parseZramGb(
-+                    SystemProperties.get(ZRAM_REQUEST, ""), defaultZramGb(mContext));
-+            final int reqFlash = parseFlashGb(SystemProperties.get(FLASH_REQUEST, ""));
++            final int reqZram = resolveZramGb(mContext, SystemProperties.get(ZRAM_REQUEST, ""));
++            final int reqFlash = resolveFlashGb(SystemProperties.get(FLASH_REQUEST, ""));
 +            if (reqZram < 0 || reqFlash < 0) {
 +                throw new IllegalStateException("Invalid memory expansion request");
 +            }
@@ -699,8 +698,8 @@ index 0000000000000000000000000000000000000000..df55112d2f65e902e1f14feaf3c0df3c
 +        try {
 +            final String raw = SystemProperties.get(
 +                    SagitMemoryExpansionPreferenceController.ZRAM_REQUEST, "");
-+            final int requested = SagitMemoryExpansionPreferenceController.parseZramGb(
-+                    raw, SagitMemoryExpansionPreferenceController.defaultZramGb(mContext));
++            final int requested = SagitMemoryExpansionPreferenceController.resolveZramGb(
++                    mContext, raw);
 +            if (requested < 0) {
 +                throw new IllegalStateException("Invalid ZRAM request");
 +            }

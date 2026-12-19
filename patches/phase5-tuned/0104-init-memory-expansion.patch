@@ -11,8 +11,8 @@ requiring requested + 4 GiB free, no discard). Explicit 0 still disables
 either or both features cleanly.
 ---
  init/builtins.cpp   |   3 +-
- init/sagit_memory.h | 382 ++++++++++++++++++++++++++++++++++++++++++++
- 2 files changed, 384 insertions(+), 1 deletion(-)
+ init/sagit_memory.h | 386 ++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 388 insertions(+), 1 deletion(-)
  create mode 100644 init/sagit_memory.h
 
 diff --git a/init/builtins.cpp b/init/builtins.cpp
@@ -41,7 +41,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/init/sagit_memory.h
-@@ -0,0 +1,382 @@
+@@ -0,0 +1,386 @@
 +/*
 + * Sagit optional memory compression (ZRAM) and encrypted flash swap
 + * SPDX-License-Identifier: Apache-2.0
@@ -134,23 +134,27 @@ index 0000000..0000000
 +                                                            : kDefaultZramLowRamGb;
 +}
 +
-+inline int ParseZramGb(const std::string& value, int default_gb) {
-+    if (value.empty()) return default_gb;
-+    if (value == "0") return 0;
++inline int ParseExplicitZramGb(const std::string& value) {
 +    if (value == "2") return 2;
 +    if (value == "4") return 4;
 +    if (value == "6") return 6;
 +    return 0;
 +}
 +
-+inline int ParseFlashGb(const std::string& value) {
-+    if (value.empty()) return kDefaultFlashGb;
-+    if (value == "0") return 0;
++inline int ResolveZramGb(const std::string& raw) {
++    return raw.empty() ? DefaultZramGb() : ParseExplicitZramGb(raw);
++}
++
++inline int ParseExplicitFlashGb(const std::string& value) {
 +    if (value == "2") return 2;
 +    if (value == "4") return 4;
 +    if (value == "6") return 6;
 +    if (value == "8") return 8;
 +    return 0;
++}
++
++inline int ResolveFlashGb(const std::string& raw) {
++    return raw.empty() ? kDefaultFlashGb : ParseExplicitFlashGb(raw);
 +}
 +
 +inline const char* ZramStateString(int gb, bool ok) {
@@ -407,8 +411,8 @@ index 0000000..0000000
 +    // Raise extra_free_kbytes directly from init before LMKD sees load.
 +    Store(kExtraFreePath, kExtraFreeValue);
 +
-+    const int zram_gb = ParseZramGb(GetProperty(kZramRequest, ""), DefaultZramGb());
-+    const int flash_gb = ParseFlashGb(GetProperty(kFlashRequest, ""));
++    const int zram_gb = ResolveZramGb(GetProperty(kZramRequest, ""));
++    const int flash_gb = ResolveFlashGb(GetProperty(kFlashRequest, ""));
 +
 +    bool zram_ok = true;
 +    if (zram_gb > 0) zram_ok = EnableZram(zram_gb);

@@ -58,6 +58,7 @@ void defaults_and_gates() {
     CHECK(m.props.at(zram_status) == "4");
     CHECK(m.props.at(flash_status) == "active_2g");
     CHECK(m.props.at(legacy_status) == "active");
+    CHECK(m.count("read-meminfo") == 1);
 
     start("default unset props on 8 GB RAM -> 4G ZRAM + 2G flash");
     m.mem_total_kib = 7864320;
@@ -105,7 +106,7 @@ void defaults_and_gates() {
     CHECK(m.props.at(zram_status) == "0");
     CHECK(m.props.at(flash_status) == "off");
     CHECK(m.props.at(legacy_status) == "off");
-    CHECK(!m.count("open-dir") && !m.count("open-disksize"));
+    CHECK(!m.count("open-dir") && !m.count("open-disksize") && !m.count("read-meminfo"));
 
     start("dirty upgrade ignores legacy memory_expand=1 and uses RAM-tiered defaults");
     m.props[legacy_req] = "1";

@@ -243,11 +243,13 @@ public class Check {
         zram.updateState(zUi);
         assert "2".equals(zUi.value);
 
-        // Restore 6 GB RAM and test explicit 0 + 0 active boot.
+        // Restore 6 GB RAM and test explicit 0 + 0 active boot (must not call ActivityManager IPC).
         ctx.activity.totalMem = 5859308L * 1024L;
         props.put(Z_REQ, "0"); props.put(F_REQ, "0");
         props.put(Z_ACT, "0"); props.put(F_ACT, "off");
+        int amCallsBefore = ctx.activity.calls;
         entry.updateState(entryUi); zram.updateState(zUi); flash.updateState(fUi);
+        assert ctx.activity.calls == amCallsBefore;
         assert "0".equals(zUi.value) && "0".equals(fUi.value);
         assert String.valueOf(entryUi.summaryText).contains("sagit_memory_expansion_summary_off");
 
@@ -322,8 +324,9 @@ public class Check {
 package android.app;
 public class ActivityManager {
     public long totalMem = 5859308L * 1024L;
+    public int calls = 0;
     public static class MemoryInfo { public long totalMem; }
-    public void getMemoryInfo(MemoryInfo outInfo) { outInfo.totalMem = totalMem; }
+    public void getMemoryInfo(MemoryInfo outInfo) { ++calls; outInfo.totalMem = totalMem; }
 }
 """,
     "android/app/settings/SettingsEnums.java": """
