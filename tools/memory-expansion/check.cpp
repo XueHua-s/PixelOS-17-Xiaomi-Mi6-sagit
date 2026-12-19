@@ -46,8 +46,59 @@ void check_header(const std::array<uint8_t, 4096>& h, int64_t bytes) {
 }
 
 void defaults_and_gates() {
-    start("default 0+0 (unset props)");
+    start("default unset props on 6 GB RAM -> 4G ZRAM + 2G flash");
+    m.mem_total_kib = 5859308;
+    m.expected_flash_bytes = 2 * GiB;
+    m.before = 6ULL * GiB / 4096;
+    m.after = 4ULL * GiB / 4096;
     auto entries = baseline();
+    CHECK(invoke(entries));
+    CHECK(m.zram_swapped && m.flash_swapped && m.swapons.size() == 2);
+    CHECK(m.disk == std::to_string(4 * GiB) + "\n" && m.extra_free == "81920");
+    CHECK(m.props.at(zram_status) == "4");
+    CHECK(m.props.at(flash_status) == "active_2g");
+    CHECK(m.props.at(legacy_status) == "active");
+
+    start("default unset props on 8 GB RAM -> 4G ZRAM + 2G flash");
+    m.mem_total_kib = 7864320;
+    m.expected_flash_bytes = 2 * GiB;
+    m.before = 6ULL * GiB / 4096;
+    entries = baseline();
+    CHECK(invoke(entries));
+    CHECK(m.props.at(zram_status) == "4" && m.props.at(flash_status) == "active_2g");
+
+    for (uint64_t ram_kib : {UINT64_C(3824640), UINT64_C(4) * 1024 * 1024}) {
+        start("default unset props on 4 GB RAM -> 2G ZRAM + 2G flash");
+        m.mem_total_kib = ram_kib;
+        m.expected_flash_bytes = 2 * GiB;
+        m.before = 6ULL * GiB / 4096;
+        entries = baseline();
+        CHECK(invoke(entries));
+        CHECK(m.zram_swapped && m.flash_swapped);
+        CHECK(m.disk == std::to_string(2 * GiB) + "\n");
+        CHECK(m.props.at(zram_status) == "2" && m.props.at(flash_status) == "active_2g");
+    }
+
+    start("unreadable /proc/meminfo falls back to 2G ZRAM + 2G flash", {"read-meminfo"});
+    m.expected_flash_bytes = 2 * GiB;
+    m.before = 6ULL * GiB / 4096;
+    entries = baseline();
+    CHECK(invoke(entries));
+    CHECK(m.props.at(zram_status) == "2" && m.props.at(flash_status) == "active_2g");
+
+    start("default unset props with <6 GiB free keeps 4G ZRAM + flash low_space");
+    m.mem_total_kib = 5859308;
+    m.expected_flash_bytes = 2 * GiB;
+    m.before = 6ULL * GiB / 4096 - 1;
+    entries = baseline();
+    CHECK(invoke(entries));
+    CHECK(m.zram_swapped && !m.flash_swapped && m.swapons.size() == 1);
+    CHECK(m.props.at(zram_status) == "4" && m.props.at(flash_status) == "low_space");
+
+    start("explicit 0+0 disables both cleanly");
+    m.props[zram_req] = "0";
+    m.props[flash_req] = "0";
+    entries = baseline();
     CHECK(invoke(entries));
     CHECK(m.swapons.empty() && m.fallback_swaps.empty());
     CHECK(m.disk == "0\n" && m.extra_free == "81920");
@@ -56,22 +107,26 @@ void defaults_and_gates() {
     CHECK(m.props.at(legacy_status) == "off");
     CHECK(!m.count("open-dir") && !m.count("open-disksize"));
 
-    start("dirty upgrade ignores legacy memory_expand=1");
+    start("dirty upgrade ignores legacy memory_expand=1 and uses RAM-tiered defaults");
     m.props[legacy_req] = "1";
+    m.mem_total_kib = 5859308;
+    m.expected_flash_bytes = 2 * GiB;
+    m.before = 6ULL * GiB / 4096;
     entries = baseline();
     CHECK(invoke(entries));
-    CHECK(m.swapons.empty() && m.props.at(zram_status) == "0" &&
-          m.props.at(flash_status) == "off");
+    CHECK(m.props.at(zram_status) == "4" && m.props.at(flash_status) == "active_2g");
 
-    for (const char* bad : {"", "0", "1", "3", "5", "8", "12", "-2", "2 ", "abc"}) {
-        start(string("invalid zram: ") + bad);
+    for (const char* bad : {"0", "1", "3", "5", "8", "12", "-2", "2 ", "abc"}) {
+        start(string("invalid or zero zram fails closed: ") + bad);
         m.props[zram_req] = bad;
+        m.props[flash_req] = "0";
         entries = baseline();
         CHECK(invoke(entries));
         CHECK(m.swapons.empty() && m.props.at(zram_status) == "0");
     }
-    for (const char* bad : {"", "0", "1", "3", "5", "7", "10", "-4", "4 ", "abc"}) {
-        start(string("invalid flash: ") + bad);
+    for (const char* bad : {"0", "1", "3", "5", "7", "10", "-4", "4 ", "abc"}) {
+        start(string("invalid or zero flash fails closed: ") + bad);
+        m.props[zram_req] = "0";
         m.props[flash_req] = bad;
         entries = baseline();
         CHECK(invoke(entries));
@@ -99,6 +154,7 @@ void zram_modes() {
     for (int gb : {2, 4, 6}) {
         start("pure zram " + std::to_string(gb) + "G");
         m.props[zram_req] = std::to_string(gb);
+        m.props[flash_req] = "0";
         auto entries = baseline();
         CHECK(invoke(entries));
         CHECK(m.zram_swapped && !m.flash_swapped);
@@ -114,6 +170,7 @@ void zram_modes() {
                                "pwrite-zram", "fsync-zram", "swapon-zram"}) {
         start("zram fault: " + fault, {fault});
         m.props[zram_req] = "4";
+        m.props[flash_req] = "0";
         auto entries = baseline();
         CHECK(!invoke(entries));
         CHECK(!m.zram_swapped && m.props.at(zram_status) == "error");
@@ -126,6 +183,7 @@ void zram_modes() {
     for (const string unsafe : {"", "1", "3221225472\n", "0 ", "00"}) {
         start("zram unsafe disksize: " + unsafe);
         m.props[zram_req] = "2";
+        m.props[flash_req] = "0";
         m.disk = unsafe;
         auto entries = baseline();
         CHECK(!invoke(entries));
@@ -137,6 +195,7 @@ void zram_modes() {
 void flash_modes() {
     for (int gb : {2, 4, 6, 8}) {
         start("pure flash " + std::to_string(gb) + "G exact space");
+        m.props[zram_req] = "0";
         m.props[flash_req] = std::to_string(gb);
         m.expected_flash_bytes = static_cast<int64_t>(gb) * GiB;
         m.before = static_cast<uint64_t>(gb + 4) * GiB / 4096;
@@ -152,6 +211,7 @@ void flash_modes() {
         CHECK(m.props.at(legacy_status) == "active");
 
         start("flash " + std::to_string(gb) + "G 1 block short before alloc");
+        m.props[zram_req] = "0";
         m.props[flash_req] = std::to_string(gb);
         m.expected_flash_bytes = static_cast<int64_t>(gb) * GiB;
         m.before = static_cast<uint64_t>(gb + 4) * GiB / 4096 - 1;
@@ -163,6 +223,7 @@ void flash_modes() {
     }
 
     start("flash under 4 GiB after alloc");
+    m.props[zram_req] = "0";
     m.props[flash_req] = "4";
     m.expected_flash_bytes = 4 * GiB;
     m.before = 8ULL * GiB / 4096;
@@ -173,6 +234,7 @@ void flash_modes() {
           m.props.at(flash_status) == "low_space");
 
     start("flash ENOSPC", {"enospc"});
+    m.props[zram_req] = "0";
     m.props[flash_req] = "6";
     m.expected_flash_bytes = 6 * GiB;
     m.before = 10ULL * GiB / 4096;
@@ -181,6 +243,7 @@ void flash_modes() {
     CHECK(!m.flash_swapped && !m.named && m.props.at(flash_status) == "low_space");
 
     start("flash 2G with sagit max_part=7 shifted minor (loop43 -> 7:344) + ueventd delay");
+    m.props[zram_req] = "0";
     m.props[flash_req] = "2";
     m.expected_flash_bytes = 2 * GiB;
     m.before = 6ULL * GiB / 4096;
@@ -194,6 +257,7 @@ void flash_modes() {
           m.props.at(flash_status) == "active_2g");
 
     start("flash ueventd ENOENT timeout fails closed");
+    m.props[zram_req] = "0";
     m.props[flash_req] = "2";
     m.expected_flash_bytes = 2 * GiB;
     m.before = 6ULL * GiB / 4096;
@@ -213,6 +277,7 @@ void flash_modes() {
                                "stat-loop", "not-block", "bad-major", "bad-minor", "bind",
                                "status", "block-size", "direct", "swapon-flash"}) {
         start("flash fault: " + fault, {fault});
+        m.props[zram_req] = "0";
         m.props[flash_req] = "2";
         m.expected_flash_bytes = 2 * GiB;
         m.before = 6ULL * GiB / 4096;

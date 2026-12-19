@@ -329,19 +329,28 @@ def memory_expansion(kernel, env):
                 require(got == expected_vm, f"bad tuned VM profile for {mode}: {got} != {expected_vm}")
         for p in reversed(common_stack):
             run("git", "apply", "--reverse", p, cwd=root)
-    # Verify Module 1 + 2 + 3 kernel patches (0115, 0118, 0122).
+    # Verify Module 1 + 2 + 3 + Hotspot kernel patches (0115, 0118, 0122, 0123, 0124).
     with tempfile.TemporaryDirectory() as ktmp:
         kr = Path(ktmp)
         khead = base.git(KERNEL, "rev-parse", CHECKPOINT + "^{commit}")
         for rel in ("arch/arm64/configs/sagit_defconfig", "drivers/devfreq/adreno_idler.c",
                     "arch/arm/boot/dts/qcom/msm8998.dtsi", "drivers/cpufreq/sagit_thermal_vote.c",
-                    "fs/proc/task_mmu.c"):
+                    "fs/proc/task_mmu.c", "arch/arm64/include/asm/unistd.h",
+                    "arch/arm64/include/asm/unistd32.h", "include/uapi/asm-generic/unistd.h",
+                    "include/linux/syscalls.h", "include/linux/fdtable.h",
+                    "fs/file.c", "fs/open.c",
+                    "drivers/staging/qcacld-3.0/core/hdd/inc/wlan_hdd_main.h",
+                    "drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_hostapd.c",
+                    "drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c",
+                    "drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_p2p.c"):
             (kr / rel).parent.mkdir(parents=True, exist_ok=True)
             (kr / rel).write_bytes(subprocess.check_output(["git", "-C", KERNEL, "show", f"{khead}:{rel}"]))
         k_patches = (
             "0115-sagit-thermal-no-early-hotplug.patch",
             "0118-sagit-kernel-io-and-idler.patch",
             "0122-proc-status-rss-anon.patch",
+            "0123-kernel-close-range.patch",
+            "0124-qcacld-release-allocated-mac.patch",
         )
         for name_k in k_patches:
             run("git", "apply", "--whitespace=error-all", directory / name_k, cwd=kr)
@@ -360,6 +369,35 @@ def memory_expansion(kernel, env):
         for field in ('"RssAnon:\\t%8lu kB\\n"', '"RssFile:\\t%8lu kB\\n"', '"RssShmem:\\t%8lu kB\\n"',
                       "get_mm_counter(mm, MM_ANONPAGES)", "get_mm_counter(mm, MM_FILEPAGES)"):
             require(field in task_mmu, f"missing {field} in task_mmu.c")
+        # 0123: close_range(2) syscall 436 for arm64 + compat arm32.
+        require("#define CLOSE_RANGE_UNSHARE\t(1U << 1)" in (kr / "include/uapi/linux/close_range.h").read_text() and
+                "#define CLOSE_RANGE_CLOEXEC\t(1U << 2)" in (kr / "include/uapi/linux/close_range.h").read_text(),
+                "missing close_range flags")
+        require("#define __NR_close_range 436" in (kr / "include/uapi/asm-generic/unistd.h").read_text() and
+                "#define __NR_syscalls 437" in (kr / "include/uapi/asm-generic/unistd.h").read_text() and
+                "#define __NR_close_range 436" in (kr / "arch/arm64/include/asm/unistd32.h").read_text() and
+                "#define __NR_compat_syscalls\t\t437" in (kr / "arch/arm64/include/asm/unistd.h").read_text(),
+                "missing close_range syscall table registration")
+        file_c = (kr / "fs/file.c").read_text()
+        for sym in ("__range_cloexec(", "__range_close(", "int __close_range(",
+                    "bitmap_set(fdt->close_on_exec,", "unshare_files(&displaced)"):
+            require(sym in file_c, f"missing {sym} in fs/file.c")
+        require("SYSCALL_DEFINE3(close_range," in (kr / "fs/open.c").read_text(),
+                "missing SYSCALL_DEFINE3(close_range)")
+        # 0124: qcacld-3.0 allocated MAC release after AP MAC randomization.
+        hdd_main = (kr / "drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c").read_text()
+        hdd_ap = (kr / "drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_hostapd.c").read_text()
+        hdd_p2p = (kr / "drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_p2p.c").read_text()
+        require("struct qdf_mac_addr macAddressAllocated;" in
+                (kr / "drivers/staging/qcacld-3.0/core/hdd/inc/wlan_hdd_main.h").read_text(),
+                "missing macAddressAllocated field")
+        require("void wlan_hdd_release_adapter_intf_addr(" in hdd_main and
+                "qdf_zero_macaddr(&adapter->macAddressAllocated);" in hdd_main and
+                "adapter->macAddressAllocated.bytes" in hdd_main and
+                "pHostapdAdapter->macAddressAllocated.bytes" in hdd_ap and
+                "wlan_hdd_release_adapter_intf_addr(pHddCtx, pVirtAdapter);" in hdd_p2p and
+                "wlan_hdd_release_adapter_intf_addr(pHddCtx, pAdapter);" in hdd_p2p,
+                "incomplete qcacld allocated MAC release patch")
         for name_k in reversed(k_patches):
             run("git", "apply", "--reverse", directory / name_k, cwd=kr)
     # Verify patched SEPolicy (0117 + 0121) against all 4 neverallow matrices.

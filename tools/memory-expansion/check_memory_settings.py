@@ -218,15 +218,43 @@ public class Check {
         assert String.valueOf(zUi.summaryText).contains("sagit_memory_expansion_zram_unknown");
         assert String.valueOf(fUi.summaryText).contains("sagit_memory_expansion_flash_unknown");
 
-        // Default 0 + 0 active boot.
+        // Default unset props on 6 GB RAM -> 4 GB ZRAM + 2 GB Flash.
+        ctx.activity.totalMem = 5859308L * 1024L;
+        props.put(Z_ACT, "4"); props.put(F_ACT, "active_2g");
+        entry.updateState(entryUi); zram.updateState(zUi); flash.updateState(fUi);
+        assert "4".equals(zUi.value) && "2".equals(fUi.value);
+        assert String.valueOf(entryUi.summaryText).equals("sagit_memory_expansion_summary_both[4, 2]");
+        assert String.valueOf(zUi.summaryText).equals("sagit_memory_expansion_zram_active[4]");
+        assert String.valueOf(fUi.summaryText).equals("sagit_memory_expansion_flash_active[2]");
+        assert zUi.entries.length == 4 && fUi.entries.length == 5;
+
+        // Default unset props on 8 GB RAM -> 4 GB ZRAM + 2 GB Flash.
+        ctx.activity.totalMem = 7864320L * 1024L;
+        zram.updateState(zUi);
+        assert "4".equals(zUi.value);
+
+        // Default unset props on 4 GB RAM (and exact 4 GiB boundary) -> 2 GB ZRAM + 2 GB Flash.
+        ctx.activity.totalMem = 3824640L * 1024L;
+        props.put(Z_ACT, "2"); props.put(F_ACT, "active_2g");
+        entry.updateState(entryUi); zram.updateState(zUi); flash.updateState(fUi);
+        assert "2".equals(zUi.value) && "2".equals(fUi.value);
+        assert String.valueOf(entryUi.summaryText).equals("sagit_memory_expansion_summary_both[2, 2]");
+        ctx.activity.totalMem = 4L << 30;
+        zram.updateState(zUi);
+        assert "2".equals(zUi.value);
+
+        // Restore 6 GB RAM and test explicit 0 + 0 active boot.
+        ctx.activity.totalMem = 5859308L * 1024L;
+        props.put(Z_REQ, "0"); props.put(F_REQ, "0");
         props.put(Z_ACT, "0"); props.put(F_ACT, "off");
         entry.updateState(entryUi); zram.updateState(zUi); flash.updateState(fUi);
         assert "0".equals(zUi.value) && "0".equals(fUi.value);
         assert String.valueOf(entryUi.summaryText).contains("sagit_memory_expansion_summary_off");
-        assert zUi.entries.length == 4 && fUi.entries.length == 5;
 
-        // Invalid option values rejected without touching properties.
+        // Invalid or empty option values rejected without touching properties.
+        assert !zram.onPreferenceChange(zUi, "") && ThreadUtils.tasks.isEmpty();
         assert !zram.onPreferenceChange(zUi, "3") && ThreadUtils.tasks.isEmpty();
+        assert !flash.onPreferenceChange(fUi, "") && ThreadUtils.tasks.isEmpty();
         assert !flash.onPreferenceChange(fUi, "5") && ThreadUtils.tasks.isEmpty();
 
         // Select ZRAM 4 GB -> persists and shows pending restart.
@@ -239,13 +267,13 @@ public class Check {
         // Flash swap space boundary: 8 GB requires 12 GiB free!
         StatFs.bytes = (12L << 30) - 1;
         saveFlash(flash, fUi, "8");
-        assert props.get(F_REQ) == null && "0".equals(fUi.value);
+        assert "0".equals(props.get(F_REQ)) && "0".equals(fUi.value);
         assert String.valueOf(Toast.lastText).contains("sagit_memory_expansion_need_space[12, 8]");
 
         // 2 GB requires 6 GiB free.
         StatFs.bytes = (6L << 30) - 1;
         saveFlash(flash, fUi, "2");
-        assert props.get(F_REQ) == null;
+        assert "0".equals(props.get(F_REQ));
         assert String.valueOf(Toast.lastText).contains("sagit_memory_expansion_need_space[6, 2]");
 
         // Exact 12 GiB allows 8 GB flash swap.
@@ -290,6 +318,14 @@ public class Check {
     }
 }
 """,
+    "android/app/ActivityManager.java": """
+package android.app;
+public class ActivityManager {
+    public long totalMem = 5859308L * 1024L;
+    public static class MemoryInfo { public long totalMem; }
+    public void getMemoryInfo(MemoryInfo outInfo) { outInfo.totalMem = totalMem; }
+}
+""",
     "android/app/settings/SettingsEnums.java": """
 package android.app.settings;
 public class SettingsEnums { public static final int SETTINGS_SYSTEM_CATEGORY = 744; }
@@ -299,7 +335,11 @@ package android.content;
 import java.util.*;
 public class Context {
     public android.os.UserManager users = new android.os.UserManager();
-    public <T> T getSystemService(Class<T> type){return type.cast(users);}
+    public android.app.ActivityManager activity = new android.app.ActivityManager();
+    public <T> T getSystemService(Class<T> type){
+        if (type == android.app.ActivityManager.class) return type.cast(activity);
+        return type.cast(users);
+    }
     public java.util.concurrent.Executor getMainExecutor(){return Runnable::run;}
     public String getString(int id, Object... args) {
         String name = com.android.settings.R.string.nameOf(id);

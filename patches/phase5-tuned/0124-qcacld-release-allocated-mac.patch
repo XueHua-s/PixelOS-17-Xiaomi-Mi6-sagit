@@ -1,0 +1,189 @@
+From abaa98d754ccf1ed656e5e3972fe6c2ef6df16a2 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Sat, 19 Dec 2026 20:05:50 +0800
+Subject: [PATCH] qcacld-3.0: release originally allocated interface MAC after
+ MAC randomization
+
+Android AP MAC randomization calls hdd_hostapd_set_mac_address() on dynamic
+SoftAP interfaces (wlan2), overwriting adapter->macAddressCurrent. When the
+virtual interface is deleted, wlan_hdd_release_intf_addr() searched the
+provisioned/derived pools for macAddressCurrent, failed to match the
+randomized MAC, and permanently leaked the derived MAC slot. After two
+hotspot restarts all derived slots were exhausted and subsequent SoftAP
+creations failed with -ENOSPC (-28) until reboot.
+
+Record the originally allocated pool MAC in adapter->macAddressAllocated
+and release it idempotently on virtual interface teardown or setup failure.
+---
+ .../qcacld-3.0/core/hdd/inc/wlan_hdd_main.h   |  5 ++++
+ .../core/hdd/src/wlan_hdd_hostapd.c           |  8 ++---
+ .../qcacld-3.0/core/hdd/src/wlan_hdd_main.c   | 30 ++++++++++++++-----
+ .../qcacld-3.0/core/hdd/src/wlan_hdd_p2p.c    |  4 +--
+ 4 files changed, 33 insertions(+), 14 deletions(-)
+
+diff --git a/drivers/staging/qcacld-3.0/core/hdd/inc/wlan_hdd_main.h b/drivers/staging/qcacld-3.0/core/hdd/inc/wlan_hdd_main.h
+index 04347479..e8571cd7 100644
+--- a/drivers/staging/qcacld-3.0/core/hdd/inc/wlan_hdd_main.h
++++ b/drivers/staging/qcacld-3.0/core/hdd/inc/wlan_hdd_main.h
+@@ -1438,6 +1438,9 @@ struct hdd_adapter_s {
+ 	/** Current MAC Address for the adapter  */
+ 	struct qdf_mac_addr macAddressCurrent;
+ 
++	/** MAC Address originally allocated from HDD provisioned/derived pool */
++	struct qdf_mac_addr macAddressAllocated;
++
+ 	/**Event Flags*/
+ 	unsigned long event_flags;
+ 
+@@ -2460,6 +2463,8 @@ void hdd_set_station_ops(struct net_device *pWlanDev);
+ uint8_t *wlan_hdd_get_intf_addr(hdd_context_t *pHddCtx,
+ 				enum tQDF_ADAPTER_MODE interface_type);
+ void wlan_hdd_release_intf_addr(hdd_context_t *pHddCtx, uint8_t *releaseAddr);
++void wlan_hdd_release_adapter_intf_addr(hdd_context_t *pHddCtx,
++					hdd_adapter_t *adapter);
+ uint8_t hdd_get_operating_channel(hdd_context_t *pHddCtx,
+ 			enum tQDF_ADAPTER_MODE mode);
+ 
+diff --git a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_hostapd.c b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_hostapd.c
+index ff2e4c11..b2f18ebb 100644
+--- a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_hostapd.c
++++ b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_hostapd.c
+@@ -1055,8 +1055,7 @@ static void __wlan_hdd_sap_pre_cac_failure(void *data)
+ 		return;
+ 	}
+ 
+-	wlan_hdd_release_intf_addr(hdd_ctx,
+-				   adapter->macAddressCurrent.bytes);
++	wlan_hdd_release_adapter_intf_addr(hdd_ctx, adapter);
+ 	hdd_stop_adapter(hdd_ctx, adapter, true);
+ 	hdd_close_adapter(hdd_ctx, adapter, false);
+ }
+@@ -1106,8 +1105,7 @@ static void wlan_hdd_sap_pre_cac_success(void *data)
+ 	}
+ 
+ 	cds_ssr_protect(__func__);
+-	wlan_hdd_release_intf_addr(hdd_ctx,
+-				   pHostapdAdapter->macAddressCurrent.bytes);
++	wlan_hdd_release_adapter_intf_addr(hdd_ctx, pHostapdAdapter);
+ 	hdd_stop_adapter(hdd_ctx, pHostapdAdapter, true);
+ 	hdd_close_adapter(hdd_ctx, pHostapdAdapter, false);
+ 	cds_ssr_unprotect(__func__);
+@@ -6682,6 +6680,8 @@ hdd_adapter_t *hdd_wlan_create_ap_dev(hdd_context_t *pHddCtx,
+ 			     sizeof(tSirMacAddr));
+ 		qdf_mem_copy(pHostapdAdapter->macAddressCurrent.bytes,
+ 			     (void *)macAddr, sizeof(tSirMacAddr));
++		qdf_mem_copy(pHostapdAdapter->macAddressAllocated.bytes,
++			     (void *)macAddr, sizeof(tSirMacAddr));
+ 
+ 		pHostapdAdapter->offloads_configured = false;
+ 		hdd_dev_setup_destructor(pWlanHostapdDev);
+diff --git a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c
+index 4d4d261a..f1540dee 100644
+--- a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c
++++ b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c
+@@ -3064,6 +3064,20 @@ uint8_t *wlan_hdd_get_intf_addr(hdd_context_t *hdd_ctx,
+ 	return mac_addr;
+ }
+ 
++void wlan_hdd_release_adapter_intf_addr(hdd_context_t *hdd_ctx,
++					hdd_adapter_t *adapter)
++{
++	if (!hdd_ctx || !adapter)
++		return;
++
++	if (qdf_is_macaddr_zero(&adapter->macAddressAllocated))
++		return;
++
++	wlan_hdd_release_intf_addr(hdd_ctx,
++				   adapter->macAddressAllocated.bytes);
++	qdf_zero_macaddr(&adapter->macAddressAllocated);
++}
++
+ void wlan_hdd_release_intf_addr(hdd_context_t *hdd_ctx, uint8_t *releaseAddr)
+ {
+ 	int i;
+@@ -3377,6 +3391,8 @@ static hdd_adapter_t *hdd_alloc_station_adapter(hdd_context_t *hdd_ctx,
+ 			     sizeof(tSirMacAddr));
+ 		qdf_mem_copy(adapter->macAddressCurrent.bytes, macAddr,
+ 			     sizeof(tSirMacAddr));
++		qdf_mem_copy(adapter->macAddressAllocated.bytes, macAddr,
++			     sizeof(tSirMacAddr));
+ 		pWlanDev->watchdog_timeo = HDD_TX_TIMEOUT;
+ 
+ 		if (hdd_ctx->config->enable_ip_tcp_udp_checksum_offload)
+@@ -4707,6 +4723,7 @@ hdd_adapter_t *hdd_open_adapter(hdd_context_t *hdd_ctx, uint8_t session_type,
+ 
+ 	if (QDF_STATUS_SUCCESS != status) {
+ 		if (adapter) {
++			wlan_hdd_release_adapter_intf_addr(hdd_ctx, adapter);
+ 			hdd_cleanup_adapter(hdd_ctx, adapter, rtnl_held);
+ 			adapter = NULL;
+ 		}
+@@ -4743,7 +4760,7 @@ hdd_adapter_t *hdd_open_adapter(hdd_context_t *hdd_ctx, uint8_t session_type,
+ 	return adapter;
+ 
+ err_free_netdev:
+-	wlan_hdd_release_intf_addr(hdd_ctx, adapter->macAddressCurrent.bytes);
++	wlan_hdd_release_adapter_intf_addr(hdd_ctx, adapter);
+ 	free_netdev(adapter->dev);
+ 
+ 	return NULL;
+@@ -4816,8 +4833,8 @@ QDF_STATUS hdd_close_all_adapters(hdd_context_t *hdd_ctx, bool rtnl_held)
+ 	do {
+ 		status = hdd_remove_front_adapter(hdd_ctx, &pHddAdapterNode);
+ 		if (pHddAdapterNode && QDF_STATUS_SUCCESS == status) {
+-			wlan_hdd_release_intf_addr(hdd_ctx,
+-			pHddAdapterNode->pAdapter->macAddressCurrent.bytes);
++			wlan_hdd_release_adapter_intf_addr(hdd_ctx,
++						   pHddAdapterNode->pAdapter);
+ 			cds_clear_concurrency_mode(
+ 				pHddAdapterNode->pAdapter->device_mode);
+ 			hdd_cleanup_adapter(hdd_ctx, pHddAdapterNode->pAdapter,
+@@ -9392,8 +9409,7 @@ bool wlan_hdd_check_mon_concurrency(void)
+ void wlan_hdd_del_monitor(hdd_context_t *hdd_ctx,
+ 			  hdd_adapter_t *adapter, bool rtnl_held)
+ {
+-	wlan_hdd_release_intf_addr(hdd_ctx,
+-				   adapter->macAddressCurrent.bytes);
++	wlan_hdd_release_adapter_intf_addr(hdd_ctx, adapter);
+ 	hdd_stop_adapter(hdd_ctx, adapter, true);
+ 	hdd_deinit_adapter(hdd_ctx, adapter, true);
+ 	hdd_close_adapter(hdd_ctx, adapter, true);
+@@ -9467,9 +9483,7 @@ wlan_hdd_add_monitor_check(hdd_context_t *hdd_ctx, hdd_adapter_t **adapter,
+ 
+ 		adapter = hdd_get_adapter(hdd_ctx, mode);
+ 		if (adapter) {
+-			wlan_hdd_release_intf_addr(
+-					hdd_ctx,
+-					adapter->macAddressCurrent.bytes);
++			wlan_hdd_release_adapter_intf_addr(hdd_ctx, adapter);
+ 			hdd_stop_adapter(hdd_ctx, adapter, true);
+ 			hdd_close_adapter(hdd_ctx, adapter, rtnl_held);
+ 		}
+diff --git a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_p2p.c b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_p2p.c
+index 936d41f9..0385fa8a 100644
+--- a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_p2p.c
++++ b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_p2p.c
+@@ -3077,6 +3077,7 @@ stop_modules:
+ 		hdd_debug("Other interfaces are still up dont close modules!");
+ 
+ close_adapter:
++	wlan_hdd_release_adapter_intf_addr(pHddCtx, pAdapter);
+ 	hdd_close_adapter(pHddCtx, pAdapter, true);
+ 
+ 	return ERR_PTR(-EINVAL);
+@@ -3200,8 +3201,7 @@ int __wlan_hdd_del_virtual_intf(struct wiphy *wiphy, struct wireless_dev *wdev)
+ 		wlan_hdd_del_monitor(pHddCtx, pVirtAdapter, TRUE);
+ 		hdd_reset_mon_mode_cb();
+ 	} else {
+-		wlan_hdd_release_intf_addr(pHddCtx,
+-					 pVirtAdapter->macAddressCurrent.bytes);
++		wlan_hdd_release_adapter_intf_addr(pHddCtx, pVirtAdapter);
+ 		hdd_stop_adapter(pHddCtx, pVirtAdapter, true);
+ 		hdd_close_adapter(pHddCtx, pVirtAdapter, true);
+ 	}
+
+base-commit: dc94467e3d73e8c1a2167da6846936dc5d1a6815
+-- 
+2.50.1 (Apple Git-155)
+

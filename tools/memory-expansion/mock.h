@@ -53,6 +53,8 @@ struct Model {
     std::vector<int64_t> fallback_swaps;
     string disk = "0\n";
     string extra_free;
+    uint64_t mem_total_kib = 5859308;
+    string meminfo_override;
     int64_t expected_flash_bytes = 0;
     uint64_t fragment = 4096, before = 12 * GiB / 4096, after = 4 * GiB / 4096;
     bool named = false, allocated = false, bound = false, autoclear = false;
@@ -136,6 +138,13 @@ inline bool SetProperty(const string& key, const string& value) {
     return true;
 }
 inline bool ReadFileToString(const string& path, string* result) {
+    if (path == "/proc/meminfo") {
+        *result = m.meminfo_override.empty()
+                      ? ("MemTotal:       " + std::to_string(m.mem_total_kib) +
+                         " kB\nMemFree:        262144 kB\n")
+                      : m.meminfo_override;
+        return !m.fails("read-meminfo");
+    }
     if (path == "/sys/block/zram0/disksize") {
         *result = m.disk;
         return !m.fails("read-size");

@@ -1,22 +1,18 @@
 From 526102a48328b4a9f0c1dc5f0e604a90ffd03ce9 Mon Sep 17 00:00:00 2001
 From: litlesnow <xuehualjx@gmail.com>
 Date: Fri, 18 Dec 2026 12:50:29 +0800
-Subject: [PATCH] init: default to 0 swap on sagit with independent ZRAM and
- encrypted flash swap
+Subject: [PATCH] init: RAM-tiered ZRAM and encrypted flash swap defaults on sagit
 
-Leave ZRAM and flash swap disabled by default (SwapTotal=0) and raise
-extra_free_kbytes=81920 unconditionally. When opted in, independently
-enable pure-RAM LZ4 ZRAM (2/4/6 GiB, prio=100) and/or a verified
-per-boot fscrypt AES-256-XTS F2FS loop swap (2/4/6/8 GiB, prio=10,
-requiring requested + 4 GiB free, no discard), waiting briefly for
-ueventd node creation on newly allocated loop devices, validating
-/dev/block/loopN against /sys/block/loopN/dev (supporting max_part > 0
-shifted minors), formatting Linux v1 swap headers in-process and
-publishing status properties idempotently.
+Raise extra_free_kbytes=81920 unconditionally and apply RAM-tiered defaults
+when the user has not explicitly configured persist.sys.sagit.zram_gb or
+persist.sys.sagit.flash_swap_gb: 2 GiB ZRAM on 4 GB RAM devices, 4 GiB ZRAM
+on 6/8 GB RAM devices, and 2 GiB encrypted F2FS loop flash swap (prio=10,
+requiring requested + 4 GiB free, no discard). Explicit 0 still disables
+either or both features cleanly.
 ---
  init/builtins.cpp   |   3 +-
- init/sagit_memory.h | 339 ++++++++++++++++++++++++++++++++++++++++++++
- 2 files changed, 341 insertions(+), 1 deletion(-)
+ init/sagit_memory.h | 382 ++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 384 insertions(+), 1 deletion(-)
  create mode 100644 init/sagit_memory.h
 
 diff --git a/init/builtins.cpp b/init/builtins.cpp
@@ -42,10 +38,10 @@ index 2e4a3b4..191876e 100644
  
 diff --git a/init/sagit_memory.h b/init/sagit_memory.h
 new file mode 100644
-index 0000000..90725f9
+index 0000000..0000000
 --- /dev/null
 +++ b/init/sagit_memory.h
-@@ -0,0 +1,339 @@
+@@ -0,0 +1,382 @@
 +/*
 + * Sagit optional memory compression (ZRAM) and encrypted flash swap
 + * SPDX-License-Identifier: Apache-2.0
@@ -84,6 +80,10 @@ index 0000000..90725f9
 +constexpr size_t kPageSize = 4096;
 +constexpr int kZramPriority = 100;
 +constexpr int kFlashPriority = 10;
++constexpr uint64_t kHighRamThresholdKiB = UINT64_C(4) * 1024 * 1024;
++constexpr int kDefaultZramLowRamGb = 2;
++constexpr int kDefaultZramHighRamGb = 4;
++constexpr int kDefaultFlashGb = 2;
 +
 +constexpr char kZramRequest[] = "persist.sys.sagit.zram_gb";
 +constexpr char kZramStatus[] = "sys.sagit.zram_gb";
@@ -99,7 +99,44 @@ index 0000000..90725f9
 +    return space.f_frsize && space.f_bavail >= (bytes - 1) / space.f_frsize + 1;
 +}
 +
-+inline int ParseZramGb(const std::string& value) {
++inline uint64_t ParseMemTotalKiB(const std::string& meminfo) {
++    size_t pos = 0;
++    while (pos < meminfo.size()) {
++        size_t end = meminfo.find('\n', pos);
++        if (end == std::string::npos) end = meminfo.size();
++        constexpr char kPrefix[] = "MemTotal:";
++        constexpr size_t kPrefixLen = sizeof(kPrefix) - 1;
++        if (end - pos > kPrefixLen && meminfo.compare(pos, kPrefixLen, kPrefix) == 0) {
++            size_t i = pos + kPrefixLen;
++            while (i < end && (meminfo[i] == ' ' || meminfo[i] == '\t')) ++i;
++            uint64_t value = 0;
++            bool any = false;
++            while (i < end && meminfo[i] >= '0' && meminfo[i] <= '9') {
++                const uint64_t digit = static_cast<uint64_t>(meminfo[i] - '0');
++                if (value > (UINT64_MAX - digit) / 10) return 0;
++                value = value * 10 + digit;
++                any = true;
++                ++i;
++            }
++            return any ? value : 0;
++        }
++        pos = end + 1;
++    }
++    return 0;
++}
++
++inline int DefaultZramGb() {
++    std::string meminfo;
++    if (!android::base::ReadFileToString("/proc/meminfo", &meminfo)) {
++        return kDefaultZramLowRamGb;
++    }
++    return ParseMemTotalKiB(meminfo) > kHighRamThresholdKiB ? kDefaultZramHighRamGb
++                                                            : kDefaultZramLowRamGb;
++}
++
++inline int ParseZramGb(const std::string& value, int default_gb) {
++    if (value.empty()) return default_gb;
++    if (value == "0") return 0;
 +    if (value == "2") return 2;
 +    if (value == "4") return 4;
 +    if (value == "6") return 6;
@@ -107,6 +144,8 @@ index 0000000..90725f9
 +}
 +
 +inline int ParseFlashGb(const std::string& value) {
++    if (value.empty()) return kDefaultFlashGb;
++    if (value == "0") return 0;
 +    if (value == "2") return 2;
 +    if (value == "4") return 4;
 +    if (value == "6") return 6;
@@ -368,8 +407,8 @@ index 0000000..90725f9
 +    // Raise extra_free_kbytes directly from init before LMKD sees load.
 +    Store(kExtraFreePath, kExtraFreeValue);
 +
-+    const int zram_gb = ParseZramGb(GetProperty(kZramRequest, "0"));
-+    const int flash_gb = ParseFlashGb(GetProperty(kFlashRequest, "0"));
++    const int zram_gb = ParseZramGb(GetProperty(kZramRequest, ""), DefaultZramGb());
++    const int flash_gb = ParseFlashGb(GetProperty(kFlashRequest, ""));
 +
 +    bool zram_ok = true;
 +    if (zram_gb > 0) zram_ok = EnableZram(zram_gb);

@@ -1,0 +1,235 @@
+From 88010d3a312c6f0d7acfabcc2b80fa68db241eb6 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Sat, 19 Dec 2026 20:04:46 +0800
+Subject: [PATCH] BACKPORT: fs: add close_range(2) syscall for Android 17
+ POSIX_SPAWN_CLOEXEC_DEFAULT
+
+Android 17 bionic implements POSIX_SPAWN_CLOEXEC_DEFAULT via
+close_range(3, ~0U, CLOSE_RANGE_CLOEXEC) (syscall 436) and exits 127
+before execve when the kernel returns -ENOSYS. netd spawns dnsmasq with
+POSIX_SPAWN_CLOEXEC_DEFAULT for Wi-Fi hotspot and USB tethering, causing
+dnsmasq to never start and Tethering to abort on tetherDnsSet EREMOTEIO.
+
+Backport sys_close_range() supporting flags 0, CLOSE_RANGE_UNSHARE, and
+CLOSE_RANGE_CLOEXEC for both arm64 and compat arm32.
+---
+ arch/arm64/include/asm/unistd.h   |  2 +-
+ arch/arm64/include/asm/unistd32.h |  2 +
+ fs/file.c                         | 83 +++++++++++++++++++++++++++++++
+ fs/open.c                         |  6 +++
+ include/linux/fdtable.h           |  2 +
+ include/linux/syscalls.h          |  2 +
+ include/uapi/asm-generic/unistd.h |  4 +-
+ include/uapi/linux/close_range.h  | 11 ++++
+ 8 files changed, 110 insertions(+), 2 deletions(-)
+ create mode 100644 include/uapi/linux/close_range.h
+
+diff --git a/arch/arm64/include/asm/unistd.h b/arch/arm64/include/asm/unistd.h
+index 63469acc..74cc0a27 100644
+--- a/arch/arm64/include/asm/unistd.h
++++ b/arch/arm64/include/asm/unistd.h
+@@ -44,7 +44,7 @@
+ #define __ARM_NR_compat_cacheflush	(__ARM_NR_COMPAT_BASE+2)
+ #define __ARM_NR_compat_set_tls		(__ARM_NR_COMPAT_BASE+5)
+ 
+-#define __NR_compat_syscalls		435
++#define __NR_compat_syscalls		437
+ #endif
+ 
+ #define __ARCH_WANT_SYS_CLONE
+diff --git a/arch/arm64/include/asm/unistd32.h b/arch/arm64/include/asm/unistd32.h
+index 65e8559f..98a1910f 100644
+--- a/arch/arm64/include/asm/unistd32.h
++++ b/arch/arm64/include/asm/unistd32.h
+@@ -803,6 +803,8 @@ __SYSCALL(__NR_userfaultfd, sys_userfaultfd)
+ __SYSCALL(__NR_membarrier, sys_membarrier)
+ #define __NR_pidfd_open 434
+ __SYSCALL(__NR_pidfd_open, sys_pidfd_open)
++#define __NR_close_range 436
++__SYSCALL(__NR_close_range, sys_close_range)
+ 
+ /*
+  * Please add new compat syscalls above this comment and update
+diff --git a/fs/file.c b/fs/file.c
+index 4a0c1545..44a83bd3 100644
+--- a/fs/file.c
++++ b/fs/file.c
+@@ -17,7 +17,9 @@
+ #include <linux/vmalloc.h>
+ #include <linux/file.h>
+ #include <linux/fdtable.h>
++#include <linux/bitmap.h>
+ #include <linux/bitops.h>
++#include <uapi/linux/close_range.h>
+ #include <linux/interrupt.h>
+ #include <linux/spinlock.h>
+ #include <linux/rcupdate.h>
+@@ -655,6 +657,87 @@ out_unlock:
+ 	return -EBADF;
+ }
+ 
++static inline void __range_cloexec(struct files_struct *cur_fds,
++				   unsigned int fd, unsigned int max_fd)
++{
++	struct fdtable *fdt;
++
++	spin_lock(&cur_fds->file_lock);
++	fdt = files_fdtable(cur_fds);
++	if (fdt->max_fds == 0 || fd >= fdt->max_fds) {
++		spin_unlock(&cur_fds->file_lock);
++		return;
++	}
++	max_fd = min(fdt->max_fds - 1, max_fd);
++	bitmap_set(fdt->close_on_exec, fd, max_fd - fd + 1);
++	spin_unlock(&cur_fds->file_lock);
++}
++
++static inline void __range_close(struct files_struct *cur_fds,
++				 unsigned int fd, unsigned int max_fd)
++{
++	while (fd <= max_fd) {
++		struct file *file;
++		struct fdtable *fdt;
++
++		spin_lock(&cur_fds->file_lock);
++		fdt = files_fdtable(cur_fds);
++		if (fdt->max_fds == 0 || fd >= fdt->max_fds) {
++			spin_unlock(&cur_fds->file_lock);
++			break;
++		}
++		max_fd = min(max_fd, fdt->max_fds - 1);
++		fd = find_next_bit(fdt->open_fds, max_fd + 1, fd);
++		if (fd > max_fd) {
++			spin_unlock(&cur_fds->file_lock);
++			break;
++		}
++		file = fdt->fd[fd];
++		if (file) {
++			rcu_assign_pointer(fdt->fd[fd], NULL);
++			__clear_close_on_exec(fd, fdt);
++			__put_unused_fd(cur_fds, fd);
++		}
++		spin_unlock(&cur_fds->file_lock);
++
++		if (file) {
++			filp_close(file, cur_fds);
++			cond_resched();
++		}
++		if (fd == ~0U)
++			break;
++		fd++;
++	}
++}
++
++int __close_range(unsigned int fd, unsigned int max_fd, unsigned int flags)
++{
++	struct files_struct *displaced = NULL;
++	int ret;
++
++	if (flags & ~(CLOSE_RANGE_UNSHARE | CLOSE_RANGE_CLOEXEC))
++		return -EINVAL;
++
++	if (fd > max_fd)
++		return -EINVAL;
++
++	if (flags & CLOSE_RANGE_UNSHARE) {
++		ret = unshare_files(&displaced);
++		if (ret)
++			return ret;
++	}
++
++	if (flags & CLOSE_RANGE_CLOEXEC)
++		__range_cloexec(current->files, fd, max_fd);
++	else
++		__range_close(current->files, fd, max_fd);
++
++	if (displaced)
++		put_files_struct(displaced);
++
++	return 0;
++}
++
+ /*
+  * variant of __close_fd that gets a ref on the file for later fput
+  */
+diff --git a/fs/open.c b/fs/open.c
+index c39c1d1f..028e10fc 100644
+--- a/fs/open.c
++++ b/fs/open.c
+@@ -1149,6 +1149,12 @@ SYSCALL_DEFINE1(close, unsigned int, fd)
+ }
+ EXPORT_SYMBOL(sys_close);
+ 
++SYSCALL_DEFINE3(close_range, unsigned int, fd, unsigned int, max_fd,
++		unsigned int, flags)
++{
++	return __close_range(fd, max_fd, flags);
++}
++
+ /*
+  * This routine simulates a hangup on the tty, to arrange that users
+  * are given clean terminals at login time.
+diff --git a/include/linux/fdtable.h b/include/linux/fdtable.h
+index 7aa3d932..c63f4c4f 100644
+--- a/include/linux/fdtable.h
++++ b/include/linux/fdtable.h
+@@ -120,6 +120,8 @@ extern void __fd_install(struct files_struct *files,
+ 		      unsigned int fd, struct file *file);
+ extern int __close_fd(struct files_struct *files,
+ 		      unsigned int fd);
++extern int __close_range(unsigned int fd, unsigned int max_fd,
++			 unsigned int flags);
+ extern int __close_fd_get_file(unsigned int fd, struct file **res);
+ 
+ extern struct kmem_cache *files_cachep;
+diff --git a/include/linux/syscalls.h b/include/linux/syscalls.h
+index cf569d67..bf399c03 100644
+--- a/include/linux/syscalls.h
++++ b/include/linux/syscalls.h
+@@ -913,5 +913,7 @@ asmlinkage long sys_mlock2(unsigned long start, size_t len, int flags);
+ asmlinkage long sys_pidfd_send_signal(int pidfd, int sig,
+ 				       siginfo_t __user *info,
+ 				       unsigned int flags);
++asmlinkage long sys_close_range(unsigned int fd, unsigned int max_fd,
++				unsigned int flags);
+ 
+ #endif
+diff --git a/include/uapi/asm-generic/unistd.h b/include/uapi/asm-generic/unistd.h
+index a6b339e1..a5791dd7 100644
+--- a/include/uapi/asm-generic/unistd.h
++++ b/include/uapi/asm-generic/unistd.h
+@@ -719,9 +719,11 @@ __SYSCALL(__NR_mlock2, sys_mlock2)
+ __SYSCALL(__NR_pidfd_send_signal, sys_pidfd_send_signal)
+ #define __NR_pidfd_open 434
+ __SYSCALL(__NR_pidfd_open, sys_pidfd_open)
++#define __NR_close_range 436
++__SYSCALL(__NR_close_range, sys_close_range)
+ 
+ #undef __NR_syscalls
+-#define __NR_syscalls 435
++#define __NR_syscalls 437
+ 
+ /*
+  * All syscalls below here should go away really,
+diff --git a/include/uapi/linux/close_range.h b/include/uapi/linux/close_range.h
+new file mode 100644
+index 00000000..0b331f4c
+--- /dev/null
++++ b/include/uapi/linux/close_range.h
+@@ -0,0 +1,11 @@
++/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
++#ifndef _UAPI_LINUX_CLOSE_RANGE_H
++#define _UAPI_LINUX_CLOSE_RANGE_H
++
++/* Unshare the file descriptor table before closing file descriptors. */
++#define CLOSE_RANGE_UNSHARE	(1U << 1)
++
++/* Set the FD_CLOEXEC bit instead of closing the file descriptor. */
++#define CLOSE_RANGE_CLOEXEC	(1U << 2)
++
++#endif /* _UAPI_LINUX_CLOSE_RANGE_H */
+
+base-commit: dc94467e3d73e8c1a2167da6846936dc5d1a6815
+-- 
+2.50.1 (Apple Git-155)
+
