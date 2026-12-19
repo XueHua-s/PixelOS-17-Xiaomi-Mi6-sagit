@@ -21,6 +21,7 @@ from wsl_release import verify_signature
 
 GAME = "/system/product/priv-app/SagitGameMode/SagitGameMode.apk"
 UPDATER = "/system/system_ext/priv-app/Updater/Updater.apk"
+UPDATER_RRO = "/system/product/overlay/Updater__lineage_sagit__auto_generated_rro_product.apk"
 APERTURE = "/system/product/app/Aperture/Aperture.apk"
 APERTURE_LENS = "/system/product/app/ApertureLensLauncher/ApertureLensLauncher.apk"
 APERTURE_OVERLAY = "/system/product/overlay/ApertureFrameworksBaseOverlay.apk"
@@ -29,6 +30,7 @@ PHOTOS = "/system/product/app/Photos/Photos.apk"
 TUNED_ADDED = {
     GAME: "org.lineageos.sagit.gamemode",
     UPDATER: "net.pixelos.ota",
+    UPDATER_RRO: "net.pixelos.ota.auto_generated_rro_product__",
     APERTURE: "org.lineageos.aperture",
     APERTURE_LENS: "com.google.android.apps.googlecamera.fishfood",
     APERTURE_OVERLAY: "org.lineageos.aperture.frameworksbaseoverlay",

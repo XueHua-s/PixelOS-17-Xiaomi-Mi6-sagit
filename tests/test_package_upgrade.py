@@ -40,6 +40,8 @@ class SignedApps(unittest.TestCase):
 
     def test_no_unreviewed_additions_or_removals(self):
         self.assertFalse(set(packages.TUNED_ADDED) & set(packages.TUNED_REMOVED))
+        self.assertEqual(packages.TUNED_ADDED[packages.UPDATER_RRO],
+                         "net.pixelos.ota.auto_generated_rro_product__")
         self.assertEqual(packages.TUNED_ADDED[packages.APERTURE], "org.lineageos.aperture")
         self.assertEqual(packages.TUNED_ADDED[packages.PHOTOS], "com.google.android.apps.photos")
         base_kept = {"/system/app/A.apk", "/system/apex/B.capex", "/vendor/app/C.apk"}
