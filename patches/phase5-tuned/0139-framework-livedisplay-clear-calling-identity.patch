@@ -1,0 +1,359 @@
+From 063d09975990099da6cc8df8a59e09a1104e8573 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Sun, 20 Dec 2026 17:18:49 +0800
+Subject: [PATCH] LiveDisplayService: clear Binder calling identity around
+ SettingsProvider access
+
+LiveDisplayService uses system_server's mContext (package="android") to
+read and write Settings.System.*ForUser(..., UserHandle.USER_CURRENT)
+and to invoke LineageHardwareManager from ILiveDisplayService.Stub.
+Settings ran as android.uid.system (UID 1000) so SettingsProvider and
+UserController bypassed calling-package and cross-user checks, masking
+the missing Binder.clearCallingIdentity().
+
+Standalone privileged apps without sharedUserId="android.uid.system"
+(such as SagitGameMode) fail with SecurityException ("Package android
+does not belong to <uid>" / "asks to run as user -2").
+
+Fix ILiveDisplayService.Stub cleanly:
+- Enforce lineageos.permission.MANAGE_LIVEDISPLAY strictly BEFORE
+  Binder.clearCallingIdentity() on every mutating setter, including
+  setPictureAdjustment() where the upstream permission check was missing.
+- Enforce android.Manifest.permission.DUMP strictly BEFORE
+  Binder.clearCallingIdentity() in dump().
+- Wrap all SettingsProvider/hardware-backed getters and post-permission
+  setter bodies in Binder.clearCallingIdentity() with guaranteed
+  Binder.restoreCallingIdentity(ident) in finally.
+---
+ .../lineage/display/LiveDisplayService.java   | 181 +++++++++++++++---
+ 1 file changed, 150 insertions(+), 31 deletions(-)
+
+diff --git a/services/core/java/com/android/server/lineage/display/LiveDisplayService.java b/services/core/java/com/android/server/lineage/display/LiveDisplayService.java
+index 1b61140..14e7ff9 100644
+--- a/services/core/java/com/android/server/lineage/display/LiveDisplayService.java
++++ b/services/core/java/com/android/server/lineage/display/LiveDisplayService.java
+@@ -22,12 +22,13 @@ import android.app.PendingIntent;
+ import android.content.ContentResolver;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.res.Resources;
+ import android.hardware.display.DisplayManager;
+ import android.net.Uri;
++import android.os.Binder;
+ import android.os.Handler;
+ import android.os.IBinder;
+ import android.os.PowerManager.ServiceType;
+ import android.os.PowerManagerInternal;
+ import android.os.PowerSaveState;
+ import android.os.Process;
+@@ -232,159 +233,277 @@ public class LiveDisplayService extends SystemService {
+             return mConfig;
+         }
+ 
+         @Override
+         public int getMode() {
+             if (mConfig != null && mConfig.hasModeSupport()) {
+-                return mModeObserver.getMode();
++                final long ident = Binder.clearCallingIdentity();
++                try {
++                    return mModeObserver.getMode();
++                } finally {
++                    Binder.restoreCallingIdentity(ident);
++                }
+             } else {
+                 return MODE_OFF;
+             }
+         }
+ 
+         @Override
+         public boolean setMode(int mode) {
+             mContext.enforceCallingOrSelfPermission(
+                     "lineageos.permission.MANAGE_LIVEDISPLAY", null);
+             if (!mConfig.hasModeSupport()) {
+                 return false;
+             }
+-            return mModeObserver.setMode(mode);
++            final long ident = Binder.clearCallingIdentity();
++            try {
++                return mModeObserver.setMode(mode);
++            } finally {
++                Binder.restoreCallingIdentity(ident);
++            }
+         }
+ 
+         @Override
+         public float[] getColorAdjustment() {
+-            return mDHC.getColorAdjustment();
++            final long ident = Binder.clearCallingIdentity();
++            try {
++                return mDHC.getColorAdjustment();
++            } finally {
++                Binder.restoreCallingIdentity(ident);
++            }
+         }
+ 
+         @Override
+         public boolean setColorAdjustment(float[] adj) {
+             mContext.enforceCallingOrSelfPermission(
+                     "lineageos.permission.MANAGE_LIVEDISPLAY", null);
+-            return mDHC.setColorAdjustment(adj);
++            final long ident = Binder.clearCallingIdentity();
++            try {
++                return mDHC.setColorAdjustment(adj);
++            } finally {
++                Binder.restoreCallingIdentity(ident);
++            }
+         }
+ 
+         @Override
+         public boolean isAutoContrastEnabled() {
+-            return mDHC.isAutoContrastEnabled();
++            final long ident = Binder.clearCallingIdentity();
++            try {
++                return mDHC.isAutoContrastEnabled();
++            } finally {
++                Binder.restoreCallingIdentity(ident);
++            }
+         }
+ 
+         @Override
+-        public  boolean setAutoContrastEnabled(boolean enabled) {
++        public boolean setAutoContrastEnabled(boolean enabled) {
+             mContext.enforceCallingOrSelfPermission(
+                     "lineageos.permission.MANAGE_LIVEDISPLAY", null);
+-            return mDHC.setAutoContrastEnabled(enabled);
++            final long ident = Binder.clearCallingIdentity();
++            try {
++                return mDHC.setAutoContrastEnabled(enabled);
++            } finally {
++                Binder.restoreCallingIdentity(ident);
++            }
+         }
+ 
+         @Override
+         public boolean isCABCEnabled() {
+-            return mDHC.isCABCEnabled();
++            final long ident = Binder.clearCallingIdentity();
++            try {
++                return mDHC.isCABCEnabled();
++            } finally {
++                Binder.restoreCallingIdentity(ident);
++            }
+         }
+ 
+         @Override
+         public boolean setCABCEnabled(boolean enabled) {
+             mContext.enforceCallingOrSelfPermission(
+                     "lineageos.permission.MANAGE_LIVEDISPLAY", null);
+-            return mDHC.setCABCEnabled(enabled);
++            final long ident = Binder.clearCallingIdentity();
++            try {
++                return mDHC.setCABCEnabled(enabled);
++            } finally {
++                Binder.restoreCallingIdentity(ident);
++            }
+         }
+ 
+         @Override
+         public boolean isColorEnhancementEnabled() {
+-            return mDHC.isColorEnhancementEnabled();
++            final long ident = Binder.clearCallingIdentity();
++            try {
++                return mDHC.isColorEnhancementEnabled();
++            } finally {
++                Binder.restoreCallingIdentity(ident);
++            }
+         }
+ 
+         @Override
+         public boolean setColorEnhancementEnabled(boolean enabled) {
+             mContext.enforceCallingOrSelfPermission(
+                     "lineageos.permission.MANAGE_LIVEDISPLAY", null);
+-            return mDHC.setColorEnhancementEnabled(enabled);
++            final long ident = Binder.clearCallingIdentity();
++            try {
++                return mDHC.setColorEnhancementEnabled(enabled);
++            } finally {
++                Binder.restoreCallingIdentity(ident);
++            }
+         }
+ 
+         @Override
+         public boolean isAutomaticOutdoorModeEnabled() {
+-            return mOMC.isAutomaticOutdoorModeEnabled();
++            final long ident = Binder.clearCallingIdentity();
++            try {
++                return mOMC.isAutomaticOutdoorModeEnabled();
++            } finally {
++                Binder.restoreCallingIdentity(ident);
++            }
+         }
+ 
+         @Override
+         public boolean setAutomaticOutdoorModeEnabled(boolean enabled) {
+             mContext.enforceCallingOrSelfPermission(
+                     "lineageos.permission.MANAGE_LIVEDISPLAY", null);
+-            return mOMC.setAutomaticOutdoorModeEnabled(enabled);
++            final long ident = Binder.clearCallingIdentity();
++            try {
++                return mOMC.setAutomaticOutdoorModeEnabled(enabled);
++            } finally {
++                Binder.restoreCallingIdentity(ident);
++            }
+         }
+ 
+         @Override
+         public int getDayColorTemperature() {
+-            return mCTC.getDayColorTemperature();
++            final long ident = Binder.clearCallingIdentity();
++            try {
++                return mCTC.getDayColorTemperature();
++            } finally {
++                Binder.restoreCallingIdentity(ident);
++            }
+         }
+ 
+         @Override
+         public boolean setDayColorTemperature(int temperature) {
+             mContext.enforceCallingOrSelfPermission(
+                     "lineageos.permission.MANAGE_LIVEDISPLAY", null);
+-            mCTC.setDayColorTemperature(temperature);
+-            return true;
++            final long ident = Binder.clearCallingIdentity();
++            try {
++                mCTC.setDayColorTemperature(temperature);
++                return true;
++            } finally {
++                Binder.restoreCallingIdentity(ident);
++            }
+         }
+ 
+         @Override
+         public int getNightColorTemperature() {
+-            return mCTC.getNightColorTemperature();
++            final long ident = Binder.clearCallingIdentity();
++            try {
++                return mCTC.getNightColorTemperature();
++            } finally {
++                Binder.restoreCallingIdentity(ident);
++            }
+         }
+ 
+         @Override
+         public boolean setNightColorTemperature(int temperature) {
+             mContext.enforceCallingOrSelfPermission(
+                     "lineageos.permission.MANAGE_LIVEDISPLAY", null);
+-            mCTC.setNightColorTemperature(temperature);
+-            return true;
++            final long ident = Binder.clearCallingIdentity();
++            try {
++                mCTC.setNightColorTemperature(temperature);
++                return true;
++            } finally {
++                Binder.restoreCallingIdentity(ident);
++            }
+         }
+ 
+         @Override
+         public int getColorTemperature() {
+             return mCTC.getColorTemperature();
+         }
+ 
+         @Override
+-        public HSIC getPictureAdjustment() { return mPAC.getPictureAdjustment(); }
++        public HSIC getPictureAdjustment() {
++            final long ident = Binder.clearCallingIdentity();
++            try {
++                return mPAC.getPictureAdjustment();
++            } finally {
++                Binder.restoreCallingIdentity(ident);
++            }
++        }
+ 
+         @Override
+-        public boolean setPictureAdjustment(final HSIC hsic) { return mPAC.setPictureAdjustment(hsic); }
++        public boolean setPictureAdjustment(final HSIC hsic) {
++            mContext.enforceCallingOrSelfPermission(
++                    "lineageos.permission.MANAGE_LIVEDISPLAY", null);
++            final long ident = Binder.clearCallingIdentity();
++            try {
++                return mPAC.setPictureAdjustment(hsic);
++            } finally {
++                Binder.restoreCallingIdentity(ident);
++            }
++        }
+ 
+         @Override
+-        public HSIC getDefaultPictureAdjustment() { return mPAC.getDefaultPictureAdjustment(); }
++        public HSIC getDefaultPictureAdjustment() {
++            final long ident = Binder.clearCallingIdentity();
++            try {
++                return mPAC.getDefaultPictureAdjustment();
++            } finally {
++                Binder.restoreCallingIdentity(ident);
++            }
++        }
+ 
+         @Override
+         public void dump(FileDescriptor fd, PrintWriter pw, String[] args) {
+             mContext.enforceCallingOrSelfPermission(android.Manifest.permission.DUMP, TAG);
+ 
+-            pw.println();
+-            pw.println("LiveDisplay Service State:");
+-            pw.println("  mState=" + mState.toString());
+-            pw.println("  mConfig=" + mConfig.toString());
+-            pw.println("  mAwaitingNudge=" + mAwaitingNudge);
++            final long ident = Binder.clearCallingIdentity();
++            try {
++                pw.println();
++                pw.println("LiveDisplay Service State:");
++                pw.println("  mState=" + mState.toString());
++                pw.println("  mConfig=" + mConfig.toString());
++                pw.println("  mAwaitingNudge=" + mAwaitingNudge);
+ 
+-            for (int i = 0; i < mFeatures.size(); i++) {
+-                mFeatures.get(i).dump(pw);
++                for (int i = 0; i < mFeatures.size(); i++) {
++                    mFeatures.get(i).dump(pw);
++                }
++            } finally {
++                Binder.restoreCallingIdentity(ident);
+             }
+         }
+ 
+         @Override
+         public boolean isNight() {
+             final TwilightState twilight = mTwilightTracker.getCurrentState();
+             return twilight != null && twilight.isNight();
+         }
+ 
+         @Override
+         public boolean isAntiFlickerEnabled() {
+-            return mDHC.isAntiFlickerEnabled();
++            final long ident = Binder.clearCallingIdentity();
++            try {
++                return mDHC.isAntiFlickerEnabled();
++            } finally {
++                Binder.restoreCallingIdentity(ident);
++            }
+         }
+ 
+         @Override
+         public boolean setAntiFlickerEnabled(boolean enabled) {
+             mContext.enforceCallingOrSelfPermission(
+                     "lineageos.permission.MANAGE_LIVEDISPLAY", null);
+-            return mDHC.setAntiFlickerEnabled(enabled);
++            final long ident = Binder.clearCallingIdentity();
++            try {
++                return mDHC.setAntiFlickerEnabled(enabled);
++            } finally {
++                Binder.restoreCallingIdentity(ident);
++            }
+         }
+     };
+ 
+     // Listener for screen on/off events
+     private final DisplayManager.DisplayListener mDisplayListener =
+             new DisplayManager.DisplayListener() {
+
+base-commit: 1d1b7f8bdd3b157764b41d3ae7f2dd3746ee4189

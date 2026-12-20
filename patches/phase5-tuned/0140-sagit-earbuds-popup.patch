@@ -1,0 +1,4232 @@
+From 96a77150526a4bb9ec98f06814197e2e9c05dc51 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Sun, 20 Dec 2026 17:33:40 +0800
+Subject: [PATCH] sagit: add multi-ecosystem Bluetooth earbuds popup app
+ (SagitEarbudsPopup)
+
+Ship standalone privileged product app SagitEarbudsPopup
+(org.lineageos.sagit.earbuds) on the tuned sagit build with zero new
+SELinux policy rules (platform-signed platform_app without sharedUserId)
+and pre-granted runtime permissions via
+/product/etc/default-permissions/default-permissions-sagit-earbuds.xml.
+
+Highlights:
+- Settings -> Connected devices entry (com.android.settings.category.ia.connect)
+  with master toggle, 4 ecosystem toggles, RSSI sensitivity selector
+  (Near -62 / Normal -70 / Far -78 dBm), permission banner, and live
+  popup preview cycling Apple/Samsung/Google/Xiaomi cards.
+- Zero-standby-drain specialUse foreground monitor that runs
+  hardware-filtered SCAN_MODE_LOW_POWER BLE scanning only while the
+  screen is interactive and Bluetooth is enabled, stopping immediately on
+  ACTION_SCREEN_OFF or Bluetooth disable, with restart throttling to
+  avoid Android's excessive-scan limit.
+- Four pure host-testable protocol parsers (Apple AirPods/Beats 0x004C,
+  Samsung Galaxy Buds 0x0075 + BT fallback, Google Fast Pair 0xFE2C LTV
+  battery telemetry + untethered metadata without interfering with GMS
+  initial pairing, and domestic Xiaomi/Huawei/OPPO/vivo unencrypted
+  public BLE best-effort + BT connection card fallback) plus a cooldown,
+  lid re-arm, and cross-source deduplication state machine.
+---
+ EarbudsPopup/Android.bp                       |  25 ++
+ EarbudsPopup/AndroidManifest.xml              |  73 ++++
+ .../default-permissions-sagit-earbuds.xml     |   8 +
+ EarbudsPopup/privapp-permissions.xml          |   7 +
+ EarbudsPopup/res/drawable/bg_banner_warn.xml  |   6 +
+ .../res/drawable/bg_battery_capsule.xml       |   9 +
+ EarbudsPopup/res/drawable/bg_card.xml         |   9 +
+ EarbudsPopup/res/drawable/bg_eco_badge.xml    |   6 +
+ EarbudsPopup/res/drawable/bg_popup_sheet.xml  |   9 +
+ EarbudsPopup/res/drawable/ic_bolt.xml         |  10 +
+ EarbudsPopup/res/drawable/ic_close.xml        |  10 +
+ EarbudsPopup/res/drawable/ic_earbuds.xml      |  10 +
+ EarbudsPopup/res/drawable/ic_headphones.xml   |  10 +
+ .../res/layout/activity_earbuds_settings.xml  | 395 ++++++++++++++++++
+ .../res/layout/earbuds_popup_card.xml         | 327 +++++++++++++++
+ EarbudsPopup/res/values-night/colors.xml      |  29 ++
+ EarbudsPopup/res/values-zh-rCN/strings.xml    |  62 +++
+ EarbudsPopup/res/values/colors.xml            |  29 ++
+ EarbudsPopup/res/values/strings.xml           |  62 +++
+ .../sagit/earbuds/AppleAirPodsParser.java     | 216 ++++++++++
+ .../sagit/earbuds/DomesticEarbudsParser.java  | 327 +++++++++++++++
+ .../sagit/earbuds/EarbudsBleScanner.java      | 272 ++++++++++++
+ .../sagit/earbuds/EarbudsBootReceiver.java    |  30 ++
+ .../earbuds/EarbudsConnectionMatcher.java     | 102 +++++
+ .../sagit/earbuds/EarbudsMonitorService.java  | 279 +++++++++++++
+ .../sagit/earbuds/EarbudsPopupOverlay.java    | 309 ++++++++++++++
+ .../lineageos/sagit/earbuds/EarbudsPrefs.java | 119 ++++++
+ .../earbuds/EarbudsSettingsActivity.java      | 227 ++++++++++
+ .../lineageos/sagit/earbuds/EarbudsState.java | 179 ++++++++
+ .../sagit/earbuds/EarbudsUiHelper.java        | 128 ++++++
+ .../sagit/earbuds/GoogleFastPairParser.java   | 279 +++++++++++++
+ .../sagit/earbuds/PopupDebounceTracker.java   | 123 ++++++
+ .../sagit/earbuds/SamsungBudsParser.java      | 232 ++++++++++
+ lineage_sagit.mk                              |   4 +
+ 34 files changed, 3922 insertions(+)
+ create mode 100644 EarbudsPopup/Android.bp
+ create mode 100644 EarbudsPopup/AndroidManifest.xml
+ create mode 100644 EarbudsPopup/default-permissions-sagit-earbuds.xml
+ create mode 100644 EarbudsPopup/privapp-permissions.xml
+ create mode 100644 EarbudsPopup/res/drawable/bg_banner_warn.xml
+ create mode 100644 EarbudsPopup/res/drawable/bg_battery_capsule.xml
+ create mode 100644 EarbudsPopup/res/drawable/bg_card.xml
+ create mode 100644 EarbudsPopup/res/drawable/bg_eco_badge.xml
+ create mode 100644 EarbudsPopup/res/drawable/bg_popup_sheet.xml
+ create mode 100644 EarbudsPopup/res/drawable/ic_bolt.xml
+ create mode 100644 EarbudsPopup/res/drawable/ic_close.xml
+ create mode 100644 EarbudsPopup/res/drawable/ic_earbuds.xml
+ create mode 100644 EarbudsPopup/res/drawable/ic_headphones.xml
+ create mode 100644 EarbudsPopup/res/layout/activity_earbuds_settings.xml
+ create mode 100644 EarbudsPopup/res/layout/earbuds_popup_card.xml
+ create mode 100644 EarbudsPopup/res/values-night/colors.xml
+ create mode 100644 EarbudsPopup/res/values-zh-rCN/strings.xml
+ create mode 100644 EarbudsPopup/res/values/colors.xml
+ create mode 100644 EarbudsPopup/res/values/strings.xml
+ create mode 100644 EarbudsPopup/src/org/lineageos/sagit/earbuds/AppleAirPodsParser.java
+ create mode 100644 EarbudsPopup/src/org/lineageos/sagit/earbuds/DomesticEarbudsParser.java
+ create mode 100644 EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsBleScanner.java
+ create mode 100644 EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsBootReceiver.java
+ create mode 100644 EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsConnectionMatcher.java
+ create mode 100644 EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsMonitorService.java
+ create mode 100644 EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsPopupOverlay.java
+ create mode 100644 EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsPrefs.java
+ create mode 100644 EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsSettingsActivity.java
+ create mode 100644 EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsState.java
+ create mode 100644 EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsUiHelper.java
+ create mode 100644 EarbudsPopup/src/org/lineageos/sagit/earbuds/GoogleFastPairParser.java
+ create mode 100644 EarbudsPopup/src/org/lineageos/sagit/earbuds/PopupDebounceTracker.java
+ create mode 100644 EarbudsPopup/src/org/lineageos/sagit/earbuds/SamsungBudsParser.java
+
+diff --git a/EarbudsPopup/Android.bp b/EarbudsPopup/Android.bp
+new file mode 100644
+index 0000000..1674b65
+--- /dev/null
++++ b/EarbudsPopup/Android.bp
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: Apache-2.0
++
++android_app {
++    name: "SagitEarbudsPopup",
++    srcs: ["src/**/*.java"],
++    certificate: "platform",
++    platform_apis: true,
++    product_specific: true,
++    privileged: true,
++    privapp_allowlist: "privapp-permissions.xml",
++    required: [
++        "default-permissions-sagit-earbuds",
++    ],
++    optimize: {
++        enabled: false,
++    },
++}
++
++prebuilt_etc {
++    name: "default-permissions-sagit-earbuds",
++    product_specific: true,
++    sub_dir: "default-permissions",
++    src: "default-permissions-sagit-earbuds.xml",
++    filename_from_src: true,
++}
+diff --git a/EarbudsPopup/AndroidManifest.xml b/EarbudsPopup/AndroidManifest.xml
+new file mode 100644
+index 0000000..6e00632
+--- /dev/null
++++ b/EarbudsPopup/AndroidManifest.xml
+@@ -0,0 +1,73 @@
++<?xml version="1.0" encoding="utf-8"?>
++<manifest xmlns:android="http://schemas.android.com/apk/res/android"
++    package="org.lineageos.sagit.earbuds">
++
++    <uses-permission
++        android:name="android.permission.BLUETOOTH_SCAN"
++        android:usesPermissionFlags="neverForLocation" />
++    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
++    <uses-permission android:name="android.permission.BLUETOOTH_PRIVILEGED" />
++    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
++    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
++    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
++    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
++    <uses-permission android:name="android.permission.START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
++    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
++    <uses-permission android:name="android.permission.SYSTEM_APPLICATION_OVERLAY" />
++
++    <queries>
++        <package android:name="com.android.settings" />
++    </queries>
++
++    <application
++        android:allowBackup="false"
++        android:icon="@drawable/ic_earbuds"
++        android:label="@string/earbuds_title"
++        android:supportsRtl="true"
++        android:theme="@android:style/Theme.DeviceDefault.DayNight">
++
++        <activity
++            android:name=".EarbudsSettingsActivity"
++            android:exported="true"
++            android:label="@string/earbuds_title"
++            android:taskAffinity="org.lineageos.sagit.earbuds.settings">
++            <intent-filter>
++                <action android:name="com.android.settings.action.IA_SETTINGS" />
++                <category android:name="android.intent.category.DEFAULT" />
++            </intent-filter>
++            <meta-data
++                android:name="com.android.settings.category"
++                android:value="com.android.settings.category.ia.connect" />
++            <meta-data
++                android:name="com.android.settings.profile"
++                android:value="primary_profile_only" />
++            <meta-data
++                android:name="com.android.settings.icon"
++                android:resource="@drawable/ic_earbuds" />
++            <meta-data
++                android:name="com.android.settings.title"
++                android:resource="@string/earbuds_title" />
++            <meta-data
++                android:name="com.android.settings.summary"
++                android:resource="@string/earbuds_summary" />
++        </activity>
++
++        <service
++            android:name=".EarbudsMonitorService"
++            android:exported="false"
++            android:foregroundServiceType="specialUse">
++            <property
++                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
++                android:value="bluetooth_earbuds_proximity_popup" />
++        </service>
++
++        <receiver
++            android:name=".EarbudsBootReceiver"
++            android:exported="true">
++            <intent-filter>
++                <action android:name="android.intent.action.BOOT_COMPLETED" />
++                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
++            </intent-filter>
++        </receiver>
++    </application>
++</manifest>
+diff --git a/EarbudsPopup/default-permissions-sagit-earbuds.xml b/EarbudsPopup/default-permissions-sagit-earbuds.xml
+new file mode 100644
+index 0000000..b2cc4a5
+--- /dev/null
++++ b/EarbudsPopup/default-permissions-sagit-earbuds.xml
+@@ -0,0 +1,8 @@
++<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
++<exceptions>
++    <exception package="org.lineageos.sagit.earbuds">
++        <permission name="android.permission.BLUETOOTH_SCAN" fixed="false" />
++        <permission name="android.permission.BLUETOOTH_CONNECT" fixed="false" />
++        <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />
++    </exception>
++</exceptions>
+diff --git a/EarbudsPopup/privapp-permissions.xml b/EarbudsPopup/privapp-permissions.xml
+new file mode 100644
+index 0000000..9016bdd
+--- /dev/null
++++ b/EarbudsPopup/privapp-permissions.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<permissions>
++    <privapp-permissions package="org.lineageos.sagit.earbuds">
++        <permission name="android.permission.BLUETOOTH_PRIVILEGED" />
++        <permission name="android.permission.START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
++    </privapp-permissions>
++</permissions>
+diff --git a/EarbudsPopup/res/drawable/bg_banner_warn.xml b/EarbudsPopup/res/drawable/bg_banner_warn.xml
+new file mode 100644
+index 0000000..34494a9
+--- /dev/null
++++ b/EarbudsPopup/res/drawable/bg_banner_warn.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<shape xmlns:android="http://schemas.android.com/apk/res/android"
++    android:shape="rectangle">
++    <solid android:color="@color/banner_warn_bg" />
++    <corners android:radius="16dp" />
++</shape>
+diff --git a/EarbudsPopup/res/drawable/bg_battery_capsule.xml b/EarbudsPopup/res/drawable/bg_battery_capsule.xml
+new file mode 100644
+index 0000000..de45b0d
+--- /dev/null
++++ b/EarbudsPopup/res/drawable/bg_battery_capsule.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="utf-8"?>
++<shape xmlns:android="http://schemas.android.com/apk/res/android"
++    android:shape="rectangle">
++    <solid android:color="@color/capsule_bg" />
++    <corners android:radius="16dp" />
++    <stroke
++        android:width="1dp"
++        android:color="@color/capsule_stroke" />
++</shape>
+diff --git a/EarbudsPopup/res/drawable/bg_card.xml b/EarbudsPopup/res/drawable/bg_card.xml
+new file mode 100644
+index 0000000..a5d13dd
+--- /dev/null
++++ b/EarbudsPopup/res/drawable/bg_card.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="utf-8"?>
++<shape xmlns:android="http://schemas.android.com/apk/res/android"
++    android:shape="rectangle">
++    <solid android:color="@color/card_surface" />
++    <corners android:radius="18dp" />
++    <stroke
++        android:width="1dp"
++        android:color="@color/card_stroke" />
++</shape>
+diff --git a/EarbudsPopup/res/drawable/bg_eco_badge.xml b/EarbudsPopup/res/drawable/bg_eco_badge.xml
+new file mode 100644
+index 0000000..b679e35
+--- /dev/null
++++ b/EarbudsPopup/res/drawable/bg_eco_badge.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<shape xmlns:android="http://schemas.android.com/apk/res/android"
++    android:shape="rectangle">
++    <solid android:color="@color/eco_apple_bg" />
++    <corners android:radius="12dp" />
++</shape>
+diff --git a/EarbudsPopup/res/drawable/bg_popup_sheet.xml b/EarbudsPopup/res/drawable/bg_popup_sheet.xml
+new file mode 100644
+index 0000000..8ab8c05
+--- /dev/null
++++ b/EarbudsPopup/res/drawable/bg_popup_sheet.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="utf-8"?>
++<shape xmlns:android="http://schemas.android.com/apk/res/android"
++    android:shape="rectangle">
++    <solid android:color="@color/popup_sheet_bg" />
++    <corners android:radius="26dp" />
++    <stroke
++        android:width="1dp"
++        android:color="@color/popup_sheet_stroke" />
++</shape>
+diff --git a/EarbudsPopup/res/drawable/ic_bolt.xml b/EarbudsPopup/res/drawable/ic_bolt.xml
+new file mode 100644
+index 0000000..acbc7b4
+--- /dev/null
++++ b/EarbudsPopup/res/drawable/ic_bolt.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="14dp"
++    android:height="14dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="@color/battery_charging"
++        android:pathData="M7,2v11h3v9l7,-12h-4l4,-8z" />
++</vector>
+diff --git a/EarbudsPopup/res/drawable/ic_close.xml b/EarbudsPopup/res/drawable/ic_close.xml
+new file mode 100644
+index 0000000..9c100d7
+--- /dev/null
++++ b/EarbudsPopup/res/drawable/ic_close.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="18dp"
++    android:height="18dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="@color/text_secondary"
++        android:pathData="M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z" />
++</vector>
+diff --git a/EarbudsPopup/res/drawable/ic_earbuds.xml b/EarbudsPopup/res/drawable/ic_earbuds.xml
+new file mode 100644
+index 0000000..6cee6b7
+--- /dev/null
++++ b/EarbudsPopup/res/drawable/ic_earbuds.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#FF59718A"
++        android:pathData="M6.2,3C4.43,3 3,4.43 3,6.2v2.3C3,10.27 4.43,11.7 6.2,11.7H7v7.8c0,0.83 0.67,1.5 1.5,1.5S10,20.33 10,19.5V6.2C10,4.43 8.57,3 6.8,3H6.2zM17.2,3C15.43,3 14,4.43 14,6.2v13.3c0,0.83 0.67,1.5 1.5,1.5s1.5,-0.67 1.5,-1.5v-7.8h0.8c1.77,0 3.2,-1.43 3.2,-3.2V6.2C21,4.43 19.57,3 17.8,3H17.2z" />
++</vector>
+diff --git a/EarbudsPopup/res/drawable/ic_headphones.xml b/EarbudsPopup/res/drawable/ic_headphones.xml
+new file mode 100644
+index 0000000..b431ec1
+--- /dev/null
++++ b/EarbudsPopup/res/drawable/ic_headphones.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#FF59718A"
++        android:pathData="M12,3c-4.97,0 -9,4.03 -9,9v7c0,1.66 1.34,3 3,3h3v-8H5v-2c0,-3.87 3.13,-7 7,-7s7,3.13 7,7v2h-4v8h3c1.66,0 3,-1.34 3,-3v-7c0,-4.97 -4.03,-9 -9,-9z" />
++</vector>
+diff --git a/EarbudsPopup/res/layout/activity_earbuds_settings.xml b/EarbudsPopup/res/layout/activity_earbuds_settings.xml
+new file mode 100644
+index 0000000..c21477a
+--- /dev/null
++++ b/EarbudsPopup/res/layout/activity_earbuds_settings.xml
+@@ -0,0 +1,395 @@
++<?xml version="1.0" encoding="utf-8"?>
++<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
++    android:id="@+id/root_scroll"
++    android:layout_width="match_parent"
++    android:layout_height="match_parent"
++    android:clipToPadding="false"
++    android:fillViewport="true">
++
++    <LinearLayout
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:orientation="vertical"
++        android:paddingStart="16dp"
++        android:paddingTop="12dp"
++        android:paddingEnd="16dp"
++        android:paddingBottom="28dp">
++
++        <TextView
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginBottom="14dp"
++            android:lineSpacingExtra="2dp"
++            android:text="@string/earbuds_subtitle"
++            android:textColor="@color/text_secondary"
++            android:textSize="13sp" />
++
++        <LinearLayout
++            android:id="@+id/permission_banner"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginBottom="14dp"
++            android:background="@drawable/bg_banner_warn"
++            android:orientation="vertical"
++            android:padding="14dp"
++            android:visibility="gone">
++
++            <TextView
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:text="@string/perm_banner_title"
++                android:textColor="@color/banner_warn_fg"
++                android:textSize="15sp"
++                android:textStyle="bold" />
++
++            <TextView
++                android:id="@+id/permission_banner_desc"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:layout_marginTop="4dp"
++                android:text="@string/perm_banner_desc"
++                android:textColor="@color/banner_warn_fg"
++                android:textSize="13sp" />
++
++            <Button
++                android:id="@+id/btn_grant_permissions"
++                android:layout_width="wrap_content"
++                android:layout_height="38dp"
++                android:layout_marginTop="10dp"
++                android:minHeight="0dp"
++                android:paddingStart="16dp"
++                android:paddingEnd="16dp"
++                android:text="@string/perm_banner_action"
++                android:textAllCaps="false"
++                android:textSize="13sp" />
++        </LinearLayout>
++
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginBottom="14dp"
++            android:background="@drawable/bg_card"
++            android:gravity="center_vertical"
++            android:orientation="horizontal"
++            android:padding="16dp">
++
++            <LinearLayout
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_marginEnd="12dp"
++                android:layout_weight="1"
++                android:orientation="vertical">
++
++                <TextView
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:text="@string/master_title"
++                    android:textColor="@color/text_primary"
++                    android:textSize="16sp"
++                    android:textStyle="bold" />
++
++                <TextView
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:layout_marginTop="3dp"
++                    android:text="@string/master_desc"
++                    android:textColor="@color/text_secondary"
++                    android:textSize="13sp" />
++            </LinearLayout>
++
++            <Switch
++                android:id="@+id/switch_master"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content" />
++        </LinearLayout>
++
++        <LinearLayout
++            android:id="@+id/card_ecosystems"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginBottom="14dp"
++            android:background="@drawable/bg_card"
++            android:orientation="vertical"
++            android:padding="16dp">
++
++            <TextView
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:layout_marginBottom="12dp"
++                android:text="@string/section_ecosystems"
++                android:textColor="@color/text_secondary"
++                android:textSize="13sp"
++                android:textStyle="bold" />
++
++            <LinearLayout
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:gravity="center_vertical"
++                android:orientation="horizontal"
++                android:paddingTop="4dp"
++                android:paddingBottom="10dp">
++
++                <LinearLayout
++                    android:layout_width="0dp"
++                    android:layout_height="wrap_content"
++                    android:layout_marginEnd="12dp"
++                    android:layout_weight="1"
++                    android:orientation="vertical">
++
++                    <TextView
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:text="@string/eco_apple_title"
++                        android:textColor="@color/text_primary"
++                        android:textSize="15sp"
++                        android:textStyle="bold" />
++
++                    <TextView
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="2dp"
++                        android:text="@string/eco_apple_desc"
++                        android:textColor="@color/text_secondary"
++                        android:textSize="12sp" />
++                </LinearLayout>
++
++                <Switch
++                    android:id="@+id/switch_apple"
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content" />
++            </LinearLayout>
++
++            <LinearLayout
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:gravity="center_vertical"
++                android:orientation="horizontal"
++                android:paddingTop="10dp"
++                android:paddingBottom="10dp">
++
++                <LinearLayout
++                    android:layout_width="0dp"
++                    android:layout_height="wrap_content"
++                    android:layout_marginEnd="12dp"
++                    android:layout_weight="1"
++                    android:orientation="vertical">
++
++                    <TextView
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:text="@string/eco_samsung_title"
++                        android:textColor="@color/text_primary"
++                        android:textSize="15sp"
++                        android:textStyle="bold" />
++
++                    <TextView
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="2dp"
++                        android:text="@string/eco_samsung_desc"
++                        android:textColor="@color/text_secondary"
++                        android:textSize="12sp" />
++                </LinearLayout>
++
++                <Switch
++                    android:id="@+id/switch_samsung"
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content" />
++            </LinearLayout>
++
++            <LinearLayout
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:gravity="center_vertical"
++                android:orientation="horizontal"
++                android:paddingTop="10dp"
++                android:paddingBottom="10dp">
++
++                <LinearLayout
++                    android:layout_width="0dp"
++                    android:layout_height="wrap_content"
++                    android:layout_marginEnd="12dp"
++                    android:layout_weight="1"
++                    android:orientation="vertical">
++
++                    <TextView
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:text="@string/eco_google_title"
++                        android:textColor="@color/text_primary"
++                        android:textSize="15sp"
++                        android:textStyle="bold" />
++
++                    <TextView
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="2dp"
++                        android:text="@string/eco_google_desc"
++                        android:textColor="@color/text_secondary"
++                        android:textSize="12sp" />
++                </LinearLayout>
++
++                <Switch
++                    android:id="@+id/switch_google"
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content" />
++            </LinearLayout>
++
++            <LinearLayout
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:gravity="center_vertical"
++                android:orientation="horizontal"
++                android:paddingTop="10dp"
++                android:paddingBottom="2dp">
++
++                <LinearLayout
++                    android:layout_width="0dp"
++                    android:layout_height="wrap_content"
++                    android:layout_marginEnd="12dp"
++                    android:layout_weight="1"
++                    android:orientation="vertical">
++
++                    <TextView
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:text="@string/eco_domestic_title"
++                        android:textColor="@color/text_primary"
++                        android:textSize="15sp"
++                        android:textStyle="bold" />
++
++                    <TextView
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="2dp"
++                        android:text="@string/eco_domestic_desc"
++                        android:textColor="@color/text_secondary"
++                        android:textSize="12sp" />
++                </LinearLayout>
++
++                <Switch
++                    android:id="@+id/switch_domestic"
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content" />
++            </LinearLayout>
++        </LinearLayout>
++
++        <LinearLayout
++            android:id="@+id/card_rssi"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginBottom="14dp"
++            android:background="@drawable/bg_card"
++            android:orientation="vertical"
++            android:padding="16dp">
++
++            <TextView
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:text="@string/section_rssi"
++                android:textColor="@color/text_secondary"
++                android:textSize="13sp"
++                android:textStyle="bold" />
++
++            <TextView
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:layout_marginTop="4dp"
++                android:layout_marginBottom="12dp"
++                android:text="@string/rssi_hint"
++                android:textColor="@color/text_secondary"
++                android:textSize="12sp" />
++
++            <LinearLayout
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:orientation="horizontal">
++
++                <Button
++                    android:id="@+id/chip_rssi_near"
++                    android:layout_width="0dp"
++                    android:layout_height="40dp"
++                    android:layout_marginEnd="6dp"
++                    android:layout_weight="1"
++                    android:autoSizeMaxTextSize="13sp"
++                    android:autoSizeMinTextSize="10sp"
++                    android:autoSizeTextType="uniform"
++                    android:maxLines="1"
++                    android:minWidth="0dp"
++                    android:minHeight="0dp"
++                    android:paddingStart="8dp"
++                    android:paddingEnd="8dp"
++                    android:text="@string/rssi_near"
++                    android:textAllCaps="false" />
++
++                <Button
++                    android:id="@+id/chip_rssi_normal"
++                    android:layout_width="0dp"
++                    android:layout_height="40dp"
++                    android:layout_marginEnd="6dp"
++                    android:layout_weight="1"
++                    android:autoSizeMaxTextSize="13sp"
++                    android:autoSizeMinTextSize="10sp"
++                    android:autoSizeTextType="uniform"
++                    android:maxLines="1"
++                    android:minWidth="0dp"
++                    android:minHeight="0dp"
++                    android:paddingStart="8dp"
++                    android:paddingEnd="8dp"
++                    android:text="@string/rssi_normal"
++                    android:textAllCaps="false" />
++
++                <Button
++                    android:id="@+id/chip_rssi_far"
++                    android:layout_width="0dp"
++                    android:layout_height="40dp"
++                    android:layout_weight="1"
++                    android:autoSizeMaxTextSize="13sp"
++                    android:autoSizeMinTextSize="10sp"
++                    android:autoSizeTextType="uniform"
++                    android:maxLines="1"
++                    android:minWidth="0dp"
++                    android:minHeight="0dp"
++                    android:paddingStart="8dp"
++                    android:paddingEnd="8dp"
++                    android:text="@string/rssi_far"
++                    android:textAllCaps="false" />
++            </LinearLayout>
++        </LinearLayout>
++
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:background="@drawable/bg_card"
++            android:orientation="vertical"
++            android:padding="16dp">
++
++            <TextView
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:text="@string/section_preview"
++                android:textColor="@color/text_secondary"
++                android:textSize="13sp"
++                android:textStyle="bold" />
++
++            <TextView
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:layout_marginTop="4dp"
++                android:layout_marginBottom="12dp"
++                android:text="@string/preview_desc"
++                android:textColor="@color/text_secondary"
++                android:textSize="12sp" />
++
++            <Button
++                android:id="@+id/btn_preview_popup"
++                android:layout_width="match_parent"
++                android:layout_height="44dp"
++                android:minHeight="0dp"
++                android:text="@string/preview_button"
++                android:textAllCaps="false"
++                android:textSize="14sp"
++                android:textStyle="bold" />
++        </LinearLayout>
++    </LinearLayout>
++</ScrollView>
+diff --git a/EarbudsPopup/res/layout/earbuds_popup_card.xml b/EarbudsPopup/res/layout/earbuds_popup_card.xml
+new file mode 100644
+index 0000000..ddc34a0
+--- /dev/null
++++ b/EarbudsPopup/res/layout/earbuds_popup_card.xml
+@@ -0,0 +1,327 @@
++<?xml version="1.0" encoding="utf-8"?>
++<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    android:id="@+id/popup_outer_wrap"
++    android:layout_width="match_parent"
++    android:layout_height="wrap_content"
++    android:paddingStart="14dp"
++    android:paddingTop="8dp"
++    android:paddingEnd="14dp"
++    android:paddingBottom="18dp">
++
++    <LinearLayout
++        android:id="@+id/popup_card"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:background="@drawable/bg_popup_sheet"
++        android:elevation="12dp"
++        android:orientation="vertical"
++        android:padding="18dp">
++
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:gravity="center_vertical"
++            android:orientation="horizontal">
++
++            <TextView
++                android:id="@+id/popup_eco_badge"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:background="@drawable/bg_eco_badge"
++                android:paddingStart="10dp"
++                android:paddingTop="4dp"
++                android:paddingEnd="10dp"
++                android:paddingBottom="4dp"
++                android:textColor="@color/eco_apple_fg"
++                android:textSize="11sp"
++                android:textStyle="bold" />
++
++            <View
++                android:layout_width="0dp"
++                android:layout_height="1dp"
++                android:layout_weight="1" />
++
++            <ImageButton
++                android:id="@+id/btn_popup_close"
++                android:layout_width="32dp"
++                android:layout_height="32dp"
++                android:background="@android:color/transparent"
++                android:contentDescription="@string/action_dismiss"
++                android:padding="6dp"
++                android:scaleType="centerInside"
++                android:src="@drawable/ic_close" />
++        </LinearLayout>
++
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="10dp"
++            android:gravity="center_vertical"
++            android:orientation="horizontal">
++
++            <FrameLayout
++                android:id="@+id/popup_icon_wrap"
++                android:layout_width="48dp"
++                android:layout_height="48dp"
++                android:layout_marginEnd="14dp"
++                android:background="@drawable/bg_battery_capsule">
++
++                <ImageView
++                    android:id="@+id/popup_icon"
++                    android:layout_width="28dp"
++                    android:layout_height="28dp"
++                    android:layout_gravity="center"
++                    android:contentDescription="@string/earbuds_title"
++                    android:src="@drawable/ic_earbuds" />
++            </FrameLayout>
++
++            <LinearLayout
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_weight="1"
++                android:orientation="vertical">
++
++                <TextView
++                    android:id="@+id/popup_model_name"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:ellipsize="end"
++                    android:maxLines="1"
++                    android:textColor="@color/text_primary"
++                    android:textSize="19sp"
++                    android:textStyle="bold" />
++
++                <TextView
++                    android:id="@+id/popup_source_subtitle"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:layout_marginTop="2dp"
++                    android:ellipsize="end"
++                    android:maxLines="1"
++                    android:textColor="@color/text_secondary"
++                    android:textSize="13sp" />
++            </LinearLayout>
++        </LinearLayout>
++
++        <LinearLayout
++            android:id="@+id/battery_tri_row"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="16dp"
++            android:orientation="horizontal">
++
++            <LinearLayout
++                android:id="@+id/capsule_left"
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_marginEnd="8dp"
++                android:layout_weight="1"
++                android:background="@drawable/bg_battery_capsule"
++                android:gravity="center_horizontal"
++                android:orientation="vertical"
++                android:padding="10dp">
++
++                <TextView
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:text="@string/label_left"
++                    android:textColor="@color/text_secondary"
++                    android:textSize="12sp" />
++
++                <LinearLayout
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:layout_marginTop="4dp"
++                    android:gravity="center_vertical"
++                    android:orientation="horizontal">
++
++                    <TextView
++                        android:id="@+id/value_left"
++                        android:layout_width="wrap_content"
++                        android:layout_height="wrap_content"
++                        android:textColor="@color/text_primary"
++                        android:textSize="17sp"
++                        android:textStyle="bold" />
++
++                    <ImageView
++                        android:id="@+id/bolt_left"
++                        android:layout_width="14dp"
++                        android:layout_height="14dp"
++                        android:layout_marginStart="2dp"
++                        android:contentDescription="@string/label_left"
++                        android:src="@drawable/ic_bolt"
++                        android:visibility="gone" />
++                </LinearLayout>
++            </LinearLayout>
++
++            <LinearLayout
++                android:id="@+id/capsule_right"
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_marginEnd="8dp"
++                android:layout_weight="1"
++                android:background="@drawable/bg_battery_capsule"
++                android:gravity="center_horizontal"
++                android:orientation="vertical"
++                android:padding="10dp">
++
++                <TextView
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:text="@string/label_right"
++                    android:textColor="@color/text_secondary"
++                    android:textSize="12sp" />
++
++                <LinearLayout
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:layout_marginTop="4dp"
++                    android:gravity="center_vertical"
++                    android:orientation="horizontal">
++
++                    <TextView
++                        android:id="@+id/value_right"
++                        android:layout_width="wrap_content"
++                        android:layout_height="wrap_content"
++                        android:textColor="@color/text_primary"
++                        android:textSize="17sp"
++                        android:textStyle="bold" />
++
++                    <ImageView
++                        android:id="@+id/bolt_right"
++                        android:layout_width="14dp"
++                        android:layout_height="14dp"
++                        android:layout_marginStart="2dp"
++                        android:contentDescription="@string/label_right"
++                        android:src="@drawable/ic_bolt"
++                        android:visibility="gone" />
++                </LinearLayout>
++            </LinearLayout>
++
++            <LinearLayout
++                android:id="@+id/capsule_case"
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_weight="1"
++                android:background="@drawable/bg_battery_capsule"
++                android:gravity="center_horizontal"
++                android:orientation="vertical"
++                android:padding="10dp">
++
++                <TextView
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:text="@string/label_case"
++                    android:textColor="@color/text_secondary"
++                    android:textSize="12sp" />
++
++                <LinearLayout
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:layout_marginTop="4dp"
++                    android:gravity="center_vertical"
++                    android:orientation="horizontal">
++
++                    <TextView
++                        android:id="@+id/value_case"
++                        android:layout_width="wrap_content"
++                        android:layout_height="wrap_content"
++                        android:textColor="@color/text_primary"
++                        android:textSize="17sp"
++                        android:textStyle="bold" />
++
++                    <ImageView
++                        android:id="@+id/bolt_case"
++                        android:layout_width="14dp"
++                        android:layout_height="14dp"
++                        android:layout_marginStart="2dp"
++                        android:contentDescription="@string/label_case"
++                        android:src="@drawable/ic_bolt"
++                        android:visibility="gone" />
++                </LinearLayout>
++            </LinearLayout>
++        </LinearLayout>
++
++        <LinearLayout
++            android:id="@+id/battery_single_row"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="16dp"
++            android:background="@drawable/bg_battery_capsule"
++            android:gravity="center_vertical"
++            android:orientation="horizontal"
++            android:paddingStart="14dp"
++            android:paddingTop="12dp"
++            android:paddingEnd="14dp"
++            android:paddingBottom="12dp"
++            android:visibility="gone">
++
++            <TextView
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_weight="1"
++                android:text="@string/label_headset"
++                android:textColor="@color/text_secondary"
++                android:textSize="14sp" />
++
++            <TextView
++                android:id="@+id/value_single"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:textColor="@color/text_primary"
++                android:textSize="18sp"
++                android:textStyle="bold" />
++
++            <ImageView
++                android:id="@+id/bolt_single"
++                android:layout_width="16dp"
++                android:layout_height="16dp"
++                android:layout_marginStart="4dp"
++                android:contentDescription="@string/label_headset"
++                android:src="@drawable/ic_bolt"
++                android:visibility="gone" />
++        </LinearLayout>
++
++        <TextView
++            android:id="@+id/battery_empty_note"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="14dp"
++            android:background="@drawable/bg_battery_capsule"
++            android:gravity="center"
++            android:padding="12dp"
++            android:text="@string/status_connected_no_battery"
++            android:textColor="@color/text_secondary"
++            android:textSize="13sp"
++            android:visibility="gone" />
++
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="16dp"
++            android:orientation="horizontal">
++
++            <Button
++                android:id="@+id/btn_popup_bt_settings"
++                android:layout_width="0dp"
++                android:layout_height="40dp"
++                android:layout_marginEnd="8dp"
++                android:layout_weight="1"
++                android:minHeight="0dp"
++                android:text="@string/action_bluetooth_settings"
++                android:textAllCaps="false"
++                android:textSize="13sp"
++                android:textStyle="bold" />
++
++            <Button
++                android:id="@+id/btn_popup_dismiss"
++                android:layout_width="0dp"
++                android:layout_height="40dp"
++                android:layout_weight="1"
++                android:minHeight="0dp"
++                android:text="@string/action_dismiss"
++                android:textAllCaps="false"
++                android:textSize="13sp" />
++        </LinearLayout>
++    </LinearLayout>
++</FrameLayout>
+diff --git a/EarbudsPopup/res/values-night/colors.xml b/EarbudsPopup/res/values-night/colors.xml
+new file mode 100644
+index 0000000..bfc087b
+--- /dev/null
++++ b/EarbudsPopup/res/values-night/colors.xml
+@@ -0,0 +1,29 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <color name="card_surface">#FF1E222B</color>
++    <color name="card_stroke">#2BFFFFFF</color>
++    <color name="popup_sheet_bg">#FF1C2028</color>
++    <color name="popup_sheet_stroke">#33FFFFFF</color>
++    <color name="capsule_bg">#FF272C37</color>
++    <color name="capsule_stroke">#24FFFFFF</color>
++    <color name="text_primary">#FFF1F5F9</color>
++    <color name="text_secondary">#FF9AA0A6</color>
++    <color name="chip_idle_bg">#FF2A303C</color>
++    <color name="chip_idle_fg">#FFE2E8F0</color>
++    <color name="chip_idle_stroke">#30FFFFFF</color>
++    <color name="chip_selected_bg">#FF8AB4F8</color>
++    <color name="chip_selected_fg">#FF0B1F3A</color>
++    <color name="chip_selected_stroke">#FF8AB4F8</color>
++    <color name="eco_apple_bg">#FF2D3545</color>
++    <color name="eco_apple_fg">#FFE2E8F0</color>
++    <color name="eco_samsung_bg">#FF1E2F54</color>
++    <color name="eco_samsung_fg">#FF93C5FD</color>
++    <color name="eco_google_bg">#FF193728</color>
++    <color name="eco_google_fg">#FF81C995</color>
++    <color name="eco_domestic_bg">#FF3F2A17</color>
++    <color name="eco_domestic_fg">#FFFDBA74</color>
++    <color name="battery_charging">#FF34A853</color>
++    <color name="battery_low">#FFEA4335</color>
++    <color name="banner_warn_bg">#FF3B2A14</color>
++    <color name="banner_warn_fg">#FFFCD34D</color>
++</resources>
+diff --git a/EarbudsPopup/res/values-zh-rCN/strings.xml b/EarbudsPopup/res/values-zh-rCN/strings.xml
+new file mode 100644
+index 0000000..04f747f
+--- /dev/null
++++ b/EarbudsPopup/res/values-zh-rCN/strings.xml
+@@ -0,0 +1,62 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="earbuds_title">蓝牙耳机弹窗</string>
++    <string name="earbuds_summary">支持苹果、三星、谷歌耳机弹窗及国产公开广播解析</string>
++    <string name="earbuds_subtitle">靠近开盖或蓝牙连接时弹出原生电量卡片。息屏后立即停止 BLE 扫描，保持零待机耗电。</string>
++
++    <string name="perm_banner_title">需要授予权限</string>
++    <string name="perm_banner_desc">请授予附近蓝牙设备与通知权限，以确保耳机开盖与连接弹窗正常工作。</string>
++    <string name="perm_banner_action">授予权限</string>
++    <string name="perm_overlay_action">允许悬浮窗</string>
++
++    <string name="master_title">启用耳机弹窗</string>
++    <string name="master_desc">亮屏且蓝牙开启时监听兼容耳机的靠近与连接状态</string>
++
++    <string name="section_ecosystems">支持的耳机生态</string>
++    <string name="eco_apple_title">苹果 AirPods / Beats</string>
++    <string name="eco_apple_desc">解析 BLE 开盖广播，显示左耳 / 右耳 / 充电盒电量及充电状态</string>
++    <string name="eco_samsung_title">三星 Galaxy Buds</string>
++    <string name="eco_samsung_desc">解析三星公开靠近广播，并支持蓝牙连接卡片与电量显示</string>
++    <string name="eco_google_title">谷歌 Fast Pair / Pixel Buds</string>
++    <string name="eco_google_desc">解析 Fast Pair 回连电量广播与设备元数据，不干扰 GMS 首次配对弹窗</string>
++    <string name="eco_domestic_title">国产耳机（老款 / 公开广播尝试解析）</string>
++    <string name="eco_domestic_desc">尝试解析小米、华为、OPPO、vivo 老款未加密公开广播，加密机型自动回退为标准蓝牙连接卡片</string>
++
++    <string name="section_rssi">靠近触发灵敏度</string>
++    <string name="rssi_hint">信号阈值越宽松触发距离越远；近距离档位可减少误弹附近陌生人的耳机。</string>
++    <string name="rssi_near">近距离 (-62 dBm)</string>
++    <string name="rssi_normal">标准 (-70 dBm)</string>
++    <string name="rssi_far">较远 (-78 dBm)</string>
++
++    <string name="section_preview">实时预览</string>
++    <string name="preview_desc">点击循环预览苹果、三星、谷歌与小米耳机的弹窗卡片效果。</string>
++    <string name="preview_button">预览弹窗效果</string>
++    <string name="preview_toast">正在预览：%1$s</string>
++    <string name="overlay_unavailable">需要悬浮窗权限才能显示耳机弹窗</string>
++
++    <string name="badge_apple">Apple</string>
++    <string name="badge_samsung">Samsung</string>
++    <string name="badge_google">Fast Pair</string>
++    <string name="badge_domestic">国产 / 蓝牙音频</string>
++
++    <string name="source_proximity">靠近检测 · 已开盖</string>
++    <string name="source_connected">蓝牙已连接</string>
++    <string name="source_preview">效果预览</string>
++
++    <string name="label_left">左耳</string>
++    <string name="label_right">右耳</string>
++    <string name="label_case">充电盒</string>
++    <string name="label_headset">耳机电量</string>
++    <string name="battery_percent">%1$d%%</string>
++    <string name="battery_unknown">--</string>
++    <string name="status_connected_no_battery">已连接 · 设备未上报详细电量</string>
++
++    <string name="action_bluetooth_settings">蓝牙设置</string>
++    <string name="action_dismiss">关闭</string>
++
++    <string name="notif_channel_name">蓝牙耳机弹窗服务</string>
++    <string name="notif_channel_desc">亮屏期间监听附近蓝牙耳机广播的低优先级通知</string>
++    <string name="notif_title">蓝牙耳机弹窗运行中</string>
++    <string name="notif_text_scanning">亮屏期间监听附近耳机靠近与连接状态</string>
++    <string name="notif_text_idle">已休眠 · 等待蓝牙开启或屏幕点亮</string>
++</resources>
+diff --git a/EarbudsPopup/res/values/colors.xml b/EarbudsPopup/res/values/colors.xml
+new file mode 100644
+index 0000000..4b8b5c6
+--- /dev/null
++++ b/EarbudsPopup/res/values/colors.xml
+@@ -0,0 +1,29 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <color name="card_surface">#FFF3F5F9</color>
++    <color name="card_stroke">#1F1A2230</color>
++    <color name="popup_sheet_bg">#FFFDFEFF</color>
++    <color name="popup_sheet_stroke">#241A2230</color>
++    <color name="capsule_bg">#FFF0F3F8</color>
++    <color name="capsule_stroke">#1A1A2230</color>
++    <color name="text_primary">#FF111827</color>
++    <color name="text_secondary">#FF5F6368</color>
++    <color name="chip_idle_bg">#FFE8ECF4</color>
++    <color name="chip_idle_fg">#FF1E293B</color>
++    <color name="chip_idle_stroke">#261E293B</color>
++    <color name="chip_selected_bg">#FF1A73E8</color>
++    <color name="chip_selected_fg">#FFFFFFFF</color>
++    <color name="chip_selected_stroke">#FF1A73E8</color>
++    <color name="eco_apple_bg">#FFE8EEF6</color>
++    <color name="eco_apple_fg">#FF1E293B</color>
++    <color name="eco_samsung_bg">#FFE3EEFF</color>
++    <color name="eco_samsung_fg">#FF1428A0</color>
++    <color name="eco_google_bg">#FFE4F3EA</color>
++    <color name="eco_google_fg">#FF137333</color>
++    <color name="eco_domestic_bg">#FFFFF0E0</color>
++    <color name="eco_domestic_fg">#FFB84D00</color>
++    <color name="battery_charging">#FF188038</color>
++    <color name="battery_low">#FFD93025</color>
++    <color name="banner_warn_bg">#FFFFF4E5</color>
++    <color name="banner_warn_fg">#FF8A4B00</color>
++</resources>
+diff --git a/EarbudsPopup/res/values/strings.xml b/EarbudsPopup/res/values/strings.xml
+new file mode 100644
+index 0000000..da1a3fc
+--- /dev/null
++++ b/EarbudsPopup/res/values/strings.xml
+@@ -0,0 +1,62 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="earbuds_title">Earbuds popup</string>
++    <string name="earbuds_summary">Proximity &amp; battery cards for AirPods, Galaxy Buds, Fast Pair &amp; domestic earbuds</string>
++    <string name="earbuds_subtitle">Shows a native battery card when nearby earbuds open or connect. BLE scanning stops immediately when the screen turns off for zero standby drain.</string>
++
++    <string name="perm_banner_title">Permissions required</string>
++    <string name="perm_banner_desc">Grant Bluetooth nearby devices and notification permissions so proximity popups work automatically.</string>
++    <string name="perm_banner_action">Grant permissions</string>
++    <string name="perm_overlay_action">Allow overlay</string>
++
++    <string name="master_title">Enable earbuds popup</string>
++    <string name="master_desc">Monitor supported earbuds while screen is on and Bluetooth is enabled</string>
++
++    <string name="section_ecosystems">Supported ecosystems</string>
++    <string name="eco_apple_title">Apple AirPods &amp; Beats</string>
++    <string name="eco_apple_desc">BLE lid-open proximity popup with L / R / Case battery and charging indicators</string>
++    <string name="eco_samsung_title">Samsung Galaxy Buds</string>
++    <string name="eco_samsung_desc">Public Samsung BLE proximity frames and Bluetooth connection battery card</string>
++    <string name="eco_google_title">Google Fast Pair &amp; Pixel Buds</string>
++    <string name="eco_google_desc">Fast Pair reconnect battery telemetry and headset metadata without conflicting with GMS pairing</string>
++    <string name="eco_domestic_title">Domestic earbuds (legacy / public BLE)</string>
++    <string name="eco_domestic_desc">Best-effort parsing of unencrypted Xiaomi, Huawei, OPPO, and vivo broadcasts plus standard Bluetooth connection card</string>
++
++    <string name="section_rssi">Proximity sensitivity</string>
++    <string name="rssi_hint">Higher sensitivity detects earbuds further away; Near avoids popups from nearby strangers.</string>
++    <string name="rssi_near">Near (-62 dBm)</string>
++    <string name="rssi_normal">Normal (-70 dBm)</string>
++    <string name="rssi_far">Far (-78 dBm)</string>
++
++    <string name="section_preview">Live preview</string>
++    <string name="preview_desc">Tap to cycle sample popup cards for Apple, Samsung, Google, and Xiaomi earbuds.</string>
++    <string name="preview_button">Preview popup</string>
++    <string name="preview_toast">Showing preview: %1$s</string>
++    <string name="overlay_unavailable">Overlay permission is required to display popups</string>
++
++    <string name="badge_apple">Apple</string>
++    <string name="badge_samsung">Samsung</string>
++    <string name="badge_google">Fast Pair</string>
++    <string name="badge_domestic">Bluetooth Audio</string>
++
++    <string name="source_proximity">Nearby · Lid open</string>
++    <string name="source_connected">Connected via Bluetooth</string>
++    <string name="source_preview">Preview card</string>
++
++    <string name="label_left">Left</string>
++    <string name="label_right">Right</string>
++    <string name="label_case">Case</string>
++    <string name="label_headset">Headset</string>
++    <string name="battery_percent">%1$d%%</string>
++    <string name="battery_unknown">--</string>
++    <string name="status_connected_no_battery">Connected · Battery telemetry unavailable</string>
++
++    <string name="action_bluetooth_settings">Bluetooth</string>
++    <string name="action_dismiss">Close</string>
++
++    <string name="notif_channel_name">Earbuds popup monitor</string>
++    <string name="notif_channel_desc">Low-priority service monitoring nearby earbuds while screen is on</string>
++    <string name="notif_title">Earbuds popup active</string>
++    <string name="notif_text_scanning">Listening for nearby earbuds while screen is on</string>
++    <string name="notif_text_idle">Standby · Waiting for Bluetooth or screen on</string>
++</resources>
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/AppleAirPodsParser.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/AppleAirPodsParser.java
+new file mode 100644
+index 0000000..1e300a9
+--- /dev/null
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/AppleAirPodsParser.java
+@@ -0,0 +1,216 @@
++// SPDX-License-Identifier: Apache-2.0
++package org.lineageos.sagit.earbuds;
++
++import java.util.Collections;
++import java.util.HashMap;
++import java.util.Locale;
++import java.util.Map;
++
++/**
++ * Pure BLE Proximity Pairing parser for Apple AirPods and Beats (Manufacturer ID 0x004C,
++ * Continuity TLV type 0x07, payload length >= 25 bytes).
++ */
++public final class AppleAirPodsParser {
++    public static final int MANUFACTURER_ID = 0x004C;
++    public static final int CONTINUITY_TYPE_PROXIMITY_PAIRING = 0x07;
++    public static final int MIN_TLV_LENGTH = 25;
++
++    private static final int NIBBLE_UNKNOWN = 0x0F;
++    private static final int MAX_STEP = 10;
++
++    private static final class ModelSpec {
++        final String name;
++        final EarbudsState.FormFactor formFactor;
++
++        ModelSpec(String name, EarbudsState.FormFactor formFactor) {
++            this.name = name;
++            this.formFactor = formFactor;
++        }
++    }
++
++    private static final Map<Integer, ModelSpec> MODELS = buildModelMap();
++
++    private AppleAirPodsParser() {}
++
++    private static Map<Integer, ModelSpec> buildModelMap() {
++        Map<Integer, ModelSpec> m = new HashMap<>();
++        m.put(0x0220, new ModelSpec("AirPods (1st Gen)", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x0F20, new ModelSpec("AirPods (2nd Gen)", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x1320, new ModelSpec("AirPods (3rd Gen)", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x1920, new ModelSpec("AirPods 4", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x1B20, new ModelSpec("AirPods 4 (ANC)", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x0E20, new ModelSpec("AirPods Pro", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x1420, new ModelSpec("AirPods Pro 2", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x2420, new ModelSpec("AirPods Pro 2 (USB-C)", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x0A20, new ModelSpec("AirPods Max", EarbudsState.FormFactor.HEADPHONES));
++        m.put(0x1F20, new ModelSpec("AirPods Max (USB-C)", EarbudsState.FormFactor.HEADPHONES));
++        m.put(0x0B20, new ModelSpec("Powerbeats Pro", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x1220, new ModelSpec("Beats Fit Pro", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x1120, new ModelSpec("Beats Studio Buds", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x1620, new ModelSpec("Beats Studio Buds +", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x0620, new ModelSpec("Beats Solo3", EarbudsState.FormFactor.HEADPHONES));
++        m.put(0x0C20, new ModelSpec("Beats Solo Pro", EarbudsState.FormFactor.HEADPHONES));
++        m.put(0x0920, new ModelSpec("Beats Studio3", EarbudsState.FormFactor.HEADPHONES));
++        m.put(0x1720, new ModelSpec("Beats Studio Pro", EarbudsState.FormFactor.HEADPHONES));
++        m.put(0x0520, new ModelSpec("BeatsX", EarbudsState.FormFactor.HEADPHONES));
++        m.put(0x1020, new ModelSpec("Beats Flex", EarbudsState.FormFactor.HEADPHONES));
++        m.put(0x0320, new ModelSpec("Powerbeats3", EarbudsState.FormFactor.HEADPHONES));
++        m.put(0x0D20, new ModelSpec("Powerbeats", EarbudsState.FormFactor.HEADPHONES));
++        return Collections.unmodifiableMap(m);
++    }
++
++    /**
++     * Parses Apple 0x004C manufacturer data (single or concatenated Continuity TLVs).
++     * Returns null fail-closed if no valid Proximity Pairing TLV for a known audio model exists.
++     */
++    public static EarbudsState parseAdvertisement(byte[] manufacturerData, int rssi) {
++        if (manufacturerData == null || manufacturerData.length < 2 + MIN_TLV_LENGTH) {
++            return null;
++        }
++        int offset = 0;
++        while (offset + 2 <= manufacturerData.length) {
++            int type = manufacturerData[offset] & 0xFF;
++            int len = manufacturerData[offset + 1] & 0xFF;
++            if (len == 0 || offset + 2 + len > manufacturerData.length) {
++                break;
++            }
++            if (type == CONTINUITY_TYPE_PROXIMITY_PAIRING && len >= MIN_TLV_LENGTH) {
++                return parseProximityTlv(manufacturerData, offset, rssi);
++            }
++            offset += 2 + len;
++        }
++        return null;
++    }
++
++    private static EarbudsState parseProximityTlv(byte[] data, int base, int rssi) {
++        int modelId = ((data[base + 3] & 0xFF) << 8) | (data[base + 4] & 0xFF);
++        ModelSpec spec = MODELS.get(modelId);
++        if (spec == null) {
++            return null;
++        }
++
++        int status = data[base + 5] & 0xFF;
++        // Apple Continuity bit 5 (0x20): 0 means primary/secondary pod nibbles are flipped.
++        boolean flipped = (status & 0x20) == 0;
++
++        int budsByte = data[base + 6] & 0xFF;
++        int highNibble = (budsByte >>> 4) & 0x0F;
++        int lowNibble = budsByte & 0x0F;
++        int chargeAndCase = data[base + 7] & 0xFF;
++        int chargeFlags = (chargeAndCase >>> 4) & 0x0F;
++        int caseNibble = chargeAndCase & 0x0F;
++
++        int leftNibble = flipped ? highNibble : lowNibble;
++        int rightNibble = flipped ? lowNibble : highNibble;
++
++        int leftPct = decodeBatteryNibble(leftNibble);
++        int rightPct = decodeBatteryNibble(rightNibble);
++        int casePct = decodeBatteryNibble(caseNibble);
++        if (leftPct == INVALID_NIBBLE || rightPct == INVALID_NIBBLE || casePct == INVALID_NIBBLE) {
++            return null;
++        }
++
++        boolean leftCharging = leftPct >= 0 && (chargeFlags & (flipped ? 0x02 : 0x01)) != 0;
++        boolean rightCharging = rightPct >= 0 && (chargeFlags & (flipped ? 0x01 : 0x02)) != 0;
++        boolean caseCharging = casePct >= 0 && (chargeFlags & 0x04) != 0;
++
++        String deviceKey = String.format(Locale.US, "apple:%04X", modelId);
++        if (spec.formFactor == EarbudsState.FormFactor.HEADPHONES) {
++            int singlePct = leftPct >= 0 ? leftPct : rightPct;
++            if (singlePct < 0) {
++                return null;
++            }
++            return new EarbudsState(
++                    EarbudsState.Ecosystem.APPLE,
++                    EarbudsState.Source.BLE_ADVERTISEMENT,
++                    EarbudsState.FormFactor.HEADPHONES,
++                    deviceKey,
++                    spec.name,
++                    EarbudsState.BATTERY_UNKNOWN,
++                    EarbudsState.BATTERY_UNKNOWN,
++                    EarbudsState.BATTERY_UNKNOWN,
++                    singlePct,
++                    false,
++                    false,
++                    false,
++                    leftCharging || rightCharging,
++                    true,
++                    -1,
++                    rssi);
++        }
++
++        if (leftPct < 0 && rightPct < 0 && casePct < 0) {
++            return null;
++        }
++        int lidByte = data[base + 8] & 0xFF;
++        boolean lidOpen = (lidByte & 0x08) == 0;
++        int lidCounter = lidByte & 0x07;
++
++        return new EarbudsState(
++                EarbudsState.Ecosystem.APPLE,
++                EarbudsState.Source.BLE_ADVERTISEMENT,
++                EarbudsState.FormFactor.TWS_BUDS,
++                deviceKey,
++                spec.name,
++                leftPct,
++                rightPct,
++                casePct,
++                EarbudsState.BATTERY_UNKNOWN,
++                leftCharging,
++                rightCharging,
++                caseCharging,
++                false,
++                lidOpen,
++                lidCounter,
++                rssi);
++    }
++
++    private static final int INVALID_NIBBLE = -2;
++
++    private static int decodeBatteryNibble(int nibble) {
++        if (nibble >= 0 && nibble <= MAX_STEP) {
++            return nibble * 10;
++        }
++        if (nibble == NIBBLE_UNKNOWN) {
++            return EarbudsState.BATTERY_UNKNOWN;
++        }
++        return INVALID_NIBBLE;
++    }
++
++    /** Classic Bluetooth fallback card when AirPods/Beats connect without a recent BLE frame. */
++    public static EarbudsState parseConnected(String address, String deviceName, int batteryLevel) {
++        if (deviceName == null || deviceName.trim().isEmpty()) {
++            return null;
++        }
++        String lower = deviceName.toLowerCase(Locale.ROOT);
++        if (!lower.contains("airpods") && !lower.contains("powerbeats") && !lower.contains("beats")) {
++            return null;
++        }
++        boolean headphones = lower.contains("airpods max")
++                || lower.contains("solo")
++                || lower.contains("studio3")
++                || lower.contains("studio pro")
++                || lower.contains("beatsx")
++                || lower.contains("beats flex");
++        String key = (address != null && !address.isEmpty())
++                ? "bt:" + address.toUpperCase(Locale.ROOT)
++                : "apple:name:" + lower;
++        return new EarbudsState(
++                EarbudsState.Ecosystem.APPLE,
++                EarbudsState.Source.BLUETOOTH_CONNECTION,
++                headphones ? EarbudsState.FormFactor.HEADPHONES : EarbudsState.FormFactor.TWS_BUDS,
++                key,
++                deviceName.trim(),
++                EarbudsState.BATTERY_UNKNOWN,
++                EarbudsState.BATTERY_UNKNOWN,
++                EarbudsState.BATTERY_UNKNOWN,
++                batteryLevel,
++                false,
++                false,
++                false,
++                false,
++                true,
++                -1,
++                0);
++    }
++}
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/DomesticEarbudsParser.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/DomesticEarbudsParser.java
+new file mode 100644
+index 0000000..a0ee84e
+--- /dev/null
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/DomesticEarbudsParser.java
+@@ -0,0 +1,327 @@
++// SPDX-License-Identifier: Apache-2.0
++package org.lineageos.sagit.earbuds;
++
++import java.util.Collections;
++import java.util.HashMap;
++import java.util.Locale;
++import java.util.Map;
++
++/**
++ * Best-effort parser for older/public unencrypted BLE earbuds broadcasts from domestic brands
++ * (Xiaomi/Redmi 0x038F/0xFD2D/0xFE95, Huawei 0x027D, OPPO/OnePlus 0x079A, vivo 0x0666) plus
++ * classic Bluetooth connection card fallback using Android BluetoothDevice.getBatteryLevel().
++ * Strictly fail-closed on encrypted or out-of-range frames; never fabricates L/R/Case values.
++ */
++public final class DomesticEarbudsParser {
++    public static final int XIAOMI_MANUFACTURER_ID = 0x038F;
++    public static final int HUAWEI_MANUFACTURER_ID = 0x027D;
++    public static final int OPPO_MANUFACTURER_ID = 0x079A;
++    public static final int VIVO_MANUFACTURER_ID = 0x0666;
++    public static final String XIAOMI_FAST_CONNECT_UUID = "0000FD2D-0000-1000-8000-00805F9B34FB";
++    public static final String XIAOMI_MIBEACON_UUID = "0000FE95-0000-1000-8000-00805F9B34FB";
++
++    private static final int INVALID_BATTERY = -2;
++    private static final int MIBEACON_OBJ_BATTERY = 0x100A;
++
++    private static final Map<Integer, String> XIAOMI_MODELS = buildXiaomiModels();
++    private static final Map<Integer, String> HUAWEI_MODELS = buildHuaweiModels();
++    private static final Map<Integer, String> OPPO_MODELS = buildOppoModels();
++    private static final Map<Integer, String> VIVO_MODELS = buildVivoModels();
++
++    private static final String[] DOMESTIC_NAME_TOKENS = {
++        "redmi buds", "redmi airdots", "xiaomi buds", "mi air", "mi true wireless",
++        "flipbuds", "freebuds", "freelace", "oppo enco", "enco ", "oneplus buds",
++        "realme buds", "vivo tws", "iqoo tws", "honor earbuds", "honor choice",
++        "earbuds x", "soundpeats", "edifier", "qcy", "baseus", "moondrop",
++    };
++
++    private DomesticEarbudsParser() {}
++
++    private static Map<Integer, String> buildXiaomiModels() {
++        Map<Integer, String> m = new HashMap<>();
++        m.put(0x0101, "Mi Air 2");
++        m.put(0x0102, "Mi Air 2S");
++        m.put(0x0103, "Mi Air 2 Pro");
++        m.put(0x0104, "Redmi AirDots 3");
++        m.put(0x0105, "Redmi AirDots 3 Pro");
++        m.put(0x0106, "Xiaomi FlipBuds Pro");
++        m.put(0x0107, "Redmi Buds 3 Pro");
++        m.put(0x0108, "Xiaomi Buds 3");
++        m.put(0x0109, "Xiaomi Buds 3 Pro");
++        m.put(0x010A, "Redmi Buds 4 Pro");
++        m.put(0x010B, "Xiaomi Buds 4 Pro");
++        return Collections.unmodifiableMap(m);
++    }
++
++    private static Map<Integer, String> buildHuaweiModels() {
++        Map<Integer, String> m = new HashMap<>();
++        m.put(0x0101, "HUAWEI FreeBuds 3");
++        m.put(0x0102, "HUAWEI FreeBuds Pro");
++        m.put(0x0103, "HUAWEI FreeBuds 4");
++        m.put(0x0104, "HUAWEI FreeBuds 4i");
++        m.put(0x0105, "HUAWEI FreeBuds Pro 2");
++        m.put(0x0106, "HUAWEI FreeBuds 5");
++        m.put(0x0107, "HUAWEI FreeBuds 5i");
++        m.put(0x0108, "HUAWEI FreeBuds Pro 3");
++        return Collections.unmodifiableMap(m);
++    }
++
++    private static Map<Integer, String> buildOppoModels() {
++        Map<Integer, String> m = new HashMap<>();
++        m.put(0x0101, "OPPO Enco Free2");
++        m.put(0x0102, "OPPO Enco X");
++        m.put(0x0103, "OPPO Enco X2");
++        m.put(0x0104, "OPPO Enco Air2");
++        m.put(0x0105, "OPPO Enco Air3");
++        m.put(0x0201, "OnePlus Buds Pro");
++        m.put(0x0202, "OnePlus Buds Pro 2");
++        return Collections.unmodifiableMap(m);
++    }
++
++    private static Map<Integer, String> buildVivoModels() {
++        Map<Integer, String> m = new HashMap<>();
++        m.put(0x0101, "vivo TWS Neo");
++        m.put(0x0102, "vivo TWS 2");
++        m.put(0x0103, "vivo TWS 3");
++        m.put(0x0104, "vivo TWS 3 Pro");
++        m.put(0x0105, "vivo TWS Air");
++        return Collections.unmodifiableMap(m);
++    }
++
++    /** Parses unencrypted legacy Xiaomi 0x038F manufacturer frame. Encrypted frames fail closed. */
++    public static EarbudsState parseXiaomiManufacturer(byte[] data, String bleName, int rssi) {
++        if (data == null || data.length < 12) {
++            return null;
++        }
++        // Version 0x01, encryption flag bit 3 (0x08) must be 0.
++        if ((data[0] & 0xFF) != 0x01 || (data[1] & 0x08) != 0) {
++            return null;
++        }
++        int modelId = (data[2] & 0xFF) | ((data[3] & 0xFF) << 8);
++        String modelName = resolveName(XIAOMI_MODELS, modelId, bleName);
++        if (modelName == null) {
++            return null;
++        }
++        return buildTriBatteryState(
++                String.format(Locale.US, "xiaomi:%04X", modelId),
++                modelName, data[6], data[7], data[8], rssi);
++    }
++
++    /** Parses unencrypted Xiaomi 0xFD2D Fast Connect legacy service data. */
++    public static EarbudsState parseXiaomiFastConnect(byte[] data, String bleName, int rssi) {
++        if (data == null || data.length < 9) {
++            return null;
++        }
++        if ((data[0] & 0xFF) != 0x01 || (data[1] & 0x08) != 0) {
++            return null;
++        }
++        int modelId = (data[2] & 0xFF) | ((data[3] & 0xFF) << 8);
++        String modelName = resolveName(XIAOMI_MODELS, modelId, bleName);
++        if (modelName == null) {
++            return null;
++        }
++        return buildTriBatteryState(
++                String.format(Locale.US, "xiaomi:fd2d:%04X", modelId),
++                modelName, data[6], data[7], data[8], rssi);
++    }
++
++    /** Parses unencrypted MiBeacon 0xFE95 frame containing battery object 0x100A for earbuds. */
++    public static EarbudsState parseMiBeacon(byte[] data, String bleName, int rssi) {
++        if (data == null || data.length < 8) {
++            return null;
++        }
++        int fc = (data[0] & 0xFF) | ((data[1] & 0xFF) << 8);
++        // Bit 3 (0x0008): encrypted MiBeacon payload -> strictly fail closed.
++        if ((fc & 0x0008) != 0) {
++            return null;
++        }
++        // Bit 6 (0x0040): must include object payload.
++        if ((fc & 0x0040) == 0) {
++            return null;
++        }
++        int pid = (data[2] & 0xFF) | ((data[3] & 0xFF) << 8);
++        String modelName = resolveName(XIAOMI_MODELS, pid, bleName);
++        if (modelName == null) {
++            return null;
++        }
++        int pos = 5; // FrameControl(2) + ProductId(2) + FrameCounter(1)
++        if ((fc & 0x0010) != 0) {
++            pos += 6; // MAC address included
++        }
++        if ((fc & 0x0020) != 0) {
++            if (pos >= data.length) {
++                return null;
++            }
++            int cap = data[pos++] & 0xFF;
++            if ((cap & 0x20) != 0) {
++                pos += 2; // IO capability
++            }
++        }
++        if (pos + 4 > data.length) {
++            return null;
++        }
++        int objId = (data[pos] & 0xFF) | ((data[pos + 1] & 0xFF) << 8);
++        int objLen = data[pos + 2] & 0xFF;
++        if (objId != MIBEACON_OBJ_BATTERY || objLen != 1 || pos + 3 + objLen > data.length) {
++            return null;
++        }
++        int battery = data[pos + 3] & 0xFF;
++        if (battery > 100) {
++            return null;
++        }
++        return new EarbudsState(
++                EarbudsState.Ecosystem.DOMESTIC,
++                EarbudsState.Source.BLE_ADVERTISEMENT,
++                EarbudsState.FormFactor.TWS_BUDS,
++                String.format(Locale.US, "xiaomi:fe95:%04X", pid),
++                modelName,
++                EarbudsState.BATTERY_UNKNOWN,
++                EarbudsState.BATTERY_UNKNOWN,
++                EarbudsState.BATTERY_UNKNOWN,
++                battery,
++                false,
++                false,
++                false,
++                false,
++                true,
++                -1,
++                rssi);
++    }
++
++    /** Parses unencrypted Huawei 0x027D audio proximity frame. */
++    public static EarbudsState parseHuaweiManufacturer(byte[] data, String bleName, int rssi) {
++        return parseVendorAudioFrame(data, 0x07, "huawei", HUAWEI_MODELS, bleName, rssi);
++    }
++
++    /** Parses unencrypted OPPO/OnePlus 0x079A audio proximity frame. */
++    public static EarbudsState parseOppoManufacturer(byte[] data, String bleName, int rssi) {
++        return parseVendorAudioFrame(data, 0x01, "oppo", OPPO_MODELS, bleName, rssi);
++    }
++
++    /** Parses unencrypted vivo/iQOO 0x0666 audio proximity frame. */
++    public static EarbudsState parseVivoManufacturer(byte[] data, String bleName, int rssi) {
++        return parseVendorAudioFrame(data, 0x01, "vivo", VIVO_MODELS, bleName, rssi);
++    }
++
++    private static EarbudsState parseVendorAudioFrame(
++            byte[] data, int expectedAudioType, String prefix,
++            Map<Integer, String> models, String bleName, int rssi) {
++        if (data == null || data.length < 10) {
++            return null;
++        }
++        // Header 0x01, encryption flag bit 7 (0x80) must be 0, audio device type must match.
++        if ((data[0] & 0xFF) != 0x01
++                || (data[1] & 0x80) != 0
++                || (data[2] & 0xFF) != expectedAudioType) {
++            return null;
++        }
++        int modelId = ((data[3] & 0xFF) << 8) | (data[4] & 0xFF);
++        String modelName = resolveName(models, modelId, bleName);
++        if (modelName == null) {
++            return null;
++        }
++        return buildTriBatteryState(
++                String.format(Locale.US, "%s:%04X", prefix, modelId),
++                modelName, data[6], data[7], data[8], rssi);
++    }
++
++    private static EarbudsState buildTriBatteryState(
++            String key, String modelName, byte leftRaw, byte rightRaw, byte caseRaw, int rssi) {
++        int l = decodeBatteryByte(leftRaw);
++        int r = decodeBatteryByte(rightRaw);
++        int c = decodeBatteryByte(caseRaw);
++        if (l == INVALID_BATTERY || r == INVALID_BATTERY || c == INVALID_BATTERY) {
++            return null;
++        }
++        if (l < 0 && r < 0 && c < 0) {
++            return null;
++        }
++        return new EarbudsState(
++                EarbudsState.Ecosystem.DOMESTIC,
++                EarbudsState.Source.BLE_ADVERTISEMENT,
++                EarbudsState.FormFactor.TWS_BUDS,
++                key,
++                modelName,
++                l,
++                r,
++                c,
++                EarbudsState.BATTERY_UNKNOWN,
++                l >= 0 && (leftRaw & 0x80) != 0,
++                r >= 0 && (rightRaw & 0x80) != 0,
++                c >= 0 && (caseRaw & 0x80) != 0,
++                false,
++                true,
++                -1,
++                rssi);
++    }
++
++    private static int decodeBatteryByte(byte raw) {
++        int unsigned = raw & 0xFF;
++        if (unsigned == 0xFF || unsigned == 0x7F) {
++            return EarbudsState.BATTERY_UNKNOWN;
++        }
++        int level = unsigned & 0x7F;
++        return level <= 100 ? level : INVALID_BATTERY;
++    }
++
++    private static String resolveName(Map<Integer, String> models, int modelId, String bleName) {
++        String known = models.get(modelId);
++        if (known != null) {
++            return known;
++        }
++        if (isDomesticEarbudsName(bleName)) {
++            return bleName.trim();
++        }
++        return null;
++    }
++
++    public static boolean isDomesticEarbudsName(String name) {
++        if (name == null) {
++            return false;
++        }
++        String lower = name.toLowerCase(Locale.ROOT);
++        for (String token : DOMESTIC_NAME_TOKENS) {
++            if (lower.contains(token)) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    /**
++     * Classic Bluetooth connection card fallback using Android standard getBatteryLevel().
++     * Never invents L/R/Case numbers when only unified HFP/BAS battery is available.
++     */
++    public static EarbudsState parseConnected(
++            String address, String deviceName, boolean isAudioHeadsetClass, int singleBattery) {
++        boolean matchedName = isDomesticEarbudsName(deviceName);
++        if (!matchedName && !isAudioHeadsetClass) {
++            return null;
++        }
++        String displayName = (deviceName != null && !deviceName.trim().isEmpty())
++                ? deviceName.trim()
++                : "Bluetooth Earbuds";
++        String lower = displayName.toLowerCase(Locale.ROOT);
++        boolean headphones = lower.contains("freelace") || lower.contains("headphone");
++        String key = (address != null && !address.isEmpty())
++                ? "bt:" + address.toUpperCase(Locale.ROOT)
++                : "domestic:name:" + lower;
++        return new EarbudsState(
++                EarbudsState.Ecosystem.DOMESTIC,
++                EarbudsState.Source.BLUETOOTH_CONNECTION,
++                headphones ? EarbudsState.FormFactor.HEADPHONES : EarbudsState.FormFactor.TWS_BUDS,
++                key,
++                displayName,
++                EarbudsState.BATTERY_UNKNOWN,
++                EarbudsState.BATTERY_UNKNOWN,
++                EarbudsState.BATTERY_UNKNOWN,
++                singleBattery,
++                false,
++                false,
++                false,
++                false,
++                true,
++                -1,
++                0);
++    }
++}
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsBleScanner.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsBleScanner.java
+new file mode 100644
+index 0000000..6a7988a
+--- /dev/null
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsBleScanner.java
+@@ -0,0 +1,272 @@
++// SPDX-License-Identifier: Apache-2.0
++package org.lineageos.sagit.earbuds;
++
++import android.bluetooth.BluetoothAdapter;
++import android.bluetooth.le.BluetoothLeScanner;
++import android.bluetooth.le.ScanCallback;
++import android.bluetooth.le.ScanFilter;
++import android.bluetooth.le.ScanRecord;
++import android.bluetooth.le.ScanResult;
++import android.bluetooth.le.ScanSettings;
++import android.content.Context;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.ParcelUuid;
++import android.os.PowerManager;
++import android.os.SystemClock;
++import android.util.Log;
++
++import java.util.ArrayList;
++import java.util.List;
++
++/**
++ * Hardware-filtered BLE proximity scanner enforcing zero screen-off drain and guarding against
++ * Android's excessive-scanning throttle (5 starts / 30s) during rapid screen toggles.
++ */
++final class EarbudsBleScanner {
++    private static final String TAG = "SagitEarbudsBle";
++    private static final long START_DEBOUNCE_MS = 600L;
++    private static final long MIN_RESTART_INTERVAL_MS = 6_000L;
++
++    private static final ParcelUuid UUID_FAST_PAIR =
++            ParcelUuid.fromString(GoogleFastPairParser.SERVICE_UUID);
++    private static final ParcelUuid UUID_XIAOMI_FAST_CONNECT =
++            ParcelUuid.fromString(DomesticEarbudsParser.XIAOMI_FAST_CONNECT_UUID);
++    private static final ParcelUuid UUID_XIAOMI_MIBEACON =
++            ParcelUuid.fromString(DomesticEarbudsParser.XIAOMI_MIBEACON_UUID);
++
++    interface Listener {
++        void onEarbudsAdvertisement(EarbudsState state);
++        void onScanningChanged(boolean scanning);
++    }
++
++    private final Context context;
++    private final EarbudsPrefs prefs;
++    private final PowerManager powerManager;
++    private final BluetoothAdapter bluetoothAdapter;
++    private final Listener listener;
++    private final Handler handler = new Handler(Looper.getMainLooper());
++    private final Runnable deferredStart = this::startNow;
++
++    private boolean scanning;
++    private long lastStartElapsedMs;
++
++    private final ScanCallback scanCallback = new ScanCallback() {
++        @Override
++        public void onScanResult(int callbackType, ScanResult result) {
++            if (result != null) {
++                handler.post(() -> handleScanResult(result));
++            }
++        }
++
++        @Override
++        public void onScanFailed(int errorCode) {
++            handler.post(() -> {
++                Log.w(TAG, "BLE scan failed with code=" + errorCode);
++                scanning = false;
++                listener.onScanningChanged(false);
++            });
++        }
++    };
++
++    EarbudsBleScanner(
++            Context context,
++            EarbudsPrefs prefs,
++            PowerManager powerManager,
++            BluetoothAdapter bluetoothAdapter,
++            Listener listener) {
++        this.context = context.getApplicationContext();
++        this.prefs = prefs;
++        this.powerManager = powerManager;
++        this.bluetoothAdapter = bluetoothAdapter;
++        this.listener = listener;
++    }
++
++    void scheduleRefresh() {
++        handler.removeCallbacks(deferredStart);
++        if (!canScanNow()) {
++            stop();
++            return;
++        }
++        if (scanning) {
++            return;
++        }
++        long elapsed = SystemClock.elapsedRealtime() - lastStartElapsedMs;
++        long wait = elapsed < MIN_RESTART_INTERVAL_MS ? (MIN_RESTART_INTERVAL_MS - elapsed) : 0L;
++        handler.postDelayed(deferredStart, Math.max(START_DEBOUNCE_MS, wait));
++    }
++
++    void stop() {
++        handler.removeCallbacks(deferredStart);
++        if (!scanning) {
++            return;
++        }
++        scanning = false;
++        try {
++            BluetoothLeScanner scanner = bluetoothAdapter != null
++                    ? bluetoothAdapter.getBluetoothLeScanner() : null;
++            if (scanner != null && EarbudsUiHelper.hasBluetoothScan(context)) {
++                scanner.stopScan(scanCallback);
++            }
++        } catch (RuntimeException ignored) {
++            // Adapter may already be shutting down.
++        }
++        listener.onScanningChanged(false);
++    }
++
++    private boolean canScanNow() {
++        return prefs.isMasterEnabled()
++                && prefs.anyEcosystemEnabled()
++                && powerManager != null && powerManager.isInteractive()
++                && bluetoothAdapter != null && bluetoothAdapter.isEnabled()
++                && EarbudsUiHelper.hasBluetoothScan(context);
++    }
++
++    private void startNow() {
++        if (scanning || !canScanNow()) {
++            return;
++        }
++        BluetoothLeScanner scanner = bluetoothAdapter.getBluetoothLeScanner();
++        if (scanner == null) {
++            return;
++        }
++        List<ScanFilter> filters = buildFilters();
++        if (filters.isEmpty()) {
++            return;
++        }
++        ScanSettings settings = new ScanSettings.Builder()
++                .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
++                .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
++                .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
++                .build();
++        try {
++            scanner.startScan(filters, settings, scanCallback);
++            scanning = true;
++            lastStartElapsedMs = SystemClock.elapsedRealtime();
++            listener.onScanningChanged(true);
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Unable to start BLE scan", e);
++            scanning = false;
++            listener.onScanningChanged(false);
++        }
++    }
++
++    private List<ScanFilter> buildFilters() {
++        List<ScanFilter> filters = new ArrayList<>();
++        byte[] mask1 = new byte[] { (byte) 0xFF };
++        byte[] empty = new byte[0];
++        if (prefs.isAppleEnabled()) {
++            filters.add(new ScanFilter.Builder()
++                    .setManufacturerData(AppleAirPodsParser.MANUFACTURER_ID,
++                            new byte[] { AppleAirPodsParser.CONTINUITY_TYPE_PROXIMITY_PAIRING },
++                            mask1)
++                    .build());
++        }
++        if (prefs.isSamsungEnabled()) {
++            filters.add(new ScanFilter.Builder()
++                    .setManufacturerData(SamsungBudsParser.MANUFACTURER_ID,
++                            new byte[] { SamsungBudsParser.CONTINUITY_PREFIX }, mask1)
++                    .build());
++        }
++        if (prefs.isGoogleEnabled()) {
++            filters.add(new ScanFilter.Builder()
++                    .setServiceData(UUID_FAST_PAIR, empty, empty)
++                    .build());
++        }
++        if (prefs.isDomesticEnabled()) {
++            byte[] ver1 = new byte[] { 0x01 };
++            filters.add(new ScanFilter.Builder().setManufacturerData(
++                    DomesticEarbudsParser.XIAOMI_MANUFACTURER_ID, ver1, mask1).build());
++            filters.add(new ScanFilter.Builder().setManufacturerData(
++                    DomesticEarbudsParser.HUAWEI_MANUFACTURER_ID, ver1, mask1).build());
++            filters.add(new ScanFilter.Builder().setManufacturerData(
++                    DomesticEarbudsParser.OPPO_MANUFACTURER_ID, ver1, mask1).build());
++            filters.add(new ScanFilter.Builder().setManufacturerData(
++                    DomesticEarbudsParser.VIVO_MANUFACTURER_ID, ver1, mask1).build());
++            filters.add(new ScanFilter.Builder()
++                    .setServiceData(UUID_XIAOMI_FAST_CONNECT, empty, empty).build());
++            filters.add(new ScanFilter.Builder()
++                    .setServiceData(UUID_XIAOMI_MIBEACON, empty, empty).build());
++        }
++        return filters;
++    }
++
++    private void handleScanResult(ScanResult result) {
++        if (!prefs.isMasterEnabled() || result.getRssi() < prefs.getRssiThreshold()) {
++            return;
++        }
++        ScanRecord record = result.getScanRecord();
++        if (record == null) {
++            return;
++        }
++        String bleName = record.getDeviceName();
++        String addr = result.getDevice() != null ? result.getDevice().getAddress() : null;
++        EarbudsState parsed = parseRecord(record, bleName, addr, result.getRssi());
++        if (parsed != null) {
++            listener.onEarbudsAdvertisement(parsed);
++        }
++    }
++
++    private EarbudsState parseRecord(ScanRecord record, String bleName, String addr, int rssi) {
++        if (prefs.isAppleEnabled()) {
++            EarbudsState apple = AppleAirPodsParser.parseAdvertisement(
++                    record.getManufacturerSpecificData(AppleAirPodsParser.MANUFACTURER_ID), rssi);
++            if (apple != null) {
++                return apple;
++            }
++        }
++        if (prefs.isSamsungEnabled()) {
++            EarbudsState samsung = SamsungBudsParser.parseAdvertisement(
++                    record.getManufacturerSpecificData(SamsungBudsParser.MANUFACTURER_ID),
++                    bleName, rssi);
++            if (samsung != null) {
++                return samsung;
++            }
++        }
++        if (prefs.isGoogleEnabled()) {
++            EarbudsState google = GoogleFastPairParser.parseAdvertisement(
++                    record.getServiceData(UUID_FAST_PAIR), bleName, addr, rssi, false);
++            if (google != null) {
++                return google;
++            }
++        }
++        if (prefs.isDomesticEnabled()) {
++            return parseDomesticRecord(record, bleName, rssi);
++        }
++        return null;
++    }
++
++    private EarbudsState parseDomesticRecord(ScanRecord record, String bleName, int rssi) {
++        EarbudsState state = DomesticEarbudsParser.parseXiaomiManufacturer(
++                record.getManufacturerSpecificData(DomesticEarbudsParser.XIAOMI_MANUFACTURER_ID),
++                bleName, rssi);
++        if (state != null) {
++            return state;
++        }
++        state = DomesticEarbudsParser.parseXiaomiFastConnect(
++                record.getServiceData(UUID_XIAOMI_FAST_CONNECT), bleName, rssi);
++        if (state != null) {
++            return state;
++        }
++        state = DomesticEarbudsParser.parseMiBeacon(
++                record.getServiceData(UUID_XIAOMI_MIBEACON), bleName, rssi);
++        if (state != null) {
++            return state;
++        }
++        state = DomesticEarbudsParser.parseHuaweiManufacturer(
++                record.getManufacturerSpecificData(DomesticEarbudsParser.HUAWEI_MANUFACTURER_ID),
++                bleName, rssi);
++        if (state != null) {
++            return state;
++        }
++        state = DomesticEarbudsParser.parseOppoManufacturer(
++                record.getManufacturerSpecificData(DomesticEarbudsParser.OPPO_MANUFACTURER_ID),
++                bleName, rssi);
++        if (state != null) {
++            return state;
++        }
++        return DomesticEarbudsParser.parseVivoManufacturer(
++                record.getManufacturerSpecificData(DomesticEarbudsParser.VIVO_MANUFACTURER_ID),
++                bleName, rssi);
++    }
++}
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsBootReceiver.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsBootReceiver.java
+new file mode 100644
+index 0000000..dc9d53a
+--- /dev/null
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsBootReceiver.java
+@@ -0,0 +1,30 @@
++// SPDX-License-Identifier: Apache-2.0
++package org.lineageos.sagit.earbuds;
++
++import android.content.BroadcastReceiver;
++import android.content.Context;
++import android.content.Intent;
++import android.os.UserManager;
++
++/** Restarts EarbudsMonitorService on boot or package update when user has unlocked and enabled it. */
++public final class EarbudsBootReceiver extends BroadcastReceiver {
++    @Override
++    public void onReceive(Context context, Intent intent) {
++        if (context == null || intent == null) {
++            return;
++        }
++        String action = intent.getAction();
++        if (!Intent.ACTION_BOOT_COMPLETED.equals(action)
++                && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
++            return;
++        }
++        UserManager userManager = context.getSystemService(UserManager.class);
++        if (userManager != null && !userManager.isUserUnlocked()) {
++            return;
++        }
++        EarbudsPrefs prefs = new EarbudsPrefs(context);
++        if (prefs.isMasterEnabled()) {
++            EarbudsMonitorService.startOrSync(context);
++        }
++    }
++}
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsConnectionMatcher.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsConnectionMatcher.java
+new file mode 100644
+index 0000000..6ad44cf
+--- /dev/null
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsConnectionMatcher.java
+@@ -0,0 +1,102 @@
++// SPDX-License-Identifier: Apache-2.0
++package org.lineageos.sagit.earbuds;
++
++import android.bluetooth.BluetoothClass;
++import android.bluetooth.BluetoothDevice;
++import android.util.Log;
++
++import java.nio.charset.StandardCharsets;
++
++/**
++ * Extracts verified battery and untethered metadata from connected Android BluetoothDevice
++ * instances and routes them through the ecosystem matchers.
++ */
++final class EarbudsConnectionMatcher {
++    private static final String TAG = "SagitEarbudsConn";
++
++    private EarbudsConnectionMatcher() {}
++
++    static EarbudsState fromConnectedDevice(BluetoothDevice device) {
++        if (device == null) {
++            return null;
++        }
++        String addr;
++        String name;
++        int singleBattery;
++        boolean audioHeadsetClass;
++        int leftMeta;
++        int rightMeta;
++        int caseMeta;
++        boolean leftChg;
++        boolean rightChg;
++        boolean caseChg;
++        try {
++            addr = device.getAddress();
++            name = device.getName();
++            singleBattery = device.getBatteryLevel();
++            audioHeadsetClass = isAudioHeadset(device.getBluetoothClass());
++            leftMeta = readMetaBattery(device, BluetoothDevice.METADATA_UNTETHERED_LEFT_BATTERY);
++            rightMeta = readMetaBattery(device, BluetoothDevice.METADATA_UNTETHERED_RIGHT_BATTERY);
++            caseMeta = readMetaBattery(device, BluetoothDevice.METADATA_UNTETHERED_CASE_BATTERY);
++            leftChg = readMetaBool(device, BluetoothDevice.METADATA_UNTETHERED_LEFT_CHARGING);
++            rightChg = readMetaBool(device, BluetoothDevice.METADATA_UNTETHERED_RIGHT_CHARGING);
++            caseChg = readMetaBool(device, BluetoothDevice.METADATA_UNTETHERED_CASE_CHARGING);
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Unable to read BluetoothDevice telemetry", e);
++            return null;
++        }
++
++        EarbudsState apple = AppleAirPodsParser.parseConnected(addr, name, singleBattery);
++        if (apple != null) {
++            if (leftMeta >= 0 || rightMeta >= 0 || caseMeta >= 0) {
++                return new EarbudsState(
++                        apple.ecosystem, apple.source, apple.formFactor,
++                        apple.deviceKey, apple.modelName,
++                        leftMeta, rightMeta, caseMeta, singleBattery,
++                        leftChg, rightChg, caseChg, false, true, -1, 0);
++            }
++            return apple;
++        }
++        EarbudsState samsung = SamsungBudsParser.parseConnected(
++                addr, name, singleBattery, leftMeta, rightMeta, caseMeta,
++                leftChg, rightChg, caseChg);
++        if (samsung != null) {
++            return samsung;
++        }
++        EarbudsState google = GoogleFastPairParser.parseConnected(
++                addr, name, singleBattery, leftMeta, rightMeta, caseMeta,
++                leftChg, rightChg, caseChg);
++        if (google != null) {
++            return google;
++        }
++        return DomesticEarbudsParser.parseConnected(addr, name, audioHeadsetClass, singleBattery);
++    }
++
++    private static boolean isAudioHeadset(BluetoothClass btClass) {
++        if (btClass == null) {
++            return false;
++        }
++        int devClass = btClass.getDeviceClass();
++        return devClass == BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET
++                || devClass == BluetoothClass.Device.AUDIO_VIDEO_HEADPHONES;
++    }
++
++    private static int readMetaBattery(BluetoothDevice device, int key) {
++        byte[] raw = device.getMetadata(key);
++        if (raw == null || raw.length == 0) {
++            return EarbudsState.BATTERY_UNKNOWN;
++        }
++        try {
++            int val = Integer.parseInt(new String(raw, StandardCharsets.UTF_8).trim());
++            return EarbudsState.sanitizeBattery(val);
++        } catch (NumberFormatException e) {
++            return EarbudsState.BATTERY_UNKNOWN;
++        }
++    }
++
++    private static boolean readMetaBool(BluetoothDevice device, int key) {
++        byte[] raw = device.getMetadata(key);
++        return raw != null
++                && "true".equalsIgnoreCase(new String(raw, StandardCharsets.UTF_8).trim());
++    }
++}
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsMonitorService.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsMonitorService.java
+new file mode 100644
+index 0000000..568ccca
+--- /dev/null
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsMonitorService.java
+@@ -0,0 +1,279 @@
++// SPDX-License-Identifier: Apache-2.0
++package org.lineageos.sagit.earbuds;
++
++import android.app.Notification;
++import android.app.NotificationChannel;
++import android.app.NotificationManager;
++import android.app.PendingIntent;
++import android.app.Service;
++import android.bluetooth.BluetoothA2dp;
++import android.bluetooth.BluetoothAdapter;
++import android.bluetooth.BluetoothDevice;
++import android.bluetooth.BluetoothHeadset;
++import android.bluetooth.BluetoothManager;
++import android.bluetooth.BluetoothProfile;
++import android.content.BroadcastReceiver;
++import android.content.Context;
++import android.content.Intent;
++import android.content.IntentFilter;
++import android.content.pm.ServiceInfo;
++import android.os.IBinder;
++import android.os.PowerManager;
++import android.os.SystemClock;
++import android.util.Log;
++
++import java.util.Locale;
++
++/**
++ * Zero-standby-drain foreground service ({@code specialUse}) coordinating screen/Bluetooth state
++ * broadcasts, hardware-filtered BLE proximity scanning, Bluetooth connection events, cooldown
++ * deduplication, and the single active popup overlay.
++ */
++public final class EarbudsMonitorService extends Service implements EarbudsBleScanner.Listener {
++    private static final String TAG = "SagitEarbudsMonitor";
++    private static final String CHANNEL_ID = "sagit_earbuds_monitor";
++    private static final int NOTIFICATION_ID = 4201;
++
++    public static final String ACTION_SYNC = "org.lineageos.sagit.earbuds.ACTION_SYNC";
++
++    private final PopupDebounceTracker debounceTracker = new PopupDebounceTracker();
++
++    private EarbudsPrefs prefs;
++    private EarbudsPopupOverlay overlay;
++    private PowerManager powerManager;
++    private EarbudsBleScanner bleScanner;
++    private boolean receiverRegistered;
++
++    private final BroadcastReceiver systemReceiver = new BroadcastReceiver() {
++        @Override
++        public void onReceive(Context context, Intent intent) {
++            if (intent == null || intent.getAction() == null) {
++                return;
++            }
++            switch (intent.getAction()) {
++                case Intent.ACTION_SCREEN_OFF:
++                    bleScanner.stop();
++                    break;
++                case Intent.ACTION_SCREEN_ON:
++                case Intent.ACTION_USER_PRESENT:
++                    bleScanner.scheduleRefresh();
++                    break;
++                case BluetoothAdapter.ACTION_STATE_CHANGED:
++                    int btState = intent.getIntExtra(
++                            BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.STATE_OFF);
++                    if (btState == BluetoothAdapter.STATE_ON) {
++                        bleScanner.scheduleRefresh();
++                    } else {
++                        bleScanner.stop();
++                        debounceTracker.reset();
++                    }
++                    break;
++                case BluetoothDevice.ACTION_ACL_CONNECTED:
++                    handleConnectedDevice(
++                            intent.getParcelableExtra(
++                                    BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class),
++                            false);
++                    break;
++                case BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED:
++                case BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED:
++                    int profState = intent.getIntExtra(
++                            BluetoothProfile.EXTRA_STATE, BluetoothProfile.STATE_DISCONNECTED);
++                    BluetoothDevice dev = intent.getParcelableExtra(
++                            BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class);
++                    if (profState == BluetoothProfile.STATE_CONNECTED) {
++                        handleConnectedDevice(dev, false);
++                    } else if (profState == BluetoothProfile.STATE_DISCONNECTED) {
++                        handleDisconnectedDevice(dev);
++                    }
++                    break;
++                case BluetoothDevice.ACTION_ACL_DISCONNECTED:
++                    handleDisconnectedDevice(intent.getParcelableExtra(
++                            BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class));
++                    break;
++                case BluetoothDevice.ACTION_BATTERY_LEVEL_CHANGED:
++                    handleConnectedDevice(
++                            intent.getParcelableExtra(
++                                    BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class),
++                            true);
++                    break;
++                default:
++                    break;
++            }
++        }
++    };
++
++    public static void startOrSync(Context context) {
++        EarbudsPrefs prefs = new EarbudsPrefs(context);
++        Intent intent = new Intent(context, EarbudsMonitorService.class).setAction(ACTION_SYNC);
++        if (!prefs.isMasterEnabled()) {
++            context.stopService(intent);
++            return;
++        }
++        try {
++            context.startForegroundService(intent);
++        } catch (IllegalStateException | SecurityException e) {
++            Log.w(TAG, "Unable to start EarbudsMonitorService", e);
++        }
++    }
++
++    @Override
++    public IBinder onBind(Intent intent) {
++        return null;
++    }
++
++    @Override
++    public void onCreate() {
++        super.onCreate();
++        prefs = new EarbudsPrefs(this);
++        overlay = EarbudsPopupOverlay.getInstance(this);
++        powerManager = getSystemService(PowerManager.class);
++        BluetoothManager btMgr = getSystemService(BluetoothManager.class);
++        BluetoothAdapter adapter = btMgr != null ? btMgr.getAdapter() : null;
++        bleScanner = new EarbudsBleScanner(this, prefs, powerManager, adapter, this);
++        registerSystemReceiver();
++    }
++
++    @Override
++    public int onStartCommand(Intent intent, int flags, int startId) {
++        startForeground(
++                NOTIFICATION_ID,
++                buildNotification(false),
++                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
++        if (!prefs.isMasterEnabled()) {
++            stopSelf();
++            return START_NOT_STICKY;
++        }
++        bleScanner.stop();
++        bleScanner.scheduleRefresh();
++        return START_STICKY;
++    }
++
++    @Override
++    public void onDestroy() {
++        bleScanner.stop();
++        if (receiverRegistered) {
++            try {
++                unregisterReceiver(systemReceiver);
++            } catch (IllegalArgumentException ignored) {
++                // Receiver already unregistered.
++            }
++            receiverRegistered = false;
++        }
++        if (overlay != null && overlay.getCurrentState() != null
++                && overlay.getCurrentState().source != EarbudsState.Source.PREVIEW) {
++            overlay.dismiss();
++        }
++        super.onDestroy();
++    }
++
++    @Override
++    public void onEarbudsAdvertisement(EarbudsState state) {
++        dispatchState(state, false);
++    }
++
++    @Override
++    public void onScanningChanged(boolean scanning) {
++        NotificationManager nm = getSystemService(NotificationManager.class);
++        if (nm != null && EarbudsUiHelper.hasPostNotifications(this)) {
++            nm.notify(NOTIFICATION_ID, buildNotification(scanning));
++        }
++    }
++
++    private void registerSystemReceiver() {
++        if (receiverRegistered) {
++            return;
++        }
++        IntentFilter filter = new IntentFilter();
++        filter.addAction(Intent.ACTION_SCREEN_ON);
++        filter.addAction(Intent.ACTION_SCREEN_OFF);
++        filter.addAction(Intent.ACTION_USER_PRESENT);
++        filter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
++        filter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
++        filter.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
++        filter.addAction(BluetoothDevice.ACTION_BATTERY_LEVEL_CHANGED);
++        filter.addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED);
++        filter.addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED);
++        registerReceiver(systemReceiver, filter, Context.RECEIVER_EXPORTED);
++        receiverRegistered = true;
++    }
++
++    private void handleConnectedDevice(BluetoothDevice device, boolean batteryUpdateOnly) {
++        if (device == null || !prefs.isMasterEnabled()
++                || !EarbudsUiHelper.hasBluetoothConnect(this)) {
++            return;
++        }
++        if (powerManager == null || !powerManager.isInteractive()) {
++            return;
++        }
++        EarbudsState state = EarbudsConnectionMatcher.fromConnectedDevice(device);
++        if (state != null && prefs.isEcosystemEnabled(state.ecosystem)) {
++            dispatchState(state, batteryUpdateOnly);
++        }
++    }
++
++    private void handleDisconnectedDevice(BluetoothDevice device) {
++        if (device == null || !EarbudsUiHelper.hasBluetoothConnect(this)) {
++            return;
++        }
++        try {
++            String addr = device.getAddress();
++            if (addr != null && !addr.isEmpty()) {
++                String btKey = "bt:" + addr.toUpperCase(Locale.ROOT);
++                debounceTracker.onDisconnected(btKey);
++                if (overlay.isShowingDevice(btKey)) {
++                    overlay.dismiss();
++                }
++            }
++        } catch (RuntimeException ignored) {
++            // Ignore transient BT teardown errors.
++        }
++    }
++
++    private void dispatchState(EarbudsState state, boolean batteryUpdateOnly) {
++        EarbudsState current = overlay.getCurrentState();
++        if (batteryUpdateOnly) {
++            if (current != null && (overlay.isShowingDevice(state.deviceKey)
++                    || overlay.isShowingEcosystem(state.ecosystem))) {
++                overlay.showOrUpdate(current.mergeWith(state));
++            }
++            return;
++        }
++        long now = SystemClock.elapsedRealtime();
++        boolean sameDevice = overlay.isShowingDevice(state.deviceKey);
++        boolean sameEco = overlay.isShowingEcosystem(state.ecosystem);
++        PopupDebounceTracker.Decision decision = debounceTracker.evaluate(
++                state, now, prefs.getRssiThreshold(), sameDevice, sameEco);
++        if (decision == PopupDebounceTracker.Decision.SHOW_NEW) {
++            overlay.showOrUpdate(state);
++        } else if (decision == PopupDebounceTracker.Decision.UPDATE_VISIBLE && current != null) {
++            overlay.showOrUpdate(current.mergeWith(state));
++        } else if (decision == PopupDebounceTracker.Decision.DISMISS && sameDevice) {
++            overlay.dismiss();
++        }
++    }
++
++    private Notification buildNotification(boolean isScanning) {
++        NotificationManager nm = getSystemService(NotificationManager.class);
++        if (nm != null) {
++            NotificationChannel ch = new NotificationChannel(
++                    CHANNEL_ID,
++                    getString(R.string.notif_channel_name),
++                    NotificationManager.IMPORTANCE_MIN);
++            ch.setDescription(getString(R.string.notif_channel_desc));
++            ch.setShowBadge(false);
++            nm.createNotificationChannel(ch);
++        }
++        Intent open = new Intent(this, EarbudsSettingsActivity.class)
++                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++        PendingIntent pi = PendingIntent.getActivity(
++                this, 0, open, PendingIntent.FLAG_IMMUTABLE);
++        return new Notification.Builder(this, CHANNEL_ID)
++                .setSmallIcon(R.drawable.ic_earbuds)
++                .setContentTitle(getString(R.string.notif_title))
++                .setContentText(getString(isScanning
++                        ? R.string.notif_text_scanning : R.string.notif_text_idle))
++                .setContentIntent(pi)
++                .setOngoing(true)
++                .build();
++    }
++}
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsPopupOverlay.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsPopupOverlay.java
+new file mode 100644
+index 0000000..79a9d76
+--- /dev/null
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsPopupOverlay.java
+@@ -0,0 +1,309 @@
++// SPDX-License-Identifier: Apache-2.0
++package org.lineageos.sagit.earbuds;
++
++import android.content.Context;
++import android.graphics.Insets;
++import android.graphics.PixelFormat;
++import android.graphics.drawable.GradientDrawable;
++import android.os.Handler;
++import android.os.Looper;
++import android.util.Log;
++import android.view.ContextThemeWrapper;
++import android.view.Gravity;
++import android.view.LayoutInflater;
++import android.view.MotionEvent;
++import android.view.View;
++import android.view.WindowInsets;
++import android.view.WindowManager;
++import android.view.animation.DecelerateInterpolator;
++import android.widget.Button;
++import android.widget.ImageButton;
++import android.widget.ImageView;
++import android.widget.TextView;
++
++/**
++ * Native Material 3 bottom-sheet overlay displaying a single active earbuds battery card.
++ * Supports smooth live updates without stacking windows, tap-outside dismiss, and 10s auto-hide.
++ */
++public final class EarbudsPopupOverlay {
++    private static final String TAG = "SagitEarbudsPopup";
++    private static final long AUTO_DISMISS_MS = 10_000L;
++    private static final long ENTER_ANIM_MS = 220L;
++    private static final int LOW_BATTERY_THRESHOLD = 20;
++
++    private static EarbudsPopupOverlay instance;
++
++    private final Context appContext;
++    private final WindowManager windowManager;
++    private final Handler mainHandler = new Handler(Looper.getMainLooper());
++    private final Runnable autoDismissTask = this::dismissNow;
++
++    private volatile View rootView;
++    private View cardView;
++    private TextView ecoBadge;
++    private ImageView iconView;
++    private TextView modelNameView;
++    private TextView sourceSubtitleView;
++    private View triRow;
++    private TextView leftValue;
++    private ImageView leftBolt;
++    private TextView rightValue;
++    private ImageView rightBolt;
++    private TextView caseValue;
++    private ImageView caseBolt;
++    private View singleRow;
++    private TextView singleValue;
++    private ImageView singleBolt;
++    private TextView emptyNote;
++    private Button btSettingsButton;
++    private Button dismissButton;
++
++    private volatile EarbudsState currentState;
++
++    private EarbudsPopupOverlay(Context appContext) {
++        this.appContext = appContext;
++        this.windowManager = appContext.getSystemService(WindowManager.class);
++    }
++
++    public static synchronized EarbudsPopupOverlay getInstance(Context context) {
++        if (instance == null) {
++            instance = new EarbudsPopupOverlay(context.getApplicationContext());
++        }
++        return instance;
++    }
++
++    public boolean isShowing() {
++        return rootView != null && currentState != null;
++    }
++
++    public boolean isShowingDevice(String deviceKey) {
++        return isShowing() && deviceKey != null && deviceKey.equals(currentState.deviceKey);
++    }
++
++    public boolean isShowingEcosystem(EarbudsState.Ecosystem ecosystem) {
++        return isShowing() && ecosystem != null && ecosystem == currentState.ecosystem;
++    }
++
++    public EarbudsState getCurrentState() {
++        return currentState;
++    }
++
++    /** Shows a new popup card or smoothly updates the active card in place on the main thread. */
++    public boolean showOrUpdate(EarbudsState state) {
++        if (state == null || windowManager == null || !EarbudsUiHelper.canDrawOverlays(appContext)) {
++            return false;
++        }
++        if (Looper.myLooper() == Looper.getMainLooper()) {
++            return showOrUpdateOnMain(state);
++        }
++        mainHandler.post(() -> showOrUpdateOnMain(state));
++        return true;
++    }
++
++    public void dismiss() {
++        if (Looper.myLooper() == Looper.getMainLooper()) {
++            dismissNow();
++        } else {
++            mainHandler.post(this::dismissNow);
++        }
++    }
++
++    private boolean showOrUpdateOnMain(EarbudsState state) {
++        if (windowManager == null || !EarbudsUiHelper.canDrawOverlays(appContext)) {
++            return false;
++        }
++        boolean newlyAttached = false;
++        if (rootView == null) {
++            if (!attachWindow()) {
++                return false;
++            }
++            newlyAttached = true;
++        }
++        currentState = state;
++        bindState(state);
++        if (newlyAttached && cardView != null) {
++            float shiftPx = 44f * appContext.getResources().getDisplayMetrics().density;
++            cardView.setTranslationY(shiftPx);
++            cardView.setAlpha(0f);
++            cardView.animate()
++                    .translationY(0f)
++                    .alpha(1f)
++                    .setDuration(ENTER_ANIM_MS)
++                    .setInterpolator(new DecelerateInterpolator())
++                    .start();
++        }
++        mainHandler.removeCallbacks(autoDismissTask);
++        mainHandler.postDelayed(autoDismissTask, AUTO_DISMISS_MS);
++        return true;
++    }
++
++    private boolean attachWindow() {
++        Context themed = new ContextThemeWrapper(
++                appContext, android.R.style.Theme_DeviceDefault_DayNight);
++        View inflated = LayoutInflater.from(themed).inflate(R.layout.earbuds_popup_card, null);
++        float density = themed.getResources().getDisplayMetrics().density;
++        int baseHorizontal = Math.round(14f * density);
++        int baseTop = Math.round(8f * density);
++        int baseBottom = Math.round(18f * density);
++        inflated.setOnApplyWindowInsetsListener((view, insets) -> {
++            Insets nav = insets.getInsets(WindowInsets.Type.navigationBars());
++            view.setPadding(baseHorizontal, baseTop, baseHorizontal, baseBottom + nav.bottom);
++            return insets;
++        });
++        inflated.setOnTouchListener((v, event) -> {
++            if (event.getAction() == MotionEvent.ACTION_OUTSIDE) {
++                dismissNow();
++                return true;
++            }
++            return false;
++        });
++
++        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
++                WindowManager.LayoutParams.MATCH_PARENT,
++                WindowManager.LayoutParams.WRAP_CONTENT,
++                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
++                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
++                        | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
++                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
++                PixelFormat.TRANSLUCENT);
++        lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
++
++        try {
++            windowManager.addView(inflated, lp);
++        } catch (RuntimeException e) {
++            Log.w(TAG, "Failed to attach earbuds popup overlay", e);
++            return false;
++        }
++
++        rootView = inflated;
++        cardView = inflated.findViewById(R.id.popup_card);
++        ecoBadge = inflated.findViewById(R.id.popup_eco_badge);
++        iconView = inflated.findViewById(R.id.popup_icon);
++        modelNameView = inflated.findViewById(R.id.popup_model_name);
++        sourceSubtitleView = inflated.findViewById(R.id.popup_source_subtitle);
++        triRow = inflated.findViewById(R.id.battery_tri_row);
++        leftValue = inflated.findViewById(R.id.value_left);
++        leftBolt = inflated.findViewById(R.id.bolt_left);
++        rightValue = inflated.findViewById(R.id.value_right);
++        rightBolt = inflated.findViewById(R.id.bolt_right);
++        caseValue = inflated.findViewById(R.id.value_case);
++        caseBolt = inflated.findViewById(R.id.bolt_case);
++        singleRow = inflated.findViewById(R.id.battery_single_row);
++        singleValue = inflated.findViewById(R.id.value_single);
++        singleBolt = inflated.findViewById(R.id.bolt_single);
++        emptyNote = inflated.findViewById(R.id.battery_empty_note);
++        btSettingsButton = inflated.findViewById(R.id.btn_popup_bt_settings);
++        dismissButton = inflated.findViewById(R.id.btn_popup_dismiss);
++
++        ImageButton closeBtn = inflated.findViewById(R.id.btn_popup_close);
++        closeBtn.setOnClickListener(v -> dismissNow());
++        dismissButton.setOnClickListener(v -> dismissNow());
++        btSettingsButton.setOnClickListener(v -> {
++            dismissNow();
++            EarbudsUiHelper.openBluetoothSettings(appContext);
++        });
++        EarbudsUiHelper.styleChip(btSettingsButton, true);
++        EarbudsUiHelper.styleChip(dismissButton, false);
++        return true;
++    }
++
++    private void bindState(EarbudsState state) {
++        Context ctx = rootView.getContext();
++        int badgeTextRes;
++        int badgeBgRes;
++        int badgeFgRes;
++        switch (state.ecosystem) {
++            case APPLE:
++                badgeTextRes = R.string.badge_apple;
++                badgeBgRes = R.color.eco_apple_bg;
++                badgeFgRes = R.color.eco_apple_fg;
++                break;
++            case SAMSUNG:
++                badgeTextRes = R.string.badge_samsung;
++                badgeBgRes = R.color.eco_samsung_bg;
++                badgeFgRes = R.color.eco_samsung_fg;
++                break;
++            case GOOGLE:
++                badgeTextRes = R.string.badge_google;
++                badgeBgRes = R.color.eco_google_bg;
++                badgeFgRes = R.color.eco_google_fg;
++                break;
++            default:
++                badgeTextRes = R.string.badge_domestic;
++                badgeBgRes = R.color.eco_domestic_bg;
++                badgeFgRes = R.color.eco_domestic_fg;
++                break;
++        }
++        ecoBadge.setText(badgeTextRes);
++        int fgColor = ctx.getColor(badgeFgRes);
++        ecoBadge.setTextColor(fgColor);
++        GradientDrawable pill = new GradientDrawable();
++        pill.setCornerRadius(12f * ctx.getResources().getDisplayMetrics().density);
++        pill.setColor(ctx.getColor(badgeBgRes));
++        ecoBadge.setBackground(pill);
++
++        iconView.setImageResource(state.formFactor == EarbudsState.FormFactor.HEADPHONES
++                ? R.drawable.ic_headphones : R.drawable.ic_earbuds);
++        iconView.setColorFilter(fgColor);
++
++        modelNameView.setText(state.modelName);
++        if (state.source == EarbudsState.Source.PREVIEW) {
++            sourceSubtitleView.setText(R.string.source_preview);
++        } else if (state.source == EarbudsState.Source.BLE_ADVERTISEMENT) {
++            sourceSubtitleView.setText(R.string.source_proximity);
++        } else {
++            sourceSubtitleView.setText(R.string.source_connected);
++        }
++
++        if (state.hasDetailedBattery()) {
++            triRow.setVisibility(View.VISIBLE);
++            singleRow.setVisibility(View.GONE);
++            emptyNote.setVisibility(View.GONE);
++            bindBatterySlot(ctx, leftValue, leftBolt, state.leftBattery, state.leftCharging);
++            bindBatterySlot(ctx, rightValue, rightBolt, state.rightBattery, state.rightCharging);
++            bindBatterySlot(ctx, caseValue, caseBolt, state.caseBattery, state.caseCharging);
++        } else if (state.singleBattery >= 0) {
++            triRow.setVisibility(View.GONE);
++            singleRow.setVisibility(View.VISIBLE);
++            emptyNote.setVisibility(View.GONE);
++            bindBatterySlot(ctx, singleValue, singleBolt, state.singleBattery, state.singleCharging);
++        } else {
++            triRow.setVisibility(View.GONE);
++            singleRow.setVisibility(View.GONE);
++            emptyNote.setVisibility(View.VISIBLE);
++        }
++    }
++
++    private static void bindBatterySlot(
++            Context ctx, TextView valueView, ImageView boltView, int level, boolean charging) {
++        if (level < 0) {
++            valueView.setText(R.string.battery_unknown);
++            valueView.setTextColor(ctx.getColor(R.color.text_secondary));
++            boltView.setVisibility(View.GONE);
++            return;
++        }
++        valueView.setText(ctx.getString(R.string.battery_percent, level));
++        if (charging) {
++            valueView.setTextColor(ctx.getColor(R.color.battery_charging));
++        } else if (level <= LOW_BATTERY_THRESHOLD) {
++            valueView.setTextColor(ctx.getColor(R.color.battery_low));
++        } else {
++            valueView.setTextColor(ctx.getColor(R.color.text_primary));
++        }
++        boltView.setVisibility(charging ? View.VISIBLE : View.GONE);
++    }
++
++    private void dismissNow() {
++        mainHandler.removeCallbacks(autoDismissTask);
++        if (rootView != null && windowManager != null) {
++            try {
++                windowManager.removeViewImmediate(rootView);
++            } catch (RuntimeException ignored) {
++                // View was already detached.
++            }
++        }
++        rootView = null;
++        cardView = null;
++        currentState = null;
++    }
++}
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsPrefs.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsPrefs.java
+new file mode 100644
+index 0000000..0da34b4
+--- /dev/null
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsPrefs.java
+@@ -0,0 +1,119 @@
++// SPDX-License-Identifier: Apache-2.0
++package org.lineageos.sagit.earbuds;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++
++/** Persistent user preferences for multi-ecosystem Bluetooth earbuds popups. */
++public final class EarbudsPrefs {
++    private static final String PREFS_NAME = "sagit_earbuds_prefs";
++
++    private static final String KEY_MASTER = "master_enabled";
++    private static final String KEY_APPLE = "eco_apple";
++    private static final String KEY_SAMSUNG = "eco_samsung";
++    private static final String KEY_GOOGLE = "eco_google";
++    private static final String KEY_DOMESTIC = "eco_domestic";
++    private static final String KEY_RSSI = "rssi_threshold_dbm";
++    private static final String KEY_PREVIEW_INDEX = "preview_index";
++
++    public static final int RSSI_NEAR = -62;
++    public static final int RSSI_NORMAL = -70;
++    public static final int RSSI_FAR = -78;
++
++    private final SharedPreferences prefs;
++
++    public EarbudsPrefs(Context context) {
++        this.prefs = context.getApplicationContext()
++                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
++    }
++
++    public boolean isMasterEnabled() {
++        return prefs.getBoolean(KEY_MASTER, true);
++    }
++
++    public void setMasterEnabled(boolean enabled) {
++        prefs.edit().putBoolean(KEY_MASTER, enabled).apply();
++    }
++
++    public boolean isAppleEnabled() {
++        return prefs.getBoolean(KEY_APPLE, true);
++    }
++
++    public void setAppleEnabled(boolean enabled) {
++        prefs.edit().putBoolean(KEY_APPLE, enabled).apply();
++    }
++
++    public boolean isSamsungEnabled() {
++        return prefs.getBoolean(KEY_SAMSUNG, true);
++    }
++
++    public void setSamsungEnabled(boolean enabled) {
++        prefs.edit().putBoolean(KEY_SAMSUNG, enabled).apply();
++    }
++
++    public boolean isGoogleEnabled() {
++        return prefs.getBoolean(KEY_GOOGLE, true);
++    }
++
++    public void setGoogleEnabled(boolean enabled) {
++        prefs.edit().putBoolean(KEY_GOOGLE, enabled).apply();
++    }
++
++    public boolean isDomesticEnabled() {
++        return prefs.getBoolean(KEY_DOMESTIC, true);
++    }
++
++    public void setDomesticEnabled(boolean enabled) {
++        prefs.edit().putBoolean(KEY_DOMESTIC, enabled).apply();
++    }
++
++    public boolean isEcosystemEnabled(EarbudsState.Ecosystem ecosystem) {
++        if (ecosystem == null) {
++            return false;
++        }
++        switch (ecosystem) {
++            case APPLE:
++                return isAppleEnabled();
++            case SAMSUNG:
++                return isSamsungEnabled();
++            case GOOGLE:
++                return isGoogleEnabled();
++            case DOMESTIC:
++                return isDomesticEnabled();
++            default:
++                return false;
++        }
++    }
++
++    public boolean anyEcosystemEnabled() {
++        return isAppleEnabled()
++                || isSamsungEnabled()
++                || isGoogleEnabled()
++                || isDomesticEnabled();
++    }
++
++    public int getRssiThreshold() {
++        return sanitizeRssi(prefs.getInt(KEY_RSSI, RSSI_NORMAL));
++    }
++
++    public void setRssiThreshold(int dbm) {
++        prefs.edit().putInt(KEY_RSSI, sanitizeRssi(dbm)).apply();
++    }
++
++    public static int sanitizeRssi(int dbm) {
++        if (dbm == RSSI_NEAR || dbm == RSSI_NORMAL || dbm == RSSI_FAR) {
++            return dbm;
++        }
++        return RSSI_NORMAL;
++    }
++
++    public int nextPreviewIndex(int count) {
++        if (count <= 0) {
++            return 0;
++        }
++        int current = prefs.getInt(KEY_PREVIEW_INDEX, 0);
++        int normalized = Math.floorMod(current, count);
++        prefs.edit().putInt(KEY_PREVIEW_INDEX, (normalized + 1) % count).apply();
++        return normalized;
++    }
++}
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsSettingsActivity.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsSettingsActivity.java
+new file mode 100644
+index 0000000..eddda74
+--- /dev/null
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsSettingsActivity.java
+@@ -0,0 +1,227 @@
++// SPDX-License-Identifier: Apache-2.0
++package org.lineageos.sagit.earbuds;
++
++import android.app.ActionBar;
++import android.app.Activity;
++import android.os.Bundle;
++import android.view.MenuItem;
++import android.view.View;
++import android.widget.Button;
++import android.widget.Switch;
++import android.widget.TextView;
++import android.widget.Toast;
++
++/**
++ * Settings screen injected under Settings -> Connected devices (category.ia.connect).
++ * Controls master switch, 4 ecosystem toggles, RSSI sensitivity, permissions, and live preview.
++ */
++public final class EarbudsSettingsActivity extends Activity {
++    private static final int REQ_RUNTIME_PERMISSIONS = 4201;
++
++    private EarbudsPrefs prefs;
++    private View permissionBanner;
++    private TextView permissionBannerDesc;
++    private Button grantPermissionsBtn;
++    private Switch masterSwitch;
++    private Switch appleSwitch;
++    private Switch samsungSwitch;
++    private Switch googleSwitch;
++    private Switch domesticSwitch;
++    private View ecosystemsCard;
++    private View rssiCard;
++    private Button chipNear;
++    private Button chipNormal;
++    private Button chipFar;
++    private Button previewButton;
++    private boolean binding;
++
++    @Override
++    protected void onCreate(Bundle savedInstanceState) {
++        super.onCreate(savedInstanceState);
++        setContentView(R.layout.activity_earbuds_settings);
++        ActionBar actionBar = getActionBar();
++        if (actionBar != null) {
++            actionBar.setDisplayHomeAsUpEnabled(true);
++            actionBar.setTitle(R.string.earbuds_title);
++        }
++        EarbudsUiHelper.applySystemBarInsets(findViewById(R.id.root_scroll));
++
++        prefs = new EarbudsPrefs(this);
++        bindViews();
++        wireListeners();
++        refreshUi();
++    }
++
++    @Override
++    protected void onResume() {
++        super.onResume();
++        refreshUi();
++        if (prefs.isMasterEnabled()) {
++            EarbudsMonitorService.startOrSync(this);
++        }
++    }
++
++    @Override
++    public boolean onOptionsItemSelected(MenuItem item) {
++        if (item.getItemId() == android.R.id.home) {
++            finish();
++            return true;
++        }
++        return super.onOptionsItemSelected(item);
++    }
++
++    @Override
++    public void onRequestPermissionsResult(
++            int requestCode, String[] permissions, int[] grantResults) {
++        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
++        if (requestCode == REQ_RUNTIME_PERMISSIONS) {
++            refreshUi();
++            if (prefs.isMasterEnabled()) {
++                EarbudsMonitorService.startOrSync(this);
++            }
++        }
++    }
++
++    private void bindViews() {
++        permissionBanner = findViewById(R.id.permission_banner);
++        permissionBannerDesc = findViewById(R.id.permission_banner_desc);
++        grantPermissionsBtn = findViewById(R.id.btn_grant_permissions);
++        masterSwitch = findViewById(R.id.switch_master);
++        appleSwitch = findViewById(R.id.switch_apple);
++        samsungSwitch = findViewById(R.id.switch_samsung);
++        googleSwitch = findViewById(R.id.switch_google);
++        domesticSwitch = findViewById(R.id.switch_domestic);
++        ecosystemsCard = findViewById(R.id.card_ecosystems);
++        rssiCard = findViewById(R.id.card_rssi);
++        chipNear = findViewById(R.id.chip_rssi_near);
++        chipNormal = findViewById(R.id.chip_rssi_normal);
++        chipFar = findViewById(R.id.chip_rssi_far);
++        previewButton = findViewById(R.id.btn_preview_popup);
++    }
++
++    private void wireListeners() {
++        grantPermissionsBtn.setOnClickListener(v -> {
++            String[] missing = EarbudsUiHelper.missingRuntimePermissions(this);
++            if (missing.length > 0) {
++                requestPermissions(missing, REQ_RUNTIME_PERMISSIONS);
++            } else if (!EarbudsUiHelper.canDrawOverlays(this)) {
++                EarbudsUiHelper.openOverlayPermissionSettings(this);
++            }
++        });
++
++        masterSwitch.setOnCheckedChangeListener((btn, checked) -> {
++            if (binding) {
++                return;
++            }
++            prefs.setMasterEnabled(checked);
++            refreshEnabledStates();
++            EarbudsMonitorService.startOrSync(this);
++        });
++
++        appleSwitch.setOnCheckedChangeListener((btn, checked) -> {
++            if (!binding) {
++                prefs.setAppleEnabled(checked);
++                EarbudsMonitorService.startOrSync(this);
++            }
++        });
++        samsungSwitch.setOnCheckedChangeListener((btn, checked) -> {
++            if (!binding) {
++                prefs.setSamsungEnabled(checked);
++                EarbudsMonitorService.startOrSync(this);
++            }
++        });
++        googleSwitch.setOnCheckedChangeListener((btn, checked) -> {
++            if (!binding) {
++                prefs.setGoogleEnabled(checked);
++                EarbudsMonitorService.startOrSync(this);
++            }
++        });
++        domesticSwitch.setOnCheckedChangeListener((btn, checked) -> {
++            if (!binding) {
++                prefs.setDomesticEnabled(checked);
++                EarbudsMonitorService.startOrSync(this);
++            }
++        });
++
++        chipNear.setOnClickListener(v -> selectRssi(EarbudsPrefs.RSSI_NEAR));
++        chipNormal.setOnClickListener(v -> selectRssi(EarbudsPrefs.RSSI_NORMAL));
++        chipFar.setOnClickListener(v -> selectRssi(EarbudsPrefs.RSSI_FAR));
++        previewButton.setOnClickListener(v -> showNextPreview());
++    }
++
++    private void selectRssi(int dbm) {
++        prefs.setRssiThreshold(dbm);
++        refreshRssiChips();
++        EarbudsMonitorService.startOrSync(this);
++    }
++
++    private void showNextPreview() {
++        if (!EarbudsUiHelper.canDrawOverlays(this)) {
++            Toast.makeText(this, R.string.overlay_unavailable, Toast.LENGTH_SHORT).show();
++            EarbudsUiHelper.openOverlayPermissionSettings(this);
++            return;
++        }
++        EarbudsState[] samples = EarbudsState.previewSamples();
++        int idx = prefs.nextPreviewIndex(samples.length);
++        EarbudsState sample = samples[idx];
++        boolean shown = EarbudsPopupOverlay.getInstance(this).showOrUpdate(sample);
++        if (shown) {
++            Toast.makeText(this, getString(R.string.preview_toast, sample.modelName),
++                    Toast.LENGTH_SHORT).show();
++        } else {
++            Toast.makeText(this, R.string.overlay_unavailable, Toast.LENGTH_SHORT).show();
++        }
++    }
++
++    private void refreshUi() {
++        binding = true;
++        masterSwitch.setChecked(prefs.isMasterEnabled());
++        appleSwitch.setChecked(prefs.isAppleEnabled());
++        samsungSwitch.setChecked(prefs.isSamsungEnabled());
++        googleSwitch.setChecked(prefs.isGoogleEnabled());
++        domesticSwitch.setChecked(prefs.isDomesticEnabled());
++        binding = false;
++
++        refreshEnabledStates();
++        refreshRssiChips();
++        refreshPermissionBanner();
++        EarbudsUiHelper.styleChip(previewButton, true);
++        EarbudsUiHelper.styleChip(grantPermissionsBtn, true);
++    }
++
++    private void refreshEnabledStates() {
++        boolean enabled = prefs.isMasterEnabled();
++        appleSwitch.setEnabled(enabled);
++        samsungSwitch.setEnabled(enabled);
++        googleSwitch.setEnabled(enabled);
++        domesticSwitch.setEnabled(enabled);
++        chipNear.setEnabled(enabled);
++        chipNormal.setEnabled(enabled);
++        chipFar.setEnabled(enabled);
++        ecosystemsCard.setAlpha(enabled ? 1.0f : 0.52f);
++        rssiCard.setAlpha(enabled ? 1.0f : 0.52f);
++    }
++
++    private void refreshRssiChips() {
++        int current = prefs.getRssiThreshold();
++        EarbudsUiHelper.styleChip(chipNear, current == EarbudsPrefs.RSSI_NEAR);
++        EarbudsUiHelper.styleChip(chipNormal, current == EarbudsPrefs.RSSI_NORMAL);
++        EarbudsUiHelper.styleChip(chipFar, current == EarbudsPrefs.RSSI_FAR);
++    }
++
++    private void refreshPermissionBanner() {
++        String[] missing = EarbudsUiHelper.missingRuntimePermissions(this);
++        boolean overlayOk = EarbudsUiHelper.canDrawOverlays(this);
++        if (missing.length > 0) {
++            permissionBanner.setVisibility(View.VISIBLE);
++            permissionBannerDesc.setText(R.string.perm_banner_desc);
++            grantPermissionsBtn.setText(R.string.perm_banner_action);
++        } else if (!overlayOk) {
++            permissionBanner.setVisibility(View.VISIBLE);
++            permissionBannerDesc.setText(R.string.overlay_unavailable);
++            grantPermissionsBtn.setText(R.string.perm_overlay_action);
++        } else {
++            permissionBanner.setVisibility(View.GONE);
++        }
++    }
++}
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsState.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsState.java
+new file mode 100644
+index 0000000..9a1a88e
+--- /dev/null
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsState.java
+@@ -0,0 +1,179 @@
++// SPDX-License-Identifier: Apache-2.0
++package org.lineageos.sagit.earbuds;
++
++import java.util.Objects;
++
++/**
++ * Immutable representation of an earbud proximity advertisement, Bluetooth connection event,
++ * or settings preview sample. Pure Java with no Android framework dependencies.
++ */
++public final class EarbudsState {
++    public static final int BATTERY_UNKNOWN = -1;
++
++    public enum Ecosystem {
++        APPLE,
++        SAMSUNG,
++        GOOGLE,
++        DOMESTIC
++    }
++
++    public enum Source {
++        BLE_ADVERTISEMENT,
++        BLUETOOTH_CONNECTION,
++        PREVIEW
++    }
++
++    public enum FormFactor {
++        TWS_BUDS,
++        HEADPHONES
++    }
++
++    public final Ecosystem ecosystem;
++    public final Source source;
++    public final FormFactor formFactor;
++    public final String deviceKey;
++    public final String modelName;
++    public final int leftBattery;
++    public final int rightBattery;
++    public final int caseBattery;
++    public final int singleBattery;
++    public final boolean leftCharging;
++    public final boolean rightCharging;
++    public final boolean caseCharging;
++    public final boolean singleCharging;
++    public final boolean lidOpen;
++    public final int lidCounter;
++    public final int rssi;
++
++    public EarbudsState(
++            Ecosystem ecosystem,
++            Source source,
++            FormFactor formFactor,
++            String deviceKey,
++            String modelName,
++            int leftBattery,
++            int rightBattery,
++            int caseBattery,
++            int singleBattery,
++            boolean leftCharging,
++            boolean rightCharging,
++            boolean caseCharging,
++            boolean singleCharging,
++            boolean lidOpen,
++            int lidCounter,
++            int rssi) {
++        this.ecosystem = Objects.requireNonNull(ecosystem, "ecosystem");
++        this.source = Objects.requireNonNull(source, "source");
++        this.formFactor = Objects.requireNonNull(formFactor, "formFactor");
++        this.deviceKey = Objects.requireNonNull(deviceKey, "deviceKey");
++        this.modelName = Objects.requireNonNull(modelName, "modelName");
++        this.leftBattery = sanitizeBattery(leftBattery);
++        this.rightBattery = sanitizeBattery(rightBattery);
++        this.caseBattery = sanitizeBattery(caseBattery);
++        this.singleBattery = sanitizeBattery(singleBattery);
++        this.leftCharging = this.leftBattery >= 0 && leftCharging;
++        this.rightCharging = this.rightBattery >= 0 && rightCharging;
++        this.caseCharging = this.caseBattery >= 0 && caseCharging;
++        this.singleCharging = this.singleBattery >= 0 && singleCharging;
++        this.lidOpen = lidOpen;
++        this.lidCounter = lidCounter;
++        this.rssi = rssi;
++    }
++
++    public static int sanitizeBattery(int level) {
++        return (level >= 0 && level <= 100) ? level : BATTERY_UNKNOWN;
++    }
++
++    public boolean hasDetailedBattery() {
++        return leftBattery >= 0 || rightBattery >= 0 || caseBattery >= 0;
++    }
++
++    public boolean hasAnyBattery() {
++        return hasDetailedBattery() || singleBattery >= 0;
++    }
++
++    public boolean isSignificantBatteryChange(EarbudsState previous) {
++        if (previous == null) {
++            return true;
++        }
++        if (leftCharging != previous.leftCharging
++                || rightCharging != previous.rightCharging
++                || caseCharging != previous.caseCharging
++                || singleCharging != previous.singleCharging) {
++            return true;
++        }
++        return batteryChanged(leftBattery, previous.leftBattery)
++                || batteryChanged(rightBattery, previous.rightBattery)
++                || batteryChanged(caseBattery, previous.caseBattery)
++                || batteryChanged(singleBattery, previous.singleBattery);
++    }
++
++    private static boolean batteryChanged(int current, int previous) {
++        if ((current < 0) != (previous < 0)) {
++            return true;
++        }
++        return current >= 0 && Math.abs(current - previous) >= 5;
++    }
++
++    /**
++     * Merges fresher telemetry into an already visible card without discarding known values
++     * or fabricating missing L/R/Case slots.
++     */
++    public EarbudsState mergeWith(EarbudsState incoming) {
++        if (incoming == null) {
++            return this;
++        }
++        String mergedName = !incoming.modelName.isEmpty() ? incoming.modelName : modelName;
++        int mergedLeft = incoming.leftBattery >= 0 ? incoming.leftBattery : leftBattery;
++        int mergedRight = incoming.rightBattery >= 0 ? incoming.rightBattery : rightBattery;
++        int mergedCase = incoming.caseBattery >= 0 ? incoming.caseBattery : caseBattery;
++        int mergedSingle = incoming.singleBattery >= 0 ? incoming.singleBattery : singleBattery;
++        boolean mergedLeftChg = incoming.leftBattery >= 0 ? incoming.leftCharging : leftCharging;
++        boolean mergedRightChg = incoming.rightBattery >= 0 ? incoming.rightCharging : rightCharging;
++        boolean mergedCaseChg = incoming.caseBattery >= 0 ? incoming.caseCharging : caseCharging;
++        boolean mergedSingleChg = incoming.singleBattery >= 0
++                ? incoming.singleCharging : singleCharging;
++        return new EarbudsState(
++                ecosystem,
++                incoming.source,
++                incoming.formFactor,
++                deviceKey,
++                mergedName,
++                mergedLeft,
++                mergedRight,
++                mergedCase,
++                mergedSingle,
++                mergedLeftChg,
++                mergedRightChg,
++                mergedCaseChg,
++                mergedSingleChg,
++                incoming.lidOpen,
++                incoming.lidCounter >= 0 ? incoming.lidCounter : lidCounter,
++                incoming.rssi != 0 ? incoming.rssi : rssi);
++    }
++
++    public static EarbudsState[] previewSamples() {
++        return new EarbudsState[] {
++            new EarbudsState(
++                    Ecosystem.APPLE, Source.PREVIEW, FormFactor.TWS_BUDS,
++                    "preview:apple", "AirPods Pro 2 (USB-C)",
++                    90, 90, 70, BATTERY_UNKNOWN,
++                    false, false, true, false, true, 1, -54),
++            new EarbudsState(
++                    Ecosystem.SAMSUNG, Source.PREVIEW, FormFactor.TWS_BUDS,
++                    "preview:samsung", "Galaxy Buds2 Pro",
++                    85, 80, 62, BATTERY_UNKNOWN,
++                    false, false, false, false, true, -1, -58),
++            new EarbudsState(
++                    Ecosystem.GOOGLE, Source.PREVIEW, FormFactor.TWS_BUDS,
++                    "preview:google", "Pixel Buds Pro 2",
++                    94, 92, 78, BATTERY_UNKNOWN,
++                    false, false, true, false, true, -1, -56),
++            new EarbudsState(
++                    Ecosystem.DOMESTIC, Source.PREVIEW, FormFactor.TWS_BUDS,
++                    "preview:domestic", "Xiaomi Buds 4 Pro",
++                    BATTERY_UNKNOWN, BATTERY_UNKNOWN, BATTERY_UNKNOWN, 88,
++                    false, false, false, false, true, -1, 0),
++        };
++    }
++}
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsUiHelper.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsUiHelper.java
+new file mode 100644
+index 0000000..e0f6bc1
+--- /dev/null
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsUiHelper.java
+@@ -0,0 +1,128 @@
++// SPDX-License-Identifier: Apache-2.0
++package org.lineageos.sagit.earbuds;
++
++import android.Manifest;
++import android.app.Activity;
++import android.content.ActivityNotFoundException;
++import android.content.Context;
++import android.content.Intent;
++import android.content.pm.PackageManager;
++import android.content.res.Configuration;
++import android.graphics.Insets;
++import android.graphics.drawable.GradientDrawable;
++import android.net.Uri;
++import android.provider.Settings;
++import android.view.View;
++import android.view.Window;
++import android.view.WindowInsets;
++import android.view.WindowInsetsController;
++import android.widget.Button;
++
++import java.util.ArrayList;
++import java.util.List;
++
++/** Shared insets, light/dark status bar contrast, chip styling, and permission helpers. */
++public final class EarbudsUiHelper {
++    private EarbudsUiHelper() {}
++
++    public static void applySystemBarInsets(View root) {
++        applyLightSystemBars(root);
++        root.setOnApplyWindowInsetsListener((view, insets) -> {
++            applyLightSystemBars(view);
++            Insets bars = insets.getInsets(
++                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
++            view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
++            return insets;
++        });
++    }
++
++    public static void applyLightSystemBars(View view) {
++        if (view == null) {
++            return;
++        }
++        boolean isNight = (view.getResources().getConfiguration().uiMode
++                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
++        int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
++                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
++        int appearance = isNight ? 0 : mask;
++        WindowInsetsController controller = view.getWindowInsetsController();
++        if (controller == null && view.getContext() instanceof Activity) {
++            Window window = ((Activity) view.getContext()).getWindow();
++            if (window != null) {
++                window.getDecorView();
++                controller = window.getInsetsController();
++            }
++        }
++        if (controller != null) {
++            controller.setSystemBarsAppearance(appearance, mask);
++        }
++    }
++
++    public static void styleChip(Button button, boolean selected) {
++        Context ctx = button.getContext();
++        float density = ctx.getResources().getDisplayMetrics().density;
++        GradientDrawable bg = new GradientDrawable();
++        bg.setCornerRadius(12f * density);
++        bg.setColor(ctx.getColor(selected ? R.color.chip_selected_bg : R.color.chip_idle_bg));
++        bg.setStroke(Math.max(1, Math.round(density)),
++                ctx.getColor(selected ? R.color.chip_selected_stroke : R.color.chip_idle_stroke));
++        button.setBackground(bg);
++        button.setTextColor(ctx.getColor(
++                selected ? R.color.chip_selected_fg : R.color.chip_idle_fg));
++    }
++
++    public static boolean hasBluetoothScan(Context context) {
++        return context.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN)
++                == PackageManager.PERMISSION_GRANTED;
++    }
++
++    public static boolean hasBluetoothConnect(Context context) {
++        return context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
++                == PackageManager.PERMISSION_GRANTED;
++    }
++
++    public static boolean hasPostNotifications(Context context) {
++        return context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
++                == PackageManager.PERMISSION_GRANTED;
++    }
++
++    public static String[] missingRuntimePermissions(Context context) {
++        List<String> missing = new ArrayList<>();
++        if (!hasBluetoothScan(context)) {
++            missing.add(Manifest.permission.BLUETOOTH_SCAN);
++        }
++        if (!hasBluetoothConnect(context)) {
++            missing.add(Manifest.permission.BLUETOOTH_CONNECT);
++        }
++        if (!hasPostNotifications(context)) {
++            missing.add(Manifest.permission.POST_NOTIFICATIONS);
++        }
++        return missing.toArray(new String[0]);
++    }
++
++    public static boolean canDrawOverlays(Context context) {
++        return Settings.canDrawOverlays(context);
++    }
++
++    public static void openBluetoothSettings(Context context) {
++        Intent intent = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
++                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++        try {
++            context.startActivity(intent);
++        } catch (ActivityNotFoundException | SecurityException ignored) {
++            // No Bluetooth settings target available on this build.
++        }
++    }
++
++    public static void openOverlayPermissionSettings(Context context) {
++        Intent intent = new Intent(
++                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
++                Uri.parse("package:" + context.getPackageName()))
++                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++        try {
++            context.startActivity(intent);
++        } catch (ActivityNotFoundException | SecurityException ignored) {
++            // Fall back silently if Settings target is unavailable.
++        }
++    }
++}
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/GoogleFastPairParser.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/GoogleFastPairParser.java
+new file mode 100644
+index 0000000..c2fe327
+--- /dev/null
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/GoogleFastPairParser.java
+@@ -0,0 +1,279 @@
++// SPDX-License-Identifier: Apache-2.0
++package org.lineageos.sagit.earbuds;
++
++import java.util.Collections;
++import java.util.HashMap;
++import java.util.Locale;
++import java.util.Map;
++
++/**
++ * Pure Google Fast Pair Service (GFPS, Service Data UUID 0xFE2C) parser and BT metadata matcher.
++ * Parses Account Key Filter + Battery Notification LTV frames (type 0x03 show UI, 0x04 hide UI)
++ * without interfering with GMS initial pairing popups.
++ */
++public final class GoogleFastPairParser {
++    public static final String SERVICE_UUID = "0000FE2C-0000-1000-8000-00805F9B34FB";
++
++    private static final int LTV_ACCOUNT_KEY_SHOW_UI = 0x00;
++    private static final int LTV_ACCOUNT_KEY_HIDE_UI = 0x02;
++    private static final int LTV_BATTERY_SHOW_UI = 0x03;
++    private static final int LTV_BATTERY_HIDE_UI = 0x04;
++    private static final int BATTERY_UNKNOWN_VAL = 0x7F;
++    private static final int INVALID_BATTERY = -2;
++
++    private static final class ModelSpec {
++        final String name;
++        final EarbudsState.FormFactor formFactor;
++
++        ModelSpec(String name, EarbudsState.FormFactor formFactor) {
++            this.name = name;
++            this.formFactor = formFactor;
++        }
++    }
++
++    private static final Map<Integer, ModelSpec> MODELS = buildModelMap();
++    private static final String[] NAME_TOKENS = {
++        "pixel buds",
++        "wf-1000xm",
++        "wh-1000xm",
++        "linkbuds",
++        "nothing ear",
++        "cmf buds",
++        "jbl tour",
++        "jbl live",
++        "jbl tune",
++        "bose quietcomfort",
++        "bose qc",
++        "bose ultra",
++    };
++
++    private GoogleFastPairParser() {}
++
++    private static Map<Integer, ModelSpec> buildModelMap() {
++        Map<Integer, ModelSpec> m = new HashMap<>();
++        m.put(0x30018E, new ModelSpec("Pixel Buds", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x060000, new ModelSpec("Pixel Buds A-Series", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x718FA4, new ModelSpec("Pixel Buds A-Series", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x92BBBD, new ModelSpec("Pixel Buds A-Series", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x0582FD, new ModelSpec("Pixel Buds Pro", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0xF52494, new ModelSpec("Pixel Buds Pro", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x74F492, new ModelSpec("Pixel Buds Pro 2", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x1B0867, new ModelSpec("Pixel Buds Pro 2", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0xCD8256, new ModelSpec("Sony WF-1000XM4", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x2D7A23, new ModelSpec("Sony WF-1000XM4", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x821F66, new ModelSpec("Sony WF-1000XM5", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x47E6B7, new ModelSpec("Sony WF-1000XM5", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x01E5CE, new ModelSpec("Sony LinkBuds S", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0xD446A7, new ModelSpec("Sony WH-1000XM5", EarbudsState.FormFactor.HEADPHONES));
++        m.put(0xB37A62, new ModelSpec("Nothing Ear (2)", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x21E439, new ModelSpec("Nothing Ear", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x467948, new ModelSpec("Nothing Ear (a)", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x02D886, new ModelSpec("JBL Tour Pro 2", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0xF00209, new ModelSpec("Bose QuietComfort Earbuds II",
++                EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x00C95C, new ModelSpec("Beats Studio Buds", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x0046D0, new ModelSpec("OnePlus Buds Pro 2", EarbudsState.FormFactor.TWS_BUDS));
++        return Collections.unmodifiableMap(m);
++    }
++
++    /**
++     * Parses Fast Pair Service Data (UUID 0xFE2C).
++     *
++     * @param includeDiscoverable if false (default), bare 3-byte discoverable Model ID frames
++     *     are skipped so GMS Fast Pair handles initial pairing without duplicate popups.
++     */
++    public static EarbudsState parseAdvertisement(
++            byte[] serviceData,
++            String bleDeviceName,
++            String address,
++            int rssi,
++            boolean includeDiscoverable) {
++        if (serviceData == null || serviceData.length < 3) {
++            return null;
++        }
++        if (serviceData.length == 3) {
++            if (!includeDiscoverable) {
++                return null;
++            }
++            int modelId = ((serviceData[0] & 0xFF) << 16)
++                    | ((serviceData[1] & 0xFF) << 8)
++                    | (serviceData[2] & 0xFF);
++            ModelSpec spec = MODELS.get(modelId);
++            if (spec == null) {
++                return null;
++            }
++            return new EarbudsState(
++                    EarbudsState.Ecosystem.GOOGLE,
++                    EarbudsState.Source.BLE_ADVERTISEMENT,
++                    spec.formFactor,
++                    String.format(Locale.US, "gfps:%06X", modelId),
++                    spec.name,
++                    EarbudsState.BATTERY_UNKNOWN,
++                    EarbudsState.BATTERY_UNKNOWN,
++                    EarbudsState.BATTERY_UNKNOWN,
++                    EarbudsState.BATTERY_UNKNOWN,
++                    false,
++                    false,
++                    false,
++                    false,
++                    true,
++                    -1,
++                    rssi);
++        }
++
++        // GFPS v2/v3 Not-Discoverable frame: byte 0 must be version=0, flags=0.
++        if (serviceData[0] != 0x00) {
++            return null;
++        }
++        return parseNotDiscoverableLtv(serviceData, bleDeviceName, address, rssi);
++    }
++
++    private static EarbudsState parseNotDiscoverableLtv(
++            byte[] data, String bleDeviceName, String address, int rssi) {
++        boolean sawAccountKey = false;
++        boolean sawShowUiBattery = false;
++        int leftPct = EarbudsState.BATTERY_UNKNOWN;
++        int rightPct = EarbudsState.BATTERY_UNKNOWN;
++        int casePct = EarbudsState.BATTERY_UNKNOWN;
++        boolean leftChg = false;
++        boolean rightChg = false;
++        boolean caseChg = false;
++
++        int pos = 1;
++        while (pos < data.length) {
++            int header = data[pos++] & 0xFF;
++            int len = (header >>> 4) & 0x0F;
++            int type = header & 0x0F;
++            if (pos + len > data.length) {
++                return null;
++            }
++            if (type == LTV_ACCOUNT_KEY_SHOW_UI || type == LTV_ACCOUNT_KEY_HIDE_UI) {
++                if (len == 0) {
++                    return null;
++                }
++                sawAccountKey = true;
++            } else if (type == LTV_BATTERY_HIDE_UI) {
++                // Respect GFPS battery notification hide-UI directive.
++                return null;
++            } else if (type == LTV_BATTERY_SHOW_UI) {
++                if (len != 3) {
++                    return null;
++                }
++                int l = decodeBatteryByte(data[pos]);
++                int r = decodeBatteryByte(data[pos + 1]);
++                int c = decodeBatteryByte(data[pos + 2]);
++                if (l == INVALID_BATTERY || r == INVALID_BATTERY || c == INVALID_BATTERY) {
++                    return null;
++                }
++                leftPct = l;
++                rightPct = r;
++                casePct = c;
++                leftChg = l >= 0 && (data[pos] & 0x80) != 0;
++                rightChg = r >= 0 && (data[pos + 1] & 0x80) != 0;
++                caseChg = c >= 0 && (data[pos + 2] & 0x80) != 0;
++                sawShowUiBattery = true;
++            }
++            pos += len;
++        }
++
++        if (!sawAccountKey || !sawShowUiBattery) {
++            return null;
++        }
++        if (leftPct < 0 && rightPct < 0 && casePct < 0) {
++            return null;
++        }
++
++        String displayName = (bleDeviceName != null && !bleDeviceName.trim().isEmpty())
++                ? bleDeviceName.trim()
++                : "Fast Pair Earbuds";
++        String key = (address != null && !address.isEmpty())
++                ? "gfps:addr:" + address.toUpperCase(Locale.ROOT)
++                : "gfps:name:" + displayName.toLowerCase(Locale.ROOT);
++        return new EarbudsState(
++                EarbudsState.Ecosystem.GOOGLE,
++                EarbudsState.Source.BLE_ADVERTISEMENT,
++                EarbudsState.FormFactor.TWS_BUDS,
++                key,
++                displayName,
++                leftPct,
++                rightPct,
++                casePct,
++                EarbudsState.BATTERY_UNKNOWN,
++                leftChg,
++                rightChg,
++                caseChg,
++                false,
++                true,
++                -1,
++                rssi);
++    }
++
++    private static int decodeBatteryByte(byte raw) {
++        int val = raw & 0x7F;
++        if (val == BATTERY_UNKNOWN_VAL) {
++            return EarbudsState.BATTERY_UNKNOWN;
++        }
++        if (val <= 100) {
++            return val;
++        }
++        return INVALID_BATTERY;
++    }
++
++    public static boolean isFastPairAudioName(String name) {
++        if (name == null) {
++            return false;
++        }
++        String lower = name.toLowerCase(Locale.ROOT);
++        for (String token : NAME_TOKENS) {
++            if (lower.contains(token)) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    /**
++     * Builds a reconnect/battery card from Android BluetoothDevice metadata (untethered L/R/Case)
++     * or standard HFP/BAS single battery level.
++     */
++    public static EarbudsState parseConnected(
++            String address,
++            String deviceName,
++            int singleBattery,
++            int leftBattery,
++            int rightBattery,
++            int caseBattery,
++            boolean leftCharging,
++            boolean rightCharging,
++            boolean caseCharging) {
++        boolean hasUntethered = leftBattery >= 0 || rightBattery >= 0 || caseBattery >= 0;
++        if (!hasUntethered && !isFastPairAudioName(deviceName)) {
++            return null;
++        }
++        String displayName = (deviceName != null && !deviceName.trim().isEmpty())
++                ? deviceName.trim()
++                : "Fast Pair Earbuds";
++        String lower = displayName.toLowerCase(Locale.ROOT);
++        boolean headphones = lower.contains("wh-1000xm") || lower.contains("quietcomfort ultra headphones");
++        String key = (address != null && !address.isEmpty())
++                ? "bt:" + address.toUpperCase(Locale.ROOT)
++                : "gfps:name:" + lower;
++        return new EarbudsState(
++                EarbudsState.Ecosystem.GOOGLE,
++                EarbudsState.Source.BLUETOOTH_CONNECTION,
++                headphones ? EarbudsState.FormFactor.HEADPHONES : EarbudsState.FormFactor.TWS_BUDS,
++                key,
++                displayName,
++                leftBattery,
++                rightBattery,
++                caseBattery,
++                singleBattery,
++                leftCharging,
++                rightCharging,
++                caseCharging,
++                false,
++                true,
++                -1,
++                0);
++    }
++}
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/PopupDebounceTracker.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/PopupDebounceTracker.java
+new file mode 100644
+index 0000000..7bda54a
+--- /dev/null
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/PopupDebounceTracker.java
+@@ -0,0 +1,123 @@
++// SPDX-License-Identifier: Apache-2.0
++package org.lineageos.sagit.earbuds;
++
++import java.util.EnumMap;
++import java.util.Iterator;
++import java.util.LinkedHashMap;
++import java.util.Map;
++
++/**
++ * Pure debounce and cooldown state machine gating popup triggers by RSSI threshold, 30s
++ * per-device cooldown, lid-close/re-open re-arm, battery-delta live update, and cross-source
++ * BLE + Bluetooth connection deduplication.
++ */
++public final class PopupDebounceTracker {
++    public static final long COOLDOWN_MS = 30_000L;
++    public static final long CROSS_SOURCE_DEDUP_MS = 12_000L;
++    private static final int MAX_TRACKED_DEVICES = 32;
++
++    public enum Decision {
++        IGNORE,
++        SHOW_NEW,
++        UPDATE_VISIBLE,
++        DISMISS
++    }
++
++    private static final class Entry {
++        long lastShownMs;
++        int lastLidCounter;
++        boolean rearmedByLidClose;
++        EarbudsState lastState;
++    }
++
++    private final LinkedHashMap<String, Entry> entries = new LinkedHashMap<>(16, 0.75f, true);
++    private final Map<EarbudsState.Ecosystem, Long> lastEcosystemShownMs =
++            new EnumMap<>(EarbudsState.Ecosystem.class);
++
++    public synchronized Decision evaluate(
++            EarbudsState state,
++            long nowMs,
++            int rssiThresholdDbm,
++            boolean visibleForSameDevice,
++            boolean visibleForSameEcosystem) {
++        if (state == null) {
++            return Decision.IGNORE;
++        }
++        if (state.source == EarbudsState.Source.PREVIEW) {
++            return Decision.SHOW_NEW;
++        }
++
++        if (state.source == EarbudsState.Source.BLE_ADVERTISEMENT) {
++            if (state.rssi < rssiThresholdDbm) {
++                return Decision.IGNORE;
++            }
++            if (!state.lidOpen) {
++                Entry entry = entries.get(state.deviceKey);
++                if (entry != null) {
++                    entry.rearmedByLidClose = true;
++                }
++                return visibleForSameDevice ? Decision.DISMISS : Decision.IGNORE;
++            }
++        }
++
++        Entry entry = entries.get(state.deviceKey);
++        if (entry != null) {
++            boolean lidCounterAdvanced = state.lidCounter >= 0
++                    && entry.lastLidCounter >= 0
++                    && state.lidCounter != entry.lastLidCounter;
++            boolean withinCooldown = (nowMs - entry.lastShownMs) < COOLDOWN_MS;
++            if (withinCooldown && !entry.rearmedByLidClose && !lidCounterAdvanced) {
++                if (visibleForSameDevice && state.isSignificantBatteryChange(entry.lastState)) {
++                    entry.lastState = entry.lastState != null
++                            ? entry.lastState.mergeWith(state) : state;
++                    return Decision.UPDATE_VISIBLE;
++                }
++                return Decision.IGNORE;
++            }
++            recordShown(state, entry, nowMs);
++            return Decision.SHOW_NEW;
++        }
++
++        // Cross-source dedup: avoid popping a second card right after BLE proximity triggered
++        // when the classic Bluetooth ACL/A2DP connection fires seconds later.
++        Long ecoShown = lastEcosystemShownMs.get(state.ecosystem);
++        if (state.source == EarbudsState.Source.BLUETOOTH_CONNECTION
++                && ecoShown != null
++                && (nowMs - ecoShown) < CROSS_SOURCE_DEDUP_MS) {
++            return visibleForSameEcosystem ? Decision.UPDATE_VISIBLE : Decision.IGNORE;
++        }
++
++        Entry created = new Entry();
++        recordShown(state, created, nowMs);
++        entries.put(state.deviceKey, created);
++        trimIfNeeded();
++        return Decision.SHOW_NEW;
++    }
++
++    public synchronized void onDisconnected(String deviceKey) {
++        if (deviceKey != null) {
++            entries.remove(deviceKey);
++        }
++    }
++
++    public synchronized void reset() {
++        entries.clear();
++        lastEcosystemShownMs.clear();
++    }
++
++    private void recordShown(EarbudsState state, Entry entry, long nowMs) {
++        entry.lastShownMs = nowMs;
++        entry.lastLidCounter = state.lidCounter;
++        entry.rearmedByLidClose = false;
++        entry.lastState = state;
++        lastEcosystemShownMs.put(state.ecosystem, nowMs);
++    }
++
++    private void trimIfNeeded() {
++        Iterator<Map.Entry<String, Entry>> it = entries.entrySet().iterator();
++        while (entries.size() > MAX_TRACKED_DEVICES && it.hasNext()) {
++            it.next();
++            it.remove();
++        }
++    }
++}
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/SamsungBudsParser.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/SamsungBudsParser.java
+new file mode 100644
+index 0000000..30b8841
+--- /dev/null
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/SamsungBudsParser.java
+@@ -0,0 +1,232 @@
++// SPDX-License-Identifier: Apache-2.0
++package org.lineageos.sagit.earbuds;
++
++import java.util.Collections;
++import java.util.HashMap;
++import java.util.Locale;
++import java.util.Map;
++
++/**
++ * Pure BLE and classic Bluetooth parser for Samsung Galaxy Buds (Manufacturer ID 0x0075).
++ * Strictly validates Buds subtype headers, model IDs, and battery byte bounds (0..100) so
++ * non-earbud Samsung BLE frames (phones, TVs, SmartTags) never false-trigger.
++ */
++public final class SamsungBudsParser {
++    public static final int MANUFACTURER_ID = 0x0075;
++    public static final byte CONTINUITY_PREFIX = 0x42;
++
++    private static final int BATTERY_UNKNOWN_BYTE = 0x7F;
++    private static final int INVALID_BATTERY = -2;
++
++    private static final Map<Integer, String> MODELS = buildModelMap();
++
++    private SamsungBudsParser() {}
++
++    private static Map<Integer, String> buildModelMap() {
++        Map<Integer, String> m = new HashMap<>();
++        m.put(0x0100, "Galaxy Buds");
++        m.put(0x0101, "Galaxy Buds");
++        m.put(0x0102, "Galaxy Buds+");
++        m.put(0x09EF, "Galaxy Buds+");
++        m.put(0x0103, "Galaxy Buds Live");
++        m.put(0x1028, "Galaxy Buds Live");
++        m.put(0x0104, "Galaxy Buds Pro");
++        m.put(0x1328, "Galaxy Buds Pro");
++        m.put(0x0105, "Galaxy Buds2");
++        m.put(0x1528, "Galaxy Buds2");
++        m.put(0x0106, "Galaxy Buds2 Pro");
++        m.put(0x1728, "Galaxy Buds2 Pro");
++        m.put(0x0107, "Galaxy Buds FE");
++        m.put(0x1928, "Galaxy Buds FE");
++        m.put(0x0108, "Galaxy Buds3");
++        m.put(0x2128, "Galaxy Buds3");
++        m.put(0x0109, "Galaxy Buds3 Pro");
++        m.put(0x2228, "Galaxy Buds3 Pro");
++        return Collections.unmodifiableMap(m);
++    }
++
++    /**
++     * Parses Samsung 0x0075 Continuity/Buds BLE advertisements.
++     * Supports standard Quick Connect proximity frames (0x42 0x09 0x81 0x02 0x14 0x15)
++     * and extended status frames (0x42 0x04 0x01) with strict battery sanity checks.
++     */
++    public static EarbudsState parseAdvertisement(byte[] data, String bleDeviceName, int rssi) {
++        if (data == null || data.length < 12 || data[0] != CONTINUITY_PREFIX) {
++            return null;
++        }
++        int subType = data[1] & 0xFF;
++        if (subType == 0x09) {
++            return parseProximityFrame(data, bleDeviceName, rssi);
++        }
++        if (subType == 0x04) {
++            return parseStatusFrame(data, bleDeviceName, rssi);
++        }
++        return null;
++    }
++
++    private static EarbudsState parseProximityFrame(byte[] data, String bleDeviceName, int rssi) {
++        if (data.length < 14
++                || (data[2] & 0xFF) != 0x81
++                || (data[3] & 0xFF) != 0x02
++                || (data[4] & 0xFF) != 0x14
++                || (data[5] & 0xFF) != 0x15) {
++            return null;
++        }
++        int modelId = ((data[9] & 0xFF) << 8) | (data[10] & 0xFF);
++        String modelName = resolveModelName(modelId, bleDeviceName);
++        if (modelName == null) {
++            return null;
++        }
++
++        int leftPct = EarbudsState.BATTERY_UNKNOWN;
++        int rightPct = EarbudsState.BATTERY_UNKNOWN;
++        int casePct = EarbudsState.BATTERY_UNKNOWN;
++        boolean leftChg = false;
++        boolean rightChg = false;
++        boolean caseChg = false;
++
++        if (data.length >= 18 && (data[14] & 0xFF) == 0x01) {
++            int l = decodeBatteryByte(data[15]);
++            int r = decodeBatteryByte(data[16]);
++            int c = decodeBatteryByte(data[17]);
++            if (l == INVALID_BATTERY || r == INVALID_BATTERY || c == INVALID_BATTERY) {
++                return null;
++            }
++            leftPct = l;
++            rightPct = r;
++            casePct = c;
++            leftChg = l >= 0 && (data[15] & 0x80) != 0;
++            rightChg = r >= 0 && (data[16] & 0x80) != 0;
++            caseChg = c >= 0 && (data[17] & 0x80) != 0;
++        }
++
++        String key = String.format(Locale.US, "samsung:%04X", modelId);
++        return new EarbudsState(
++                EarbudsState.Ecosystem.SAMSUNG,
++                EarbudsState.Source.BLE_ADVERTISEMENT,
++                EarbudsState.FormFactor.TWS_BUDS,
++                key,
++                modelName,
++                leftPct,
++                rightPct,
++                casePct,
++                EarbudsState.BATTERY_UNKNOWN,
++                leftChg,
++                rightChg,
++                caseChg,
++                false,
++                true,
++                -1,
++                rssi);
++    }
++
++    private static EarbudsState parseStatusFrame(byte[] data, String bleDeviceName, int rssi) {
++        if (data.length < 12 || (data[2] & 0xFF) != 0x01) {
++            return null;
++        }
++        int modelId = ((data[3] & 0xFF) << 8) | (data[4] & 0xFF);
++        String modelName = resolveModelName(modelId, bleDeviceName);
++        if (modelName == null) {
++            return null;
++        }
++
++        int leftPct = decodeBatteryByte(data[5]);
++        int rightPct = decodeBatteryByte(data[6]);
++        int casePct = decodeBatteryByte(data[7]);
++        if (leftPct == INVALID_BATTERY || rightPct == INVALID_BATTERY || casePct == INVALID_BATTERY) {
++            return null;
++        }
++        if (leftPct < 0 && rightPct < 0 && casePct < 0) {
++            return null;
++        }
++
++        String key = String.format(Locale.US, "samsung:%04X", modelId);
++        return new EarbudsState(
++                EarbudsState.Ecosystem.SAMSUNG,
++                EarbudsState.Source.BLE_ADVERTISEMENT,
++                EarbudsState.FormFactor.TWS_BUDS,
++                key,
++                modelName,
++                leftPct,
++                rightPct,
++                casePct,
++                EarbudsState.BATTERY_UNKNOWN,
++                leftPct >= 0 && (data[5] & 0x80) != 0,
++                rightPct >= 0 && (data[6] & 0x80) != 0,
++                casePct >= 0 && (data[7] & 0x80) != 0,
++                false,
++                true,
++                -1,
++                rssi);
++    }
++
++    private static String resolveModelName(int modelId, String bleDeviceName) {
++        String known = MODELS.get(modelId);
++        if (known != null) {
++            return known;
++        }
++        if (isGalaxyBudsName(bleDeviceName)) {
++            return bleDeviceName.trim();
++        }
++        return null;
++    }
++
++    private static int decodeBatteryByte(byte raw) {
++        int unsigned = raw & 0xFF;
++        if (unsigned == 0xFF || unsigned == BATTERY_UNKNOWN_BYTE) {
++            return EarbudsState.BATTERY_UNKNOWN;
++        }
++        int level = unsigned & 0x7F;
++        if (level <= 100) {
++            return level;
++        }
++        return INVALID_BATTERY;
++    }
++
++    public static boolean isGalaxyBudsName(String name) {
++        if (name == null) {
++            return false;
++        }
++        String lower = name.toLowerCase(Locale.ROOT);
++        return lower.contains("galaxy buds") || lower.contains("gear iconx");
++    }
++
++    /**
++     * Classic Bluetooth connection card fallback with Android BluetoothDevice.getBatteryLevel()
++     * and optional untethered metadata when present.
++     */
++    public static EarbudsState parseConnected(
++            String address,
++            String deviceName,
++            int singleBattery,
++            int leftBattery,
++            int rightBattery,
++            int caseBattery,
++            boolean leftCharging,
++            boolean rightCharging,
++            boolean caseCharging) {
++        if (!isGalaxyBudsName(deviceName)) {
++            return null;
++        }
++        String key = (address != null && !address.isEmpty())
++                ? "bt:" + address.toUpperCase(Locale.ROOT)
++                : "samsung:name:" + deviceName.trim().toLowerCase(Locale.ROOT);
++        return new EarbudsState(
++                EarbudsState.Ecosystem.SAMSUNG,
++                EarbudsState.Source.BLUETOOTH_CONNECTION,
++                EarbudsState.FormFactor.TWS_BUDS,
++                key,
++                deviceName.trim(),
++                leftBattery,
++                rightBattery,
++                caseBattery,
++                singleBattery,
++                leftCharging,
++                rightCharging,
++                caseCharging,
++                false,
++                true,
++                -1,
++                0);
++    }
++}
+diff --git a/lineage_sagit.mk b/lineage_sagit.mk
+index 6dbd2da..4540cb9 100644
+--- a/lineage_sagit.mk
++++ b/lineage_sagit.mk
+@@ -68,6 +68,10 @@ PRODUCT_PACKAGES += \
+     Aperture \
+     Photos
+ 
++# Multi-ecosystem Bluetooth earbuds proximity and connection popup.
++PRODUCT_PACKAGES += \
++    SagitEarbudsPopup
++
+ # Inherit from those products. Most specific first.
+ $(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit.mk)
+ $(call inherit-product, $(SRC_TARGET_DIR)/product/full_base_telephony.mk)
+
+
+base-commit: 393b24467d6f59b09c8c68d30fc84176fb784ddd

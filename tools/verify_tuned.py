@@ -13,7 +13,9 @@ import check_audio_mmap
 import check_bg_reclaim
 import check_camera_plan1
 import check_charging_bypass
+import check_earbuds_popup
 import check_geek_ui
+import check_livedisplay_fix
 import check_perf
 import check_game
 import check_game_java
@@ -420,12 +422,14 @@ def memory_expansion(kernel, env):
                 "incomplete qcacld allocated MAC release patch")
         for name_k in reversed(k_patches):
             run("git", "apply", "--reverse", directory / name_k, cwd=kr)
-    # Verify patched SEPolicy (0117 + 0121 + 0134), charging UBSan, camera Plan 1, Geek UI, and AAudio MMAP.
+    # Verify patched SEPolicy (0117 + 0121 + 0134), charging UBSan, camera Plan 1, Geek UI, AAudio, LiveDisplay, and Earbuds.
     check_charging_bypass.check(directory, entries)
     check_camera_plan1.check(directory, entries)
     check_geek_ui.check(directory)
     check_audio_mmap.check(directory, entries)
-    print("Tuned Phase 5 thermal, charging, camera, audio, scheduling, VM, Geek UI, and SEPolicy overlays passed.")
+    check_livedisplay_fix.check(directory, entries)
+    check_earbuds_popup.check(directory)
+    print("Tuned Phase 5 thermal, charging, camera, audio, scheduling, VM, Geek UI, LiveDisplay, Earbuds, and SEPolicy overlays passed.")
     check_updater.check(directory, entries)
     run(sys.executable, "-B", checks / "check.py")
     run(sys.executable, "-B", checks / "check_memory_settings.py")

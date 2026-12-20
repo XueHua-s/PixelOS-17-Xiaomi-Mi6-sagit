@@ -40,6 +40,7 @@ package org.lineageos.sagit.gamemode;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 public final class GeekUiHostTest {
@@ -166,7 +167,25 @@ public final class GeekUiHostTest {
         check(mem.memTotalMiB == 5664 && mem.memAvailableMiB == 2343, "mem MiB");
         check(mem.swapTotalMiB == 2048 && mem.swapUsedMiB == 1024, "swap MiB");
         check(TelemetryParser.formatCpuGhz(1900, 2457).equals("1.90/2.46G"), "cpu fmt");
-        check(TelemetryParser.formatMemoryLine(mem).contains("ZRAM 1.0/2.0G"), "mem fmt");
+        check(TelemetryParser.isChineseLocale(Locale.SIMPLIFIED_CHINESE), "zh locale");
+        check(!TelemetryParser.isChineseLocale(Locale.US), "en locale");
+        check(TelemetryParser.formatMemoryLine(mem, true).equals("内存 3.2G/5.5G (压缩1.0G)"),
+                "zh zram fmt=" + TelemetryParser.formatMemoryLine(mem, true));
+        check(TelemetryParser.formatMemoryLine(mem, false).equals("RAM 3.2G/5.5G (ZRAM 1.0G)"),
+                "en zram fmt=" + TelemetryParser.formatMemoryLine(mem, false));
+        TelemetryParser.MemoryStats expMem = new TelemetryParser.MemoryStats(5721, 3276, 4095, 1843);
+        check(TelemetryParser.formatMemoryLine(expMem, true).equals("内存 2.4G/5.6G (压缩+扩展1.8G/4G)"),
+                "zh exp fmt=" + TelemetryParser.formatMemoryLine(expMem, true));
+        check(TelemetryParser.formatMemoryLine(expMem, false).equals("RAM 2.4G/5.6G (Swap 1.8G/4G)"),
+                "en exp fmt=" + TelemetryParser.formatMemoryLine(expMem, false));
+        TelemetryParser.MemoryStats noSwap = new TelemetryParser.MemoryStats(5721, 3276, 0, 0);
+        check(TelemetryParser.formatMemoryLine(noSwap, true).equals("内存 2.4G/5.6G (未开扩展)"),
+                "zh off fmt=" + TelemetryParser.formatMemoryLine(noSwap, true));
+        check(TelemetryParser.formatMemoryLine(noSwap, false).equals("RAM 2.4G/5.6G (Swap off)"),
+                "en off fmt=" + TelemetryParser.formatMemoryLine(noSwap, false));
+        check(TelemetryParser.formatMemoryLine(TelemetryParser.MemoryStats.EMPTY, true).equals("内存 --"),
+                "zh empty fmt");
+        check(TelemetryParser.formatMemoryLine(null, false).equals("RAM --"), "en empty fmt");
     }
 
     public static void main(String[] args) {
@@ -218,18 +237,32 @@ def _check_bp_and_manifest(gm: Path) -> None:
     app = manifest.find("application")
     require(app is not None, "missing <application>")
     acts = {a.get(f"{ANDROID_NS}name"): a for a in app.findall("activity")}
-    expected_cats = {
-        ".GameModeActivity": "com.android.settings.category.ia.system",
-        ".BatteryProtectionActivity": "com.android.settings.category.ia.battery",
-        ".DisplayCalibrationActivity": "com.android.settings.category.ia.display",
+    expected_acts = {
+        ".GameModeActivity": (
+            "com.android.settings.category.ia.system",
+            "org.lineageos.sagit.gamemode.game",
+        ),
+        ".BatteryProtectionActivity": (
+            "com.android.settings.category.ia.battery",
+            "org.lineageos.sagit.gamemode.battery",
+        ),
+        ".DisplayCalibrationActivity": (
+            "com.android.settings.category.ia.display",
+            "org.lineageos.sagit.gamemode.display",
+        ),
     }
-    for name, category in expected_cats.items():
+    seen_affinities: set[str] = set()
+    for name, (category, affinity) in expected_acts.items():
         act = acts.get(name)
         require(act is not None and act.get(f"{ANDROID_NS}exported") == "true", f"missing {name}")
+        got_affinity = act.get(f"{ANDROID_NS}taskAffinity")
+        require(got_affinity == affinity, f"{name} wrong taskAffinity: {got_affinity!r}")
+        seen_affinities.add(got_affinity)
         metas = {m.get(f"{ANDROID_NS}name"): m.get(f"{ANDROID_NS}value")
                  for m in act.findall("meta-data")}
         require(metas.get("com.android.settings.category") == category,
                 f"{name} wrong IA category: {metas}")
+    require(len(seen_affinities) == len(expected_acts), "activity taskAffinities must be distinct")
 
     svcs = {s.get(f"{ANDROID_NS}name"): s for s in app.findall("service")}
     tile = svcs.get(".GeekPanelTileService")
@@ -313,11 +346,55 @@ def _check_resources_and_limits(gm: Path) -> None:
         "registerTaskFpsCallback",
         "startActivityAndCollapse(pending)",
         "FOREGROUND_SERVICE_TYPE_SPECIAL_USE",
+        "APPEARANCE_LIGHT_STATUS_BARS",
+        "APPEARANCE_LIGHT_NAVIGATION_BARS",
+        "requestAddTileService",
+        "TILE_ADD_REQUEST_RESULT_TILE_ADDED",
+        "TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED",
     ):
         require(token in all_java, f"missing required contract token in Java: {token}")
     require("SecurityException | RuntimeException" not in all_java
             and "RuntimeException | SecurityException" not in all_java,
             "invalid Java multi-catch between subclass SecurityException and RuntimeException")
+
+    src_dir = gm / "src/org/lineageos/sagit/gamemode"
+    ui_helper = (src_dir / "UiHelper.java").read_text(encoding="utf-8")
+    require("APPEARANCE_LIGHT_STATUS_BARS" in ui_helper
+            and "setSystemBarsAppearance(" in ui_helper
+            and "requestAddTileService(" in ui_helper,
+            "UiHelper missing light status bar contrast or requestAddTileService helper")
+    for act_file in ("BatteryProtectionActivity.java", "GameModeActivity.java"):
+        require("requestPinGeekPanelTile(" in (src_dir / act_file).read_text(encoding="utf-8"),
+                f"{act_file} missing one-tap Geek Panel QS tile pin trigger")
+    geek_dialog = (src_dir / "GeekPanelDialog.java").read_text(encoding="utf-8")
+    feat_pos = geek_dialog.find("requestWindowFeature(Window.FEATURE_NO_TITLE)")
+    create_pos = geek_dialog.find("protected void onCreate(")
+    require(0 <= feat_pos < create_pos,
+            "GeekPanelDialog must call requestWindowFeature(Window.FEATURE_NO_TITLE) in constructor before onCreate")
+    bat_xml = ET.parse(gm / "res/layout/activity_battery_protection.xml").getroot()
+    metric_ids = {"metric_temp_value", "metric_voltage_value",
+                  "metric_current_value", "metric_power_value"}
+    sized = {el.get(f"{ANDROID_NS}id", "").removeprefix("@+id/")
+             for el in bat_xml.iter("TextView")
+             if el.get(f"{ANDROID_NS}autoSizeTextType") == "uniform"
+             and el.get(f"{ANDROID_NS}maxLines") == "1"}
+    require(metric_ids <= sized, f"telemetry values missing autoSize uniform/maxLines: {metric_ids - sized}")
+    require('android:paddingEnd="6dp"' in (gm / "res/layout/activity_battery_protection.xml").read_text(encoding="utf-8"),
+            "activity_battery_protection.xml missing horizontal spacing between telemetry columns")
+    panel_xml = ET.parse(gm / "res/layout/dialog_geek_panel.xml").getroot()
+    panel_mem = [el for el in panel_xml.iter("TextView")
+                 if el.get(f"{ANDROID_NS}id") == "@+id/panel_live_line3"]
+    require(len(panel_mem) == 1
+            and panel_mem[0].get(f"{ANDROID_NS}maxLines") == "1"
+            and panel_mem[0].get(f"{ANDROID_NS}autoSizeTextType") == "uniform",
+            "dialog_geek_panel.xml missing single-line auto-sized panel_live_line3 RAM readout")
+    hud_xml = ET.parse(gm / "res/layout/overlay_perf_hud.xml").getroot()
+    hud_mem = [el for el in hud_xml.iter("TextView")
+               if el.get(f"{ANDROID_NS}id") == "@+id/hud_memory"]
+    require(len(hud_mem) == 1 and hud_mem[0].get(f"{ANDROID_NS}maxLines") == "1",
+            "overlay_perf_hud.xml hud_memory must enforce maxLines=1")
+    require("/proc/swaps" not in all_java,
+            "GameMode must not read /proc/swaps (forbidden by app_neverallows)")
 
     # Parse every Java source file with the JDK syntax parser.
     run("java", ROOT / "tools/ParseJava.java", *java_files, timeout=60)

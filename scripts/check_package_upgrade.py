@@ -20,6 +20,7 @@ from wsl2 import ext4
 from wsl_release import verify_signature
 
 GAME = "/system/product/priv-app/SagitGameMode/SagitGameMode.apk"
+EARBUDS = "/system/product/priv-app/SagitEarbudsPopup/SagitEarbudsPopup.apk"
 UPDATER = "/system/system_ext/priv-app/Updater/Updater.apk"
 UPDATER_RRO = "/system/product/overlay/Updater__lineage_sagit__auto_generated_rro_product.apk"
 APERTURE = "/system/product/app/Aperture/Aperture.apk"
@@ -29,6 +30,7 @@ APERTURE_RRO = "/vendor/overlay/Aperture__lineage_sagit__auto_generated_rro_vend
 PHOTOS = "/system/product/app/Photos/Photos.apk"
 TUNED_ADDED = {
     GAME: "org.lineageos.sagit.gamemode",
+    EARBUDS: "org.lineageos.sagit.earbuds",
     UPDATER: "net.pixelos.ota",
     UPDATER_RRO: "net.pixelos.ota.auto_generated_rro_product__",
     APERTURE: "org.lineageos.aperture",

@@ -1,6 +1,6 @@
-From 45cf803fd40a70c35bad49d4a5af8661caa0e45a Mon Sep 17 00:00:00 2001
+From 443b35f16766c805f6dfde67d6c9a9aa8b5e3faf Mon Sep 17 00:00:00 2001
 From: litlesnow <xuehualjx@gmail.com>
-Date: Sun, 20 Dec 2026 03:30:43 +0800
+Date: Sun, 20 Dec 2026 17:15:47 +0800
 Subject: [PATCH] GameMode: add Geek Suite UI, QS Panel, Floating HUD, Bypass &
  Display Calibration
 
@@ -9,19 +9,25 @@ Extend SagitGameMode (org.lineageos.sagit.gamemode) with:
   sagit_game_custom_packages (max 64 entries) and per-game Android 17
   GameModeConfiguration render resolution downscaling (1.0x/0.9x/0.8x/0.7x).
 - Charging Protection & True Bypass settings injected into Settings -> Battery
-  with live power telemetry, charge limit (Off/75/80/85/90% with 5% hysteresis),
-  manual bypass (15% safety floor), and game auto-bypass (25% safety floor).
+  with live power telemetry (auto-sized, spaced 4-column values), charge limit
+  (Off/75/80/85/90% with 5% hysteresis), manual bypass (15% safety floor), and
+  game auto-bypass (25% safety floor).
 - Hardware Display Color Calibration & Extra-Dim Eye Care injected into
   Settings -> Display via PixelOS LiveDisplay (RGB PCC + SDM HSIC) and
   ColorDisplayManager with reboot persistence and 4 one-tap presets.
 - Quick Settings Geek Panel Tile (TileService.showDialog + PendingIntent
-  startActivityAndCollapse) and native specialUse Floating Performance HUD
-  (TaskFpsCallback FPS, CPU/GPU clocks, power/bypass badge, ZRAM/RAM).
+  startActivityAndCollapse, titleless dialog requested before showDialog()) and
+  native specialUse Floating Performance HUD (TaskFpsCallback FPS, CPU/GPU
+  clocks, power/bypass badge, single-line RAM used/total + ZRAM/expansion).
+- Distinct taskAffinity per Settings-injected activity, light-mode status/nav
+  bar contrast (APPEARANCE_LIGHT_STATUS_BARS/NAVIGATION_BARS), and one-tap
+  StatusBarManager.requestAddTileService() QS tile pinning in Battery and Game
+  Mode screens.
 - Sign with platform certificate (product_specific privileged platform_app) to
   satisfy Android 17 Full-Treble SELinux property bridge with sagit-thermal.
 ---
  GameMode/Android.bp                           |   3 +-
- GameMode/AndroidManifest.xml                  |  82 +++++
+ GameMode/AndroidManifest.xml                  |  87 +++-
  GameMode/privapp-permissions.xml              |   5 +
  GameMode/res/drawable/bg_card.xml             |   9 +
  GameMode/res/drawable/bg_hud.xml              |   9 +
@@ -30,32 +36,32 @@ Extend SagitGameMode (org.lineageos.sagit.gamemode) with:
  GameMode/res/drawable/ic_close.xml            |  10 +
  GameMode/res/drawable/ic_display_color.xml    |  10 +
  GameMode/res/drawable/ic_geek_tile.xml        |  10 +
- .../layout/activity_battery_protection.xml    | 313 ++++++++++++++++++
- .../layout/activity_display_calibration.xml   | 244 ++++++++++++++
- GameMode/res/layout/dialog_game_config.xml    | 122 +++++++
- GameMode/res/layout/dialog_geek_panel.xml     | 223 +++++++++++++
- GameMode/res/layout/game_modes.xml            |  86 +++--
- GameMode/res/layout/overlay_perf_hud.xml      |  80 +++++
- GameMode/res/values-night/colors.xml          |  17 +
- GameMode/res/values-zh-rCN/strings.xml        | 107 +++++-
- GameMode/res/values/colors.xml                |  25 ++
- GameMode/res/values/strings.xml               | 107 +++++-
- .../gamemode/BatteryProtectionActivity.java   | 225 +++++++++++++
- .../gamemode/ChargingPolicyController.java    | 189 +++++++++++
- .../sagit/gamemode/ColorPresetSpec.java       | 128 +++++++
- .../sagit/gamemode/CustomGameListCodec.java   | 135 ++++++++
- .../gamemode/DisplayCalibrationActivity.java  | 245 ++++++++++++++
- .../gamemode/DisplayColorController.java      | 235 +++++++++++++
- .../sagit/gamemode/GameConfigDialog.java      | 190 +++++++++++
- .../sagit/gamemode/GameModeActivity.java      |  84 ++---
- .../sagit/gamemode/GamePickerDialog.java      | 110 ++++++
- .../sagit/gamemode/GeekPanelDialog.java       | 234 +++++++++++++
- .../sagit/gamemode/GeekPanelTileService.java  |  78 +++++
- .../sagit/gamemode/PerfOverlayService.java    | 307 +++++++++++++++++
- .../sagit/gamemode/TelemetryParser.java       | 250 ++++++++++++++
- .../sagit/gamemode/TelemetryReader.java       |  97 ++++++
- .../lineageos/sagit/gamemode/UiHelper.java    |  78 +++++
- 35 files changed, 3998 insertions(+), 69 deletions(-)
+ .../layout/activity_battery_protection.xml    | 387 ++++++++++++++++++
+ .../layout/activity_display_calibration.xml   | 244 +++++++++++
+ GameMode/res/layout/dialog_game_config.xml    | 122 ++++++
+ GameMode/res/layout/dialog_geek_panel.xml     | 243 +++++++++++
+ GameMode/res/layout/game_modes.xml            | 114 ++++--
+ GameMode/res/layout/overlay_perf_hud.xml      |  84 ++++
+ GameMode/res/values-night/colors.xml          |  16 +
+ GameMode/res/values-zh-rCN/strings.xml        | 113 ++++-
+ GameMode/res/values/colors.xml                |  24 ++
+ GameMode/res/values/strings.xml               | 113 ++++-
+ .../gamemode/BatteryProtectionActivity.java   | 229 +++++++++++
+ .../gamemode/ChargingPolicyController.java    | 189 +++++++++
+ .../sagit/gamemode/ColorPresetSpec.java       | 128 ++++++
+ .../sagit/gamemode/CustomGameListCodec.java   | 135 ++++++
+ .../gamemode/DisplayCalibrationActivity.java  | 245 +++++++++++
+ .../gamemode/DisplayColorController.java      | 235 +++++++++++
+ .../sagit/gamemode/GameConfigDialog.java      | 190 +++++++++
+ .../sagit/gamemode/GameModeActivity.java      |  87 ++--
+ .../sagit/gamemode/GamePickerDialog.java      | 110 +++++
+ .../sagit/gamemode/GeekPanelDialog.java       | 242 +++++++++++
+ .../sagit/gamemode/GeekPanelTileService.java  |  78 ++++
+ .../sagit/gamemode/PerfOverlayService.java    | 309 ++++++++++++++
+ .../sagit/gamemode/TelemetryParser.java       | 281 +++++++++++++
+ .../sagit/gamemode/TelemetryReader.java       |  97 +++++
+ .../lineageos/sagit/gamemode/UiHelper.java    | 149 +++++++
+ 35 files changed, 4254 insertions(+), 73 deletions(-)
  create mode 100644 GameMode/res/drawable/bg_card.xml
  create mode 100644 GameMode/res/drawable/bg_hud.xml
  create mode 100644 GameMode/res/drawable/ic_add.xml
@@ -100,10 +106,10 @@ index fd4b813..2464d6f 100644
      privileged: true,
      privapp_allowlist: "privapp-permissions.xml",
 diff --git a/GameMode/AndroidManifest.xml b/GameMode/AndroidManifest.xml
-index 89ed6bc..9bfc91e 100644
+index 89ed6bc..f749f4f 100644
 --- a/GameMode/AndroidManifest.xml
 +++ b/GameMode/AndroidManifest.xml
-@@ -1,23 +1,38 @@
+@@ -1,24 +1,40 @@
  <?xml version="1.0" encoding="utf-8"?>
  <manifest xmlns:android="http://schemas.android.com/apk/res/android"
      package="org.lineageos.sagit.gamemode">
@@ -138,11 +144,14 @@ index 89ed6bc..9bfc91e 100644
          <activity
              android:name=".GameModeActivity"
              android:exported="true"
+-            android:permission="android.permission.MANAGE_GAME_MODE">
 +            android:label="@string/title"
-             android:permission="android.permission.MANAGE_GAME_MODE">
++            android:permission="android.permission.MANAGE_GAME_MODE"
++            android:taskAffinity="org.lineageos.sagit.gamemode.game">
              <intent-filter>
                  <action android:name="com.android.settings.action.IA_SETTINGS" />
-@@ -29,8 +44,75 @@
+                 <category android:name="android.intent.category.DEFAULT" />
+@@ -29,8 +45,77 @@
                  android:value="primary_profile_only" />
              <meta-data android:name="com.android.settings.icon"
                  android:resource="@drawable/ic_game" />
@@ -156,7 +165,8 @@ index 89ed6bc..9bfc91e 100644
 +            android:name=".BatteryProtectionActivity"
 +            android:exported="true"
 +            android:label="@string/battery_title"
-+            android:permission="android.permission.WRITE_SECURE_SETTINGS">
++            android:permission="android.permission.WRITE_SECURE_SETTINGS"
++            android:taskAffinity="org.lineageos.sagit.gamemode.battery">
 +            <intent-filter>
 +                <action android:name="com.android.settings.action.IA_SETTINGS" />
 +                <category android:name="android.intent.category.DEFAULT" />
@@ -177,7 +187,8 @@ index 89ed6bc..9bfc91e 100644
 +            android:name=".DisplayCalibrationActivity"
 +            android:exported="true"
 +            android:label="@string/display_title"
-+            android:permission="android.permission.CONTROL_DISPLAY_COLOR_TRANSFORMS">
++            android:permission="android.permission.CONTROL_DISPLAY_COLOR_TRANSFORMS"
++            android:taskAffinity="org.lineageos.sagit.gamemode.display">
 +            <intent-filter>
 +                <action android:name="com.android.settings.action.IA_SETTINGS" />
 +                <category android:name="android.intent.category.DEFAULT" />
@@ -347,10 +358,10 @@ index 0000000..67146ab
 +</vector>
 diff --git a/GameMode/res/layout/activity_battery_protection.xml b/GameMode/res/layout/activity_battery_protection.xml
 new file mode 100644
-index 0000000..71362e5
+index 0000000..e37ede4
 --- /dev/null
 +++ b/GameMode/res/layout/activity_battery_protection.xml
-@@ -0,0 +1,313 @@
+@@ -0,0 +1,387 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
 +    android:id="@+id/root"
@@ -433,19 +444,28 @@ index 0000000..71362e5
 +                    <LinearLayout
 +                        android:layout_width="0dp"
 +                        android:layout_height="wrap_content"
-+                        android:layout_weight="1"
-+                        android:orientation="vertical">
++                        android:layout_weight="1.0"
++                        android:orientation="vertical"
++                        android:paddingEnd="6dp">
 +                        <TextView
-+                            android:layout_width="wrap_content"
++                            android:layout_width="match_parent"
 +                            android:layout_height="wrap_content"
++                            android:ellipsize="end"
++                            android:maxLines="1"
 +                            android:text="@string/metric_temp"
 +                            android:textColor="@color/text_secondary"
 +                            android:textSize="11sp" />
 +                        <TextView
 +                            android:id="@+id/metric_temp_value"
-+                            android:layout_width="wrap_content"
-+                            android:layout_height="wrap_content"
++                            android:layout_width="match_parent"
++                            android:layout_height="24dp"
++                            android:autoSizeMaxTextSize="15sp"
++                            android:autoSizeMinTextSize="11sp"
++                            android:autoSizeStepGranularity="1sp"
++                            android:autoSizeTextType="uniform"
 +                            android:fontFamily="monospace"
++                            android:gravity="center_vertical"
++                            android:maxLines="1"
 +                            android:text="@string/placeholder_dash"
 +                            android:textSize="15sp"
 +                            android:textStyle="bold" />
@@ -454,19 +474,28 @@ index 0000000..71362e5
 +                    <LinearLayout
 +                        android:layout_width="0dp"
 +                        android:layout_height="wrap_content"
-+                        android:layout_weight="1"
-+                        android:orientation="vertical">
++                        android:layout_weight="0.95"
++                        android:orientation="vertical"
++                        android:paddingEnd="6dp">
 +                        <TextView
-+                            android:layout_width="wrap_content"
++                            android:layout_width="match_parent"
 +                            android:layout_height="wrap_content"
++                            android:ellipsize="end"
++                            android:maxLines="1"
 +                            android:text="@string/metric_voltage"
 +                            android:textColor="@color/text_secondary"
 +                            android:textSize="11sp" />
 +                        <TextView
 +                            android:id="@+id/metric_voltage_value"
-+                            android:layout_width="wrap_content"
-+                            android:layout_height="wrap_content"
++                            android:layout_width="match_parent"
++                            android:layout_height="24dp"
++                            android:autoSizeMaxTextSize="15sp"
++                            android:autoSizeMinTextSize="11sp"
++                            android:autoSizeStepGranularity="1sp"
++                            android:autoSizeTextType="uniform"
 +                            android:fontFamily="monospace"
++                            android:gravity="center_vertical"
++                            android:maxLines="1"
 +                            android:text="@string/placeholder_dash"
 +                            android:textSize="15sp"
 +                            android:textStyle="bold" />
@@ -475,19 +504,28 @@ index 0000000..71362e5
 +                    <LinearLayout
 +                        android:layout_width="0dp"
 +                        android:layout_height="wrap_content"
-+                        android:layout_weight="1"
-+                        android:orientation="vertical">
++                        android:layout_weight="1.25"
++                        android:orientation="vertical"
++                        android:paddingEnd="6dp">
 +                        <TextView
-+                            android:layout_width="wrap_content"
++                            android:layout_width="match_parent"
 +                            android:layout_height="wrap_content"
++                            android:ellipsize="end"
++                            android:maxLines="1"
 +                            android:text="@string/metric_current"
 +                            android:textColor="@color/text_secondary"
 +                            android:textSize="11sp" />
 +                        <TextView
 +                            android:id="@+id/metric_current_value"
-+                            android:layout_width="wrap_content"
-+                            android:layout_height="wrap_content"
++                            android:layout_width="match_parent"
++                            android:layout_height="24dp"
++                            android:autoSizeMaxTextSize="15sp"
++                            android:autoSizeMinTextSize="11sp"
++                            android:autoSizeStepGranularity="1sp"
++                            android:autoSizeTextType="uniform"
 +                            android:fontFamily="monospace"
++                            android:gravity="center_vertical"
++                            android:maxLines="1"
 +                            android:text="@string/placeholder_dash"
 +                            android:textSize="15sp"
 +                            android:textStyle="bold" />
@@ -496,19 +534,27 @@ index 0000000..71362e5
 +                    <LinearLayout
 +                        android:layout_width="0dp"
 +                        android:layout_height="wrap_content"
-+                        android:layout_weight="1"
++                        android:layout_weight="0.85"
 +                        android:orientation="vertical">
 +                        <TextView
-+                            android:layout_width="wrap_content"
++                            android:layout_width="match_parent"
 +                            android:layout_height="wrap_content"
++                            android:ellipsize="end"
++                            android:maxLines="1"
 +                            android:text="@string/metric_power"
 +                            android:textColor="@color/text_secondary"
 +                            android:textSize="11sp" />
 +                        <TextView
 +                            android:id="@+id/metric_power_value"
-+                            android:layout_width="wrap_content"
-+                            android:layout_height="wrap_content"
++                            android:layout_width="match_parent"
++                            android:layout_height="24dp"
++                            android:autoSizeMaxTextSize="15sp"
++                            android:autoSizeMinTextSize="11sp"
++                            android:autoSizeStepGranularity="1sp"
++                            android:autoSizeTextType="uniform"
 +                            android:fontFamily="monospace"
++                            android:gravity="center_vertical"
++                            android:maxLines="1"
 +                            android:text="@string/placeholder_dash"
 +                            android:textSize="15sp"
 +                            android:textStyle="bold" />
@@ -651,6 +697,45 @@ index 0000000..71362e5
 +                    android:layout_height="wrap_content"
 +                    android:text="@string/game_bypass_desc"
 +                    android:textColor="@color/text_secondary"
++                    android:textSize="13sp" />
++            </LinearLayout>
++
++            <!-- Quick Settings Geek Panel tile pin card -->
++            <LinearLayout
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:layout_marginBottom="14dp"
++                android:background="@drawable/bg_card"
++                android:orientation="vertical"
++                android:padding="16dp">
++
++                <TextView
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:text="@string/pin_geek_tile_title"
++                    android:textSize="16sp"
++                    android:textStyle="bold" />
++
++                <TextView
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:paddingTop="4dp"
++                    android:paddingBottom="12dp"
++                    android:text="@string/pin_geek_tile_desc"
++                    android:textColor="@color/text_secondary"
++                    android:textSize="13sp" />
++
++                <Button
++                    android:id="@+id/btn_pin_geek_tile"
++                    android:layout_width="wrap_content"
++                    android:layout_height="38dp"
++                    android:drawablePadding="6dp"
++                    android:drawableStart="@drawable/ic_geek_tile"
++                    android:drawableTint="@color/chip_idle_fg"
++                    android:minWidth="0dp"
++                    android:paddingHorizontal="14dp"
++                    android:text="@string/pin_geek_tile_button"
++                    android:textAllCaps="false"
 +                    android:textSize="13sp" />
 +            </LinearLayout>
 +
@@ -1044,10 +1129,10 @@ index 0000000..4d1a254
 +</ScrollView>
 diff --git a/GameMode/res/layout/dialog_geek_panel.xml b/GameMode/res/layout/dialog_geek_panel.xml
 new file mode 100644
-index 0000000..6092397
+index 0000000..7e12bfa
 --- /dev/null
 +++ b/GameMode/res/layout/dialog_geek_panel.xml
-@@ -0,0 +1,223 @@
+@@ -0,0 +1,243 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
 +    android:layout_width="match_parent"
@@ -1056,7 +1141,6 @@ index 0000000..6092397
 +    <LinearLayout
 +        android:layout_width="match_parent"
 +        android:layout_height="wrap_content"
-+        android:background="@color/panel_bg"
 +        android:orientation="vertical"
 +        android:padding="18dp">
 +
@@ -1100,7 +1184,9 @@ index 0000000..6092397
 +                android:id="@+id/panel_live_line1"
 +                android:layout_width="match_parent"
 +                android:layout_height="wrap_content"
++                android:ellipsize="end"
 +                android:fontFamily="monospace"
++                android:maxLines="1"
 +                android:text="@string/battery_status_reading"
 +                android:textSize="12sp"
 +                android:textStyle="bold" />
@@ -1109,8 +1195,27 @@ index 0000000..6092397
 +                android:id="@+id/panel_live_line2"
 +                android:layout_width="match_parent"
 +                android:layout_height="wrap_content"
++                android:ellipsize="end"
 +                android:fontFamily="monospace"
++                android:maxLines="1"
 +                android:paddingTop="3dp"
++                android:text="@string/placeholder_dash"
++                android:textColor="@color/text_secondary"
++                android:textSize="12sp" />
++
++            <TextView
++                android:id="@+id/panel_live_line3"
++                android:layout_width="match_parent"
++                android:layout_height="18dp"
++                android:layout_marginTop="2dp"
++                android:autoSizeMaxTextSize="12sp"
++                android:autoSizeMinTextSize="9sp"
++                android:autoSizeStepGranularity="1sp"
++                android:autoSizeTextType="uniform"
++                android:ellipsize="end"
++                android:fontFamily="monospace"
++                android:gravity="center_vertical"
++                android:maxLines="1"
 +                android:text="@string/placeholder_dash"
 +                android:textColor="@color/text_secondary"
 +                android:textSize="12sp" />
@@ -1272,23 +1377,31 @@ index 0000000..6092397
 +    </LinearLayout>
 +</ScrollView>
 diff --git a/GameMode/res/layout/game_modes.xml b/GameMode/res/layout/game_modes.xml
-index c33c86c..3f2e3b8 100644
+index c33c86c..ce593fa 100644
 --- a/GameMode/res/layout/game_modes.xml
 +++ b/GameMode/res/layout/game_modes.xml
-@@ -1,30 +1,72 @@
+@@ -1,30 +1,94 @@
  <?xml version="1.0" encoding="utf-8"?>
  <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
 -    android:layout_width="match_parent" android:layout_height="match_parent"
 -    android:orientation="vertical" android:id="@+id/root">
-+    android:id="@+id/root"
-+    android:layout_width="match_parent"
-+    android:layout_height="match_parent"
-+    android:orientation="vertical">
- 
+-
 -    <Toolbar android:id="@+id/toolbar"
 -        android:layout_width="match_parent" android:layout_height="wrap_content"
 -        android:title="@string/title" android:navigationIcon="?android:attr/homeAsUpIndicator"
 -        android:navigationContentDescription="@string/back" />
+-
+-    <Switch android:id="@+id/dnd"
+-        android:layout_width="match_parent" android:layout_height="wrap_content"
+-        android:minHeight="64dp" android:paddingHorizontal="20dp"
+-        android:textAppearance="?android:attr/textAppearanceListItem"
+-        android:text="@string/dnd" android:saveEnabled="false"
+-        android:filterTouchesWhenObscured="true" />
++    android:id="@+id/root"
++    android:layout_width="match_parent"
++    android:layout_height="match_parent"
++    android:orientation="vertical">
++
 +    <Toolbar
 +        android:id="@+id/toolbar"
 +        android:layout_width="match_parent"
@@ -1296,13 +1409,7 @@ index c33c86c..3f2e3b8 100644
 +        android:navigationContentDescription="@string/back"
 +        android:navigationIcon="?android:attr/homeAsUpIndicator"
 +        android:title="@string/title" />
- 
--    <Switch android:id="@+id/dnd"
--        android:layout_width="match_parent" android:layout_height="wrap_content"
--        android:minHeight="64dp" android:paddingHorizontal="20dp"
--        android:textAppearance="?android:attr/textAppearanceListItem"
--        android:text="@string/dnd" android:saveEnabled="false"
--        android:filterTouchesWhenObscured="true" />
++
 +    <Switch
 +        android:id="@+id/dnd"
 +        android:layout_width="match_parent"
@@ -1329,7 +1436,18 @@ index c33c86c..3f2e3b8 100644
 +            android:accessibilityHeading="true"
 +            android:text="@string/games"
 +            android:textColor="?android:attr/colorAccent" />
-+
+ 
+-    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+-        android:paddingHorizontal="20dp" android:paddingVertical="12dp"
+-        android:textColor="?android:attr/colorAccent" android:accessibilityHeading="true"
+-        android:text="@string/games" />
+-
+-    <TextView android:id="@+id/status"
+-        android:layout_width="match_parent" android:layout_height="wrap_content"
+-        android:paddingHorizontal="20dp" android:paddingVertical="12dp"
+-        android:accessibilityLiveRegion="polite" android:text="@string/loading" />
+-    <ListView android:id="@+id/list"
+-        android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
 +        <Button
 +            android:id="@+id/add_app"
 +            android:layout_width="wrap_content"
@@ -1343,11 +1461,7 @@ index c33c86c..3f2e3b8 100644
 +            android:textAllCaps="false"
 +            android:textSize="13sp" />
 +    </LinearLayout>
- 
--    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
--        android:paddingHorizontal="20dp" android:paddingVertical="12dp"
--        android:textColor="?android:attr/colorAccent" android:accessibilityHeading="true"
--        android:text="@string/games" />
++
 +    <TextView
 +        android:id="@+id/status"
 +        android:layout_width="match_parent"
@@ -1356,26 +1470,42 @@ index c33c86c..3f2e3b8 100644
 +        android:paddingHorizontal="20dp"
 +        android:paddingVertical="12dp"
 +        android:text="@string/loading" />
- 
--    <TextView android:id="@+id/status"
--        android:layout_width="match_parent" android:layout_height="wrap_content"
--        android:paddingHorizontal="20dp" android:paddingVertical="12dp"
--        android:accessibilityLiveRegion="polite" android:text="@string/loading" />
--    <ListView android:id="@+id/list"
--        android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
++
 +    <ListView
 +        android:id="@+id/list"
 +        android:layout_width="match_parent"
 +        android:layout_height="0dp"
 +        android:layout_weight="1"
          android:filterTouchesWhenObscured="true" />
++
++    <LinearLayout
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:gravity="center_horizontal"
++        android:orientation="vertical"
++        android:paddingHorizontal="20dp"
++        android:paddingVertical="12dp">
++
++        <Button
++            android:id="@+id/pin_geek_tile"
++            android:layout_width="wrap_content"
++            android:layout_height="38dp"
++            android:drawablePadding="6dp"
++            android:drawableStart="@drawable/ic_geek_tile"
++            android:drawableTint="@color/chip_idle_fg"
++            android:minWidth="0dp"
++            android:paddingHorizontal="16dp"
++            android:text="@string/pin_geek_tile_button"
++            android:textAllCaps="false"
++            android:textSize="13sp" />
++    </LinearLayout>
  </LinearLayout>
 diff --git a/GameMode/res/layout/overlay_perf_hud.xml b/GameMode/res/layout/overlay_perf_hud.xml
 new file mode 100644
-index 0000000..6b338f9
+index 0000000..32b7ddd
 --- /dev/null
 +++ b/GameMode/res/layout/overlay_perf_hud.xml
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,84 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
 +    android:id="@+id/hud_container"
@@ -1440,7 +1570,9 @@ index 0000000..6b338f9
 +        android:id="@+id/hud_clocks"
 +        android:layout_width="wrap_content"
 +        android:layout_height="wrap_content"
++        android:ellipsize="end"
 +        android:fontFamily="monospace"
++        android:maxLines="1"
 +        android:paddingTop="2dp"
 +        android:text="@string/placeholder_dash"
 +        android:textColor="#FFCBD5E1"
@@ -1450,7 +1582,9 @@ index 0000000..6b338f9
 +        android:id="@+id/hud_memory"
 +        android:layout_width="wrap_content"
 +        android:layout_height="wrap_content"
++        android:ellipsize="end"
 +        android:fontFamily="monospace"
++        android:maxLines="1"
 +        android:paddingTop="1dp"
 +        android:text="@string/placeholder_dash"
 +        android:textColor="#FF94A3B8"
@@ -1458,10 +1592,10 @@ index 0000000..6b338f9
 +</LinearLayout>
 diff --git a/GameMode/res/values-night/colors.xml b/GameMode/res/values-night/colors.xml
 new file mode 100644
-index 0000000..e3625ca
+index 0000000..7d1d01d
 --- /dev/null
 +++ b/GameMode/res/values-night/colors.xml
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,16 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <color name="card_surface">#FF1E222B</color>
@@ -1477,10 +1611,9 @@ index 0000000..e3625ca
 +    <color name="badge_limit">#FFFABB05</color>
 +    <color name="badge_thermal">#FFEA4335</color>
 +    <color name="text_secondary">#FF9AA0A6</color>
-+    <color name="panel_bg">#FF161A22</color>
 +</resources>
 diff --git a/GameMode/res/values-zh-rCN/strings.xml b/GameMode/res/values-zh-rCN/strings.xml
-index c5c9fcd..ff82b0a 100644
+index c5c9fcd..bf1928c 100644
 --- a/GameMode/res/values-zh-rCN/strings.xml
 +++ b/GameMode/res/values-zh-rCN/strings.xml
 @@ -1,14 +1,16 @@
@@ -1502,7 +1635,7 @@ index c5c9fcd..ff82b0a 100644
      <string name="unavailable">暂时无法使用游戏设置。</string>
      <string name="failed">设置保存失败，请重试。</string>
      <string name="battery">省电</string>
-@@ -16,4 +18,105 @@
+@@ -16,4 +18,111 @@
      <string name="performance">性能</string>
      <string name="custom">自定义</string>
      <string name="game_summary">%1$s · %2$s</string>
@@ -1607,13 +1740,19 @@ index c5c9fcd..ff82b0a 100644
 +    <string name="hud_fps_placeholder">FPS --</string>
 +    <string name="hud_bypass_short">旁路</string>
 +    <string name="hud_close_desc">关闭性能浮窗</string>
++    <string name="pin_geek_tile_title">极客面板快捷磁贴</string>
++    <string name="pin_geek_tile_desc">将「极客面板」添加到下拉快捷设置，随时一键开关性能浮窗、真旁路供电与色彩预设。</string>
++    <string name="pin_geek_tile_button">添加「极客面板」快捷磁贴</string>
++    <string name="pin_tile_added">已添加「极客面板」快捷磁贴</string>
++    <string name="pin_tile_already_added">「极客面板」磁贴已在快捷设置中</string>
++    <string name="pin_tile_unavailable">当前无法自动添加，请在下拉快捷设置编辑栏中手动添加「极客面板」。</string>
  </resources>
 diff --git a/GameMode/res/values/colors.xml b/GameMode/res/values/colors.xml
 new file mode 100644
-index 0000000..580afd3
+index 0000000..5352a61
 --- /dev/null
 +++ b/GameMode/res/values/colors.xml
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,24 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <color name="card_surface">#FFF3F5F9</color>
@@ -1629,7 +1768,6 @@ index 0000000..580afd3
 +    <color name="badge_limit">#FFE37400</color>
 +    <color name="badge_thermal">#FFD93025</color>
 +    <color name="text_secondary">#FF5F6368</color>
-+    <color name="panel_bg">#FFFFFFFF</color>
 +    <color name="swatch_red">#FFE53935</color>
 +    <color name="swatch_green">#FF43A047</color>
 +    <color name="swatch_blue">#FF1E88E5</color>
@@ -1640,7 +1778,7 @@ index 0000000..580afd3
 +    <color name="swatch_gray_dark">#FF262626</color>
 +</resources>
 diff --git a/GameMode/res/values/strings.xml b/GameMode/res/values/strings.xml
-index e98da23..741ce76 100644
+index e98da23..681182e 100644
 --- a/GameMode/res/values/strings.xml
 +++ b/GameMode/res/values/strings.xml
 @@ -1,14 +1,16 @@
@@ -1662,7 +1800,7 @@ index e98da23..741ce76 100644
      <string name="unavailable">Game settings are unavailable.</string>
      <string name="failed">Could not save this setting. Please try again.</string>
      <string name="battery">Battery saver</string>
-@@ -16,4 +18,105 @@
+@@ -16,4 +18,111 @@
      <string name="performance">Performance</string>
      <string name="custom">Custom</string>
      <string name="game_summary">%1$s · %2$s</string>
@@ -1767,13 +1905,19 @@ index e98da23..741ce76 100644
 +    <string name="hud_fps_placeholder">FPS --</string>
 +    <string name="hud_bypass_short">BYPASS</string>
 +    <string name="hud_close_desc">Close performance HUD</string>
++    <string name="pin_geek_tile_title">Geek Panel Quick Settings tile</string>
++    <string name="pin_geek_tile_desc">Pin Geek Panel to Quick Settings for one-tap access to the Floating HUD, True Bypass, and color presets.</string>
++    <string name="pin_geek_tile_button">Pin Geek Panel tile</string>
++    <string name="pin_tile_added">Added Geek Panel Quick Settings tile</string>
++    <string name="pin_tile_already_added">Geek Panel tile is already in Quick Settings</string>
++    <string name="pin_tile_unavailable">Could not pin tile automatically. Add Geek Panel from Quick Settings edit.</string>
  </resources>
 diff --git a/GameMode/src/org/lineageos/sagit/gamemode/BatteryProtectionActivity.java b/GameMode/src/org/lineageos/sagit/gamemode/BatteryProtectionActivity.java
 new file mode 100644
-index 0000000..28b41aa
+index 0000000..38bacae
 --- /dev/null
 +++ b/GameMode/src/org/lineageos/sagit/gamemode/BatteryProtectionActivity.java
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,229 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package org.lineageos.sagit.gamemode;
 +
@@ -1875,6 +2019,10 @@ index 0000000..28b41aa
 +            refreshControls();
 +            refreshTelemetryUi();
 +        });
++
++        Button pinTileBtn = findViewById(R.id.btn_pin_geek_tile);
++        UiHelper.styleChip(pinTileBtn, false);
++        pinTileBtn.setOnClickListener(v -> UiHelper.requestPinGeekPanelTile(this));
 +    }
 +
 +    @Override
@@ -3158,7 +3306,7 @@ index 0000000..21ecfc2
 +    }
 +}
 diff --git a/GameMode/src/org/lineageos/sagit/gamemode/GameModeActivity.java b/GameMode/src/org/lineageos/sagit/gamemode/GameModeActivity.java
-index 24e8195..1e5dc18 100644
+index 24e8195..80b76ca 100644
 --- a/GameMode/src/org/lineageos/sagit/gamemode/GameModeActivity.java
 +++ b/GameMode/src/org/lineageos/sagit/gamemode/GameModeActivity.java
 @@ -9,11 +9,10 @@ import android.content.Intent;
@@ -3199,7 +3347,7 @@ index 24e8195..1e5dc18 100644
      private int generation;
  
      @Override
-@@ -47,21 +51,20 @@ public final class GameModeActivity extends Activity {
+@@ -47,21 +51,23 @@ public final class GameModeActivity extends Activity {
          super.onCreate(state);
          requestWindowFeature(Window.FEATURE_NO_TITLE);
          setContentView(R.layout.game_modes);
@@ -3223,10 +3371,13 @@ index 24e8195..1e5dc18 100644
 +        UiHelper.styleChip(addApp, true);
 +        addApp.setOnClickListener(v -> GamePickerDialog.show(
 +                this, worker, listedPackages, this::refreshGames));
++        Button pinTile = findViewById(R.id.pin_geek_tile);
++        UiHelper.styleChip(pinTile, false);
++        pinTile.setOnClickListener(v -> UiHelper.requestPinGeekPanelTile(this));
      }
  
      @Override
-@@ -70,6 +73,7 @@ public final class GameModeActivity extends Activity {
+@@ -70,6 +76,7 @@ public final class GameModeActivity extends Activity {
          if (games == null) {
              status.setText(R.string.unavailable);
              dnd.setEnabled(false);
@@ -3234,7 +3385,7 @@ index 24e8195..1e5dc18 100644
              return;
          }
          refreshDnd();
-@@ -119,6 +123,9 @@ public final class GameModeActivity extends Activity {
+@@ -119,6 +126,9 @@ public final class GameModeActivity extends Activity {
          worker.execute(() -> {
              List<Map<String, String>> rows = new ArrayList<>();
              HashSet<String> seen = new HashSet<>();
@@ -3244,7 +3395,7 @@ index 24e8195..1e5dc18 100644
              PackageManager pm = getPackageManager();
              Intent query = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
              try {
-@@ -128,17 +135,21 @@ public final class GameModeActivity extends Activity {
+@@ -128,17 +138,21 @@ public final class GameModeActivity extends Activity {
                      ApplicationInfo app = entry.activityInfo.applicationInfo;
                      if (!seen.add(app.packageName)) continue;
                      // Delegate game recognition to GameManagerService so domestic/channel
@@ -3271,7 +3422,7 @@ index 24e8195..1e5dc18 100644
                  }
              } catch (SecurityException e) {
                  runOnUiThread(() -> {
-@@ -152,44 +163,33 @@ public final class GameModeActivity extends Activity {
+@@ -152,44 +166,33 @@ public final class GameModeActivity extends Activity {
              rows.sort((a, b) -> collator.compare(a.get("label"), b.get("label")));
              runOnUiThread(() -> {
                  if (token != generation) return;
@@ -3452,10 +3603,10 @@ index 0000000..e6cbdcf
 +}
 diff --git a/GameMode/src/org/lineageos/sagit/gamemode/GeekPanelDialog.java b/GameMode/src/org/lineageos/sagit/gamemode/GeekPanelDialog.java
 new file mode 100644
-index 0000000..9c04a0b
+index 0000000..7f74228
 --- /dev/null
 +++ b/GameMode/src/org/lineageos/sagit/gamemode/GeekPanelDialog.java
-@@ -0,0 +1,234 @@
+@@ -0,0 +1,242 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package org.lineageos.sagit.gamemode;
 +
@@ -3502,6 +3653,7 @@ index 0000000..9c04a0b
 +    private TextView bypassBadge;
 +    private TextView liveLine1;
 +    private TextView liveLine2;
++    private TextView liveLine3;
 +    private Switch hudSwitch;
 +    private Switch bypassSwitch;
 +    private Button colorStandard;
@@ -3524,6 +3676,9 @@ index 0000000..9c04a0b
 +            ActivityLauncher launcher,
 +            Runnable onStateChanged) {
 +        super(context);
++        // Must be requested before TileService.showDialog() touches getDecorView(),
++        // otherwise PhoneWindow installs an empty dialog title strip.
++        requestWindowFeature(Window.FEATURE_NO_TITLE);
 +        this.chargingController = chargingController;
 +        this.displayController = new DisplayColorController(context);
 +        this.telemetryReader = new TelemetryReader(context, chargingController);
@@ -3534,7 +3689,6 @@ index 0000000..9c04a0b
 +    @Override
 +    protected void onCreate(Bundle savedInstanceState) {
 +        super.onCreate(savedInstanceState);
-+        requestWindowFeature(Window.FEATURE_NO_TITLE);
 +        setContentView(R.layout.dialog_geek_panel);
 +        Window window = getWindow();
 +        if (window != null) {
@@ -3572,6 +3726,7 @@ index 0000000..9c04a0b
 +        bypassBadge = findViewById(R.id.panel_bypass_badge);
 +        liveLine1 = findViewById(R.id.panel_live_line1);
 +        liveLine2 = findViewById(R.id.panel_live_line2);
++        liveLine3 = findViewById(R.id.panel_live_line3);
 +        hudSwitch = findViewById(R.id.panel_switch_hud);
 +        bypassSwitch = findViewById(R.id.panel_switch_bypass);
 +        colorStandard = findViewById(R.id.panel_color_standard);
@@ -3686,6 +3841,10 @@ index 0000000..9c04a0b
 +        String pct = p.capacityPct >= 0 ? (p.capacityPct + "%") : "--";
 +        liveLine2.setText(String.format(Locale.US, "BAT %s  ·  %s  ·  %s", pct, temp, watt));
 +
++        boolean zh = TelemetryParser.isChineseLocale(
++                getContext().getResources().getConfiguration().getLocales().get(0));
++        liveLine3.setText(TelemetryParser.formatMemoryLine(snap.memory, zh));
++
 +        bypassBadge.setText(BatteryProtectionActivity.stateLabelRes(p.bypassState));
 +        UiHelper.styleBadge(bypassBadge, BatteryProtectionActivity.stateColorRes(p.bypassState));
 +    }
@@ -3776,10 +3935,10 @@ index 0000000..885496f
 +}
 diff --git a/GameMode/src/org/lineageos/sagit/gamemode/PerfOverlayService.java b/GameMode/src/org/lineageos/sagit/gamemode/PerfOverlayService.java
 new file mode 100644
-index 0000000..bce8f4f
+index 0000000..528ceb4
 --- /dev/null
 +++ b/GameMode/src/org/lineageos/sagit/gamemode/PerfOverlayService.java
-@@ -0,0 +1,307 @@
+@@ -0,0 +1,309 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package org.lineageos.sagit.gamemode;
 +
@@ -4055,7 +4214,9 @@ index 0000000..bce8f4f
 +        String gpu = p.gpuMhz >= 0 ? (p.gpuMhz + "M") : "--";
 +        clocksText.setText(String.format(Locale.US, "CPU %s · GPU %s", cpu, gpu));
 +
-+        memoryText.setText(TelemetryParser.formatMemoryLine(snap.memory));
++        boolean zh = TelemetryParser.isChineseLocale(
++                getResources().getConfiguration().getLocales().get(0));
++        memoryText.setText(TelemetryParser.formatMemoryLine(snap.memory, zh));
 +    }
 +
 +    private Notification buildNotification() {
@@ -4089,10 +4250,10 @@ index 0000000..bce8f4f
 +}
 diff --git a/GameMode/src/org/lineageos/sagit/gamemode/TelemetryParser.java b/GameMode/src/org/lineageos/sagit/gamemode/TelemetryParser.java
 new file mode 100644
-index 0000000..20bfa00
+index 0000000..5ef58a3
 --- /dev/null
 +++ b/GameMode/src/org/lineageos/sagit/gamemode/TelemetryParser.java
-@@ -0,0 +1,250 @@
+@@ -0,0 +1,281 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package org.lineageos.sagit.gamemode;
 +
@@ -4116,6 +4277,7 @@ index 0000000..20bfa00
 +    private static final int FIELD_COUNT = 12;
 +    private static final int TEMP_FAULT_SENTINEL = -999;
 +    private static final int THERMAL_CUTOFF_LEVEL = 7;
++    private static final int ZRAM_ONLY_MAX_MIB = 2560;
 +
 +    public enum BypassState {
 +        NORMAL,
@@ -4310,15 +4472,45 @@ index 0000000..20bfa00
 +        return l + "/" + b + "G";
 +    }
 +
++    public static boolean isChineseLocale(Locale locale) {
++        return locale != null && "zh".equals(locale.getLanguage());
++    }
++
 +    public static String formatMemoryLine(MemoryStats stats) {
-+        if (stats == null || stats.memTotalMiB <= 0) return "RAM -- · ZRAM --";
-+        String ram = String.format(Locale.US, "%.1fG", stats.memAvailableMiB / 1024.0f);
-+        if (stats.swapTotalMiB <= 0) {
-+            return "AVAIL " + ram + " · SWAP OFF";
++        return formatMemoryLine(stats, false);
++    }
++
++    public static String formatMemoryLine(MemoryStats stats, boolean chinese) {
++        if (stats == null || stats.memTotalMiB <= 0) {
++            return chinese ? "内存 --" : "RAM --";
 +        }
-+        String swapUsed = String.format(Locale.US, "%.1f", stats.swapUsedMiB / 1024.0f);
-+        String swapTotal = String.format(Locale.US, "%.1fG", stats.swapTotalMiB / 1024.0f);
-+        return "AVAIL " + ram + " · ZRAM " + swapUsed + "/" + swapTotal;
++        int memUsedMiB = Math.max(0, stats.memTotalMiB - stats.memAvailableMiB);
++        String base = (chinese ? "内存 " : "RAM ")
++                + formatGiB1(memUsedMiB) + "/" + formatGiB1(stats.memTotalMiB);
++        if (stats.swapTotalMiB <= 0) {
++            return base + (chinese ? " (未开扩展)" : " (Swap off)");
++        }
++        String swapUsed = formatGiB1(stats.swapUsedMiB);
++        if (stats.swapTotalMiB <= ZRAM_ONLY_MAX_MIB) {
++            return base + (chinese ? " (压缩" + swapUsed + ")" : " (ZRAM " + swapUsed + ")");
++        }
++        String swapTotal = formatCompactGiB(stats.swapTotalMiB);
++        return base + (chinese
++                ? " (压缩+扩展" + swapUsed + "/" + swapTotal + ")"
++                : " (Swap " + swapUsed + "/" + swapTotal + ")");
++    }
++
++    private static String formatGiB1(int mib) {
++        return String.format(Locale.US, "%.1fG", Math.max(0, mib) / 1024.0f);
++    }
++
++    private static String formatCompactGiB(int mib) {
++        float gb = Math.max(0, mib) / 1024.0f;
++        int rounded = Math.round(gb);
++        if (rounded > 0 && Math.abs(gb - rounded) < 0.15f) {
++            return rounded + "G";
++        }
++        return String.format(Locale.US, "%.1fG", gb);
 +    }
 +
 +    private static int parseIntOrDefault(String token, int fallback) {
@@ -4448,23 +4640,31 @@ index 0000000..96a3ac3
 +}
 diff --git a/GameMode/src/org/lineageos/sagit/gamemode/UiHelper.java b/GameMode/src/org/lineageos/sagit/gamemode/UiHelper.java
 new file mode 100644
-index 0000000..1f40534
+index 0000000..85f9b0d
 --- /dev/null
 +++ b/GameMode/src/org/lineageos/sagit/gamemode/UiHelper.java
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,149 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package org.lineageos.sagit.gamemode;
 +
++import android.app.Activity;
++import android.app.StatusBarManager;
++import android.content.ComponentName;
 +import android.content.Context;
 +import android.content.Intent;
++import android.content.res.Configuration;
 +import android.graphics.Insets;
 +import android.graphics.drawable.GradientDrawable;
++import android.graphics.drawable.Icon;
 +import android.provider.Settings;
 +import android.view.View;
++import android.view.Window;
 +import android.view.WindowInsets;
++import android.view.WindowInsetsController;
 +import android.widget.Button;
++import android.widget.Toast;
 +
-+/** Shared visual tokens, insets, chip styling, and safe navigation helpers. */
++/** Shared visual tokens, insets, system bar contrast, QS tile pinning, and safe navigation. */
 +public final class UiHelper {
 +    private static final String SETTINGS_PACKAGE = "com.android.settings";
 +    private static final String SYSTEM_DASHBOARD =
@@ -4475,12 +4675,75 @@ index 0000000..1f40534
 +    private UiHelper() {}
 +
 +    public static void applySystemBarInsets(View root) {
++        applyLightSystemBars(root);
 +        root.setOnApplyWindowInsetsListener((view, insets) -> {
++            applyLightSystemBars(view);
 +            Insets bars = insets.getInsets(
 +                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
 +            view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
 +            return insets;
 +        });
++    }
++
++    public static void applyLightSystemBars(View view) {
++        if (view == null) return;
++        boolean isNight = (view.getResources().getConfiguration().uiMode
++                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
++        int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
++                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
++        int appearance = isNight ? 0 : mask;
++        WindowInsetsController controller = view.getWindowInsetsController();
++        if (controller == null && view.getContext() instanceof Activity) {
++            Window window = ((Activity) view.getContext()).getWindow();
++            if (window != null) {
++                window.getDecorView();
++                controller = window.getInsetsController();
++            }
++        }
++        if (controller != null) {
++            controller.setSystemBarsAppearance(appearance, mask);
++        }
++    }
++
++    public static void requestPinGeekPanelTile(Activity activity) {
++        if (activity == null) return;
++        StatusBarManager sbm = activity.getSystemService(StatusBarManager.class);
++        if (sbm == null) {
++            Toast.makeText(activity, R.string.pin_tile_unavailable, Toast.LENGTH_SHORT).show();
++            return;
++        }
++        ComponentName component = new ComponentName(activity, GeekPanelTileService.class);
++        Icon icon = Icon.createWithResource(activity, R.drawable.ic_geek_tile);
++        try {
++            sbm.requestAddTileService(
++                    component,
++                    activity.getString(R.string.tile_geek_panel),
++                    icon,
++                    activity.getMainExecutor(),
++                    result -> showPinTileResult(activity, result));
++        } catch (RuntimeException e) {
++            Toast.makeText(activity, R.string.pin_tile_unavailable, Toast.LENGTH_SHORT).show();
++        }
++    }
++
++    private static void showPinTileResult(Activity activity, Integer result) {
++        if (activity.isFinishing() || activity.isDestroyed() || result == null) return;
++        int msgRes;
++        switch (result) {
++            case StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED:
++                msgRes = R.string.pin_tile_added;
++                break;
++            case StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED:
++                msgRes = R.string.pin_tile_already_added;
++                break;
++            case StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED:
++            case StatusBarManager.TILE_ADD_REQUEST_RESULT_DIALOG_DISMISSED:
++                return;
++            default:
++                msgRes = R.string.pin_tile_unavailable;
++                break;
++        }
++        Toast.makeText(activity, msgRes, Toast.LENGTH_SHORT).show();
 +    }
 +
 +    public static int dp(Context context, int dp) {
