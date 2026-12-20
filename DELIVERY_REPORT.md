@@ -1,10 +1,51 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-20 · Phase 5，最新优化版 `1797686751` 在 `1797579833` 四大模块改造（95°C 近无温控 + 电池充电保护、Plan B 四大核常驻调度与 UFS 2.1 `deadline` 优化、`RssAnon` LMKD 零击杀修复、Adreno V490 与浏览器沙箱修复）的基础上，彻底修复**个人热点一开即关**（`0123` 内核 `close_range(2)` 反向移植 + `0124` `qcacld-3.0` 随机 MAC 槽位泄漏修复），并将内存扩展默认策略升级为按 RAM 分档（**4 GB RAM 默认 2 GB ZRAM、6/8 GB RAM 默认 4 GB ZRAM，闪存扩展默认 2 GB**，支持独立调档与显式关闭）。已在小米 6 完成保留数据升级、三分区与公开单包 ZIP 3/3 逐块读回一致、连续 6 次热点开关压测与真机默认态验收，专项限制见下文。
+2026-12-20 · Phase 5，最新优化版 `1797776073` 在 `1797686751`（Wi-Fi 个人热点彻底修复、95°C 近无温控 + 电池保护、Plan B 四大核常驻调度与 UFS 2.1 `deadline`、`RssAnon` LMKD 零击杀修复、Adreno V490 与浏览器沙箱修复）的基础上，完整引入 **GitHub 在线自动 OTA 更新（含 F2FS `uncrypt` 与常驻 Recovery 自动同步）**、**游戏无声修复（禁用异常 AAudio MMAP）**、**极客套件（充电上限与真旁路供电、下拉极客面板、单行内存性能浮窗、硬件 LiveDisplay RGB/HSIC 色彩与夜间极暗护眼、自定义游戏列表与分辨率缩放）**、**多生态蓝牙耳机弹窗**、**Aperture 双摄相机 + Google 相册**、**冻结后台主动 ZRAM 压缩回收**与**全机型 2 GB + 2 GB 统一默认内存扩展**，且原生签名 ZIP 降至 `1.8960 GiB`（低于 2 GiB 达 `106.51 MiB`）。已在 6 GB 小米 6 真机通过免电脑内置「系统更新」本地导入 → F2FS `uncrypt` → 常驻 Recovery 验签刷入 → `vendor_flash_recovery` 自动同步，并完成 **10/10 全项实机验收**（0 崩溃、0 新增 AVC 拒绝）。
 
-R7 的位图传输故障经 0018 修复。R8 通过签名、安装、分区读回、两次启动、桌面、联网、触控、声音及内存回收检查。优化版 `1797490666` → `1797508722` → `1797579833` → `1797686751` 在同签名链上依次完成保留数据升级与真机闭环验收。
+R7 的位图传输故障经 0018 修复。R8 通过签名、安装、分区读回、两次启动、桌面、联网、触控、声音及内存回收检查。优化版 `1797490666` → `1797508722` → `1797579833` → `1797686751` → `1797776073` 在同签名链上依次完成保留数据升级与真机闭环验收。
 
-## 优化版 1797686751
+## 优化版 1797776073
+
+[GitHub Releases](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/tag/pixelos-17-sagit-1797776073) · [新版安装与 OTA 指南](docs/INSTALL.md) · [更新日志](ota/changelog.md) · [优化记录](CHANGELOG_OPTIMIZATIONS.md)
+
+**免电脑全自动保留数据升级闭环跑通，10/10 全项真机实测通过，全程 0 崩溃、0 新增 SELinux AVC 拒绝。** 在 6 GB 小米 6 上直接通过内置「系统更新」（`net.pixelos.ota`）导入 `2,035,804,556` 字节签名 ZIP，实测 F2FS `uncrypt`（`21.06s`，`497,023` 块，0 AVC）→ 自动重启常驻 Recovery 整包 RSA 验签与分区块刷入 → 自动开机进入 `1797776073`（总计 `242.3s`）→ 首次开机自动触发 `vendor_flash_recovery` 将 `/vendor/etc/recovery.img` 同步至常驻 Recovery（`2.35s`，0 AVC），全部用户应用与 `/data` 完整保留。
+
+### 公开单包与校验文件（1797776073）
+
+[单个完整 ZIP](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797776073/PixelOS_sagit-17.0-tuned.zip) · [OTA Feed](ota/sagit.json) · [安装与回退](docs/INSTALL.md) · [校验表](releases/1797776073/SHA256SUMS) · [发布清单](releases/1797776073/release.json) · [锁定源码](releases/1797776073/manifest.xml)
+
+本版通过 `0130` 精简重型预装动态壁纸，原生签名完整包即为 `2,035,804,556` 字节（`1.8960 GiB`，低于 GitHub 单附件 2 GiB 上限 `106.51 MiB`），**无需 Brotli 二次重压与重签**，直接发布原生签名产物。`ota_property_files` 为 `metadata:69:327,metadata.pb:464:207`。
+
+| 发布文件（6/6 `SHA256SUMS` 校验通过） | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `PixelOS_sagit-17.0-tuned.zip` | 2,035,804,556 | `43019771e55a4d23ae99df250e81ea977f169613599cb4367cda45afa30b4a81` |
+| `boot.img` | 16,371,712 | `b4da763002241b99a4c37a73f7610db0df847f92033649d3619925f994c5f328` |
+| `recovery.img` | 30,470,144 | `b0b298c159426be6e3419e2a11596a73f5a56e373ed2663aff80cebc308adc14` |
+| `manifest.xml` | 295,789 | `408f46a793c04731f7023c5d0bb48c4ee557c7ed438ed1f921a1c064d1f44d7c` |
+| `releasekey.x509.pem` | 1,135 | `3fd82c055b4863953bc76cde7fb0ee486696bd0f2567f16abd8ff7138edbb231` |
+| `release.json` | 17,860 | `bbb7baa6a39a7be809cdfa874ba1163299ae712855189bf5b48be5d9eb575d57` |
+
+### 改造范围、静态门控与编译签名（1797776073）
+
+- **补丁栈与指纹**：源码检查点维持 `010b395`（`checkpoint-phase4-gamemode`），控制仓提交 [4d66153](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/4d661535530404e2aabd6ec2a9abd83c9bfa0fdd)，应用 **58 份 Phase 5 补丁**（18 份公共 + 40 份优化，`series_sha256` 为 `c68e2128337999662a9bdeb9cd94e58a475a6788584cdb69860890efe808b6d0`）。相对 `1797686751` 新增 `0125`–`0140` 并更新 `0103`/`0104`/`0106`。
+- **离线门控与 OTA Feed 校验**：macOS Stage A 静态/宿主回归与 `unittest`（124 项）全数通过；`scripts/update_ota_feed.py generate` 与 `verify` 交叉校验 `ota/sagit.json`、`ota/changelog.md`、`releases/1797776073/` 及完整 ZIP 字节偏移（`metadata:69:327,metadata.pb:464:207`）全部通过。
+
+### 1797776073 真机 10/10 全项实测矩阵
+
+| # | 验收项目 | 实机观测证据 | 结论 |
+| ---: | --- | --- | --- |
+| 1 | **免电脑 OTA + F2FS `uncrypt` + Recovery 自动同步** | `UpdateImporter` 导入并验签 2.04 GB ZIP 耗时 `30s`；开启「同步更新 Recovery」（`persist.vendor.recovery_update=true`，0 `updater_app` AVC）；`uncrypt` 写出 `/cache/recovery/block.map`（`497,023` 块）并在 `21.06s` 退出 `0`（0 AVC）；自动重启常驻 Recovery 验签刷入并进系统（`242.3s`）；首次开机 `vendor_flash_recovery` 将 `1797776073` `recovery.img` 写入常驻 Recovery 并在 `2.35s` 退出 `0`（0 AVC）；`ro.build.date.utc=1797776073`、`release-keys`、`Enforcing`、`net.pixelos.build_type=tuned`，全部用户应用与 `/data`（`112G`，已用 `41G`）完好保留 | **PASS** |
+| 2 | **`0139` 硬件 LiveDisplay 调色与 HSIC** | **0 `SecurityException`**；`dumpsys lineagelivedisplay` 实时寄存器验证：基线 `hw=[255,255,255]` `HSIC={0,0}`；`鲜艳通透` `HSIC={sat=0.45, contrast=0.25}`；`护眼暖色` `hw=[255,229,193]` `HSIC={sat=-0.10, contrast=-0.05}`；`夜间极暗` `hw=[244,219,183]` `HSIC={sat=-0.15, contrast=-0.10}` + `extra_dim=1/65`；`恢复默认` 干净回滚 | **PASS** |
+| 3 | **`0137` 独立 `taskAffinity` 与浅色状态栏打磨** | `GameModeActivity`（`t206`）→ 回桌面 → `BatteryProtectionActivity`（`t207`）独立任务栈互不串页；色彩/充电保护/耳机弹窗页浅色模式下深色状态栏图标清晰 | **PASS** |
+| 4 | **`0137` 充电保护 4 列遥测 + 磁贴按钮 + 真旁路** | 4 列遥测（`41.0°C / 4.03V / -101 mA / 0.4W`）间距清晰，底部展示一键「添加『极客面板』快捷磁贴」；真旁路 ON（`status: 4 NOT_CHARGING`）→ OFF（`status: 2 CHARGING`）切换及恢复正常 | **PASS** |
+| 5 | **`0137` 无标题栏极客面板 + 单行内存 HUD** | `GeekPanelDialog` 消除空白标题栏并单行显示 `内存 3.9G/5.6G (压缩0.1G)`；`PerfOverlayService` 浮窗单行紧凑渲染 `FPS 11 \| 41.0°C \| 0.2W \| CPU 1.48/2.27G · GPU 257M \| 内存 3.9G/5.6G (压缩0.1G)` 零换行，关闭后干净退出 | **PASS** |
+| 6 | **`0140` 多生态蓝牙耳机弹窗 (`SagitEarbudsPopup`)** | 「设置 → 已连接的设备」正常注入「蓝牙耳机弹窗」入口；`/system/product/etc/default-permissions/default-permissions-sagit-earbuds.xml` 预授 `BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT` / `POST_NOTIFICATIONS`（`GRANTED_BY_DEFAULT`）；`EarbudsMonitorService` 开机自启（`isForeground=true`，0 崩溃）；「预览弹窗效果」循环正常绘制 Apple AirPods Pro 2、Samsung Galaxy Buds2 Pro、Fast Pair Pixel Buds Pro 2 与 Xiaomi Buds 4 Pro 四张圆角卡片 | **PASS** |
+| 7 | **`0138` 游戏音频无声修复回归** | `aaudio.mmap_policy=1`、`aaudio.mmap_exclusive_policy=1`、`aaudio.hw_burst_min_usec=2000`，`/vendor/etc/audio_policy_configuration.xml` 中 `mmap_no_irq` 为 `0` | **PASS** |
+| 8 | **Aperture 双摄与 Google 相册回归** | `Aperture` 正常打开 `Device 0`（0 崩溃），`Photos` 正常打开（0 崩溃） | **PASS** |
+| 9 | **内存配置继承与冻结后台 ZRAM 回收** | `MemTotal=5,859,308 kB`、`SwapTotal=2,097,148 kB`（升级保留本机先前配置）、`MemAvailable=1,691,904 kB`；`use_freezer=true`（`freeze_debounce=5000`，`Apps frozen: 57`），`sagit-game-compact` 实机自动触发并在 `35–76 ms` 内以 `0` 退出（0 AVC） | **PASS** |
+| 10 | **SELinux AVC、崩溃与现场恢复审计** | `logcat -b crash` **0 崩溃**；全部涉及与新增子系统（`updater_app`、`uncrypt`、`vendor_flash_recovery`、`sagit_thermal`、`platform_app`、`lmkd`、`hal_audio`、`audioserver`、`system_server`）**0 新增 AVC denial**；所有测试临时项恢复干净 | **PASS** |
+
+## 优化版 1797686751（历史版本）
 
 [GitHub Releases](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/tag/pixelos-17-sagit-1797686751) · [新版安装指南](docs/INSTALL.md) · [优化记录](CHANGELOG_OPTIMIZATIONS.md)
 

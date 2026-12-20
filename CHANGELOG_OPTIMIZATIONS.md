@@ -1,6 +1,6 @@
 # PixelOS 17 · 小米 6 优化记录
 
-设备为 sagit，MSM8998、Adreno 540、6 GB RAM。macOS 检查覆盖源代码与宿主模拟。2026-12-17 至 2026-12-19 在 WSL2 陆续完成 R8 验收、优化版 `1797490666`、浏览器修复版 `1797508722`、四大模块全栈改造版 `1797579833` 以及热点修复与 RAM 分档默认内存扩展版 [`1797686751`](DELIVERY_REPORT.md#优化版-1797686751) 构建签名。`1797686751` 已在小米 6 真机完成保留数据升级、三分区与公开单包 ZIP 逐块读回一致、连续 6 次个人热点开关压测与真机默认态验证。不同阶段应整套取用同名标签，并使用同一批 Phase 5 兼容修复。
+设备为 sagit，MSM8998、Adreno 540、6 GB RAM。macOS 检查覆盖源代码与宿主模拟。2026-12-17 至 2026-12-20 在 WSL2 陆续完成 R8 验收、优化版 `1797490666`、浏览器修复版 `1797508722`、四大模块全栈改造版 `1797579833`、热点修复版 `1797686751` 以及最新全功能版 [`1797776073`](DELIVERY_REPORT.md#优化版-1797776073) 构建签名。`1797776073` 已在小米 6 真机通过免电脑内置「系统更新」全自动保留数据升级（含 F2FS `uncrypt`、常驻 Recovery 验签刷入与首次开机自动同步 Recovery）并完成 10/10 全项验收。不同阶段应整套取用同名标签，并使用同一批 Phase 5 兼容修复。
 
 | 检查点 | 分支 | 新增内容 |
 | --- | --- | --- |
@@ -73,6 +73,34 @@
 - top-app 可用 0–7，后台组、system-background 和 restricted 与小核掩码取交集。GMS 在这些组内时随组限制，前台、导航和通话等不强迁。共享小核时钟无法给单一后台任务硬锁低频。用户态保留原始值和过渡状态，退出时尊重其他控制者的后续更改。
 - 可选免打扰默认关闭。开启后抑制普通应用提示音、振动与悬浮横幅，保留来电、闹钟、系统、紧急、全屏与前台服务类通知。保持用户原有全局勿扰设置。Wi-Fi 低延迟由系统请求并归因给游戏 UID，实际效果受驱动与系统策略影响。
 - 识别后台 dexopt、Play 服务和商店的部分更新维护 Job。保留前台服务及更高偏好、用户发起和加急任务。组件名混淆或由其他调度器启动的更新可能不受此规则影响。退出后由原调度器重新评估，不停用 Play 服务或推送通道。
+
+### 优化版 1797776073：GitHub 在线自动 OTA、游戏音频修复、极客套件、多生态耳机弹窗、双摄相机与冻结后台回收
+
+控制仓 [4d66153](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/4d661535530404e2aabd6ec2a9abd83c9bfa0fdd) 在 `1797686751` 基础上新增 16 份优化补丁并完善内存默认策略（合计 **58 份 Phase 5 补丁**：18 份公共 + 40 份优化，`series_sha256` 为 `c68e2128337999662a9bdeb9cd94e58a475a6788584cdb69860890efe808b6d0`）：
+
+1. **GitHub 在线自动 OTA 更新与常驻 Recovery 同步（`0125` / `0126` / `0127`）**：
+   - `0125` 启用 `Updater`（`net.pixelos.ota`）及 `sagit` 产品级 RRO，指向本仓 `ota/sagit.json` 与 `ota/changelog.md`。
+   - `0126` 补全简体中文界面、修复 Full-Treble 下 `vendor_configs_file` 同步 Recovery 开关、修复 `ChangelogRepository` Okio EOF、强化双校验（SHA-256 + 整包 RSA）与多跳 HTTPS-only 重定向/截断保护，并补齐 F2FS `fsync` + 进度/取消可控的 `.uncrypt` 拷贝；`0127` 为 `net.pixelos.build_type` 增加 `custom_version_prop` SELinux 标签。
+   - 配套确定性脚本 `scripts/update_ota_feed.py`、`tests/test_ota_feed.py` 与 `tools/check_updater.py`。
+2. **彻底修复游戏二次启动无声（`0138`）**：
+   - 禁用 MSM8998 4.4 内核上异常的 AAudio MMAP 通路（`aaudio.mmap_policy=1`、`aaudio.mmap_exclusive_policy=1`、`aaudio.hw_burst_min_usec=2000`），移除 `audio_policy_configuration.xml` 中 `mmap_no_irq_out` / `mmap_no_irq_in` mixPorts 与路由，令游戏音频稳定回落至 FastMixer AudioTrack（MultiMedia5），彻底修复《QQ 飞车》等游戏二次启动静默问题。
+3. **充电保护、真旁路供电与硬件遥测（`0134`）**：
+   - 在 `sagit-thermal` 扩展电池充电上限（`75% / 80% / 85% / 90%` 带 5% 迟滞防微充）、手动真旁路供电（≤15% 自动恢复防关机）与游戏自动旁路供电（≤25% 自动恢复），保留底层电池/`xo_therm` 温控与 PMIC 安全底线，并暴露只读电压/电流/温度/功率与频率遥测接口。
+4. **硬件屏幕色彩与夜间极暗护眼（`0137` / `0139`）**：
+   - `0139` 修复 `LiveDisplayService` 在检查 `MANAGE_LIVEDISPLAY` 权限后未调用 `Binder.clearCallingIdentity()` 导致跨进程调用报 `SecurityException`（`Package android does not belong to ...`）的缺陷。
+   - 在「设置 → 显示 → 屏幕色彩与护眼」提供一键预设（`原厂标准` / `鲜艳通透` / `护眼暖色` / `夜间极暗`）、硬件 RGB 三原色（50%–100%）、HSIC 饱和度/对比度及重启保留的 Extra-Dim 夜间极暗护眼。
+5. **极客面板磁贴、单行内存悬浮窗与 UI 打磨（`0137`）**：
+   - 在 `SagitGameMode` 集成「极客面板」快捷设置磁贴（支持设置页通过 `StatusBarManager.requestAddTileService()` 一键添加）、无空白标题栏的快捷控制面板（一键开关悬浮窗、真旁路供电、色彩预设与四大入口直达）与免 Root `PerfOverlayService` 性能浮窗（单行紧凑显示 `FPS | 温度 | 功耗 | CPU/GPU 频率 | 内存 X.XG/5.6G (压缩Y.YG)`，零换行）。
+   - 为游戏模式、充电保护与屏幕色彩配置独立 `taskAffinity`，统一浅色模式深色状态栏图标与 4 列自动缩放遥测排版。
+6. **多生态蓝牙耳机弹窗（`0140`）**：
+   - 新增特权应用 `SagitEarbudsPopup`（入口「设置 → 已连接的设备 → 蓝牙耳机弹窗」），预授 `BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT` / `POST_NOTIFICATIONS` 及悬浮窗权限；支持苹果 AirPods/Beats、三星 Galaxy Buds、谷歌 Fast Pair / Pixel Buds 及国产老款/公开广播耳机尝试解析，内置四生态弹窗实时预览；息屏立即停止 BLE 扫描，零待机耗电。
+7. **游戏模式全面增强（`0128` / `0129` / `0137`）**：
+   - 识别旧版 `android:isGame` 与主流国产/渠道游戏（腾讯 `tmgp`、网易、米哈游、库洛、鹰角等，排除伴侣/商店/社交应用）；支持手动添加最多 64 个自定义已安装应用及按应用设置渲染分辨率缩放（`1.0x / 0.9x / 0.8x / 0.7x`）。
+8. **高清双摄相机、谷歌相册与单包原生瘦身（`0130` / `0131` / `0132` / `0133`）**：
+   - 替换老旧 `Camera2` / `Gallery2`，预装 LineageOS **Aperture**（默认最高画质与 1x/2x 双摄优化）及 **Google 相册（Photos）**，并补强 MSM8998 Camera ISP 画质参数（`0132`）；精简预装重型动态壁纸（`0130`），令原生签名 ZIP 自然降至 `2,035,804,556` 字节（`1.8960 GiB`，低于 GitHub 2 GiB 上限 `106.51 MiB`，无需再做 Brotli 二次重压）。
+9. **统一 2G+2G 默认内存扩展与冻结后台主动压缩（`0103` / `0104` / `0106` / `0135` / `0136`）**：
+   - 将全内存规格默认值统一为 **2 GB ZRAM + 2 GB 加密闪存扩展**，并将纯 ZRAM `swappiness` 下调至 `35`（用户仍可自由调档或全关）；新增 `0135`/`0136`，在 Cached Apps Freezer 冻结后台应用时由框架协同 `lmkd` 主动将闲置匿名页压入 ZRAM，释放更多前台可用 RAM。
+10. **实机验收**：在 6 GB 小米 6 完成免电脑内置更新器升级 + Recovery 自动同步与 **10/10 全项真机闭环验收**，全程 0 崩溃、0 新增 AVC denial，详见[交付报告 · 优化版 1797776073](DELIVERY_REPORT.md#优化版-1797776073)。
 
 ### 优化版 1797686751：修复个人热点一开即关 + 按 RAM 分档默认内存扩展
 

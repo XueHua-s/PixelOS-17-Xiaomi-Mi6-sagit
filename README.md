@@ -1,55 +1,111 @@
+<div align="center">
+
+<img src="./docs/assets/icon.svg" width="112" height="112" alt="小米 6 PixelOS 17 图标">
+
 # 小米 6 · PixelOS 17
 
-**Xiaomi Mi 6 / sagit**　·　Android 17（SDK 37）　·　骁龙 835　·　Adreno 540
+<p><strong>专为小米 6（<code>sagit</code>）维护的 Android 17 非官方优化版 —— 现已支持设置内 GitHub 在线自动 OTA 更新、边充边玩真旁路供电、极客性能浮窗与多生态蓝牙耳机弹窗。</strong></p>
 
-这是给小米 6 做的非官方移植。基于 PixelOS 的 `seventeen` 分支，保留原厂静态分区，内置 Google Play 服务、Play 商店和 Pixel Launcher。最新优化版（`1797686751`）在 `1797579833` 四大模块改造（95°C 近无温控 + 电池充电保护、Plan B 四大核常驻调度与 UFS 2.1 `deadline` 优化、`RssAnon` LMKD 卡死根治、Adreno V490 与浏览器沙箱修复）的基础上，彻底修复**个人热点一开即关**（内核补齐 `close_range(2)` 系统调用 + 修复 `qcacld-3.0` 随机 MAC 槽位泄漏），并将内存扩展默认值升级为按内存规格分档（**内存压缩：4 GB RAM 默认 2 GB，6/8 GB RAM 默认 4 GB；闪存扩展默认 2 GB**，仍可在设置中独立调档或关闭）。已在 6 GB 小米 6 真机完成保留数据升级、三分区逐块读回一致、连续 6 次热点开关压测与真机默认态验证。欢迎有备用机和救援经验的机友参加测试。
+<p>基于 PixelOS <code>seventeen</code> 分支，保留原厂静态分区与 Google Play 生态，单包不到 2 GB，支持保留数据无损升级，让经典老旗舰在 Android 17 上依然顺滑好用。</p>
 
-**[下载完整 ZIP · 1797686751](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797686751/PixelOS_sagit-17.0-tuned.zip)**　｜　[发布说明](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/tag/pixelos-17-sagit-1797686751)　｜　[安装与回退](docs/INSTALL.md)　｜　[优化清单](CHANGELOG_OPTIMIZATIONS.md)　｜　[实机记录](DELIVERY_REPORT.md#优化版-1797686751)
+<p><strong><a href="https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797776073/PixelOS_sagit-17.0-tuned.zip">下载最新刷机包（1797776073）</a></strong> · <a href="https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/tag/pixelos-17-sagit-1797776073">发布说明</a> · <a href="./docs/INSTALL.md">安装与回退</a> · <a href="./ota/changelog.md">更新日志</a> · <a href="./CHANGELOG_OPTIMIZATIONS.md">优化清单</a> · <a href="./DELIVERY_REPORT.md#优化版-1797776073">实机记录</a></p>
+
+[![Latest Release](https://img.shields.io/github/v/release/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit?style=flat-square&label=Latest%20Release&color=2563eb)](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/latest)
+[![Android 17](https://img.shields.io/badge/Android-17%20(SDK%2037)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/PixelOS-AOSP/android_manifest/tree/seventeen)
+[![Device](https://img.shields.io/badge/Device-Xiaomi%20Mi%206%20(sagit)-FF6900?style=flat-square&logo=xiaomi&logoColor=white)](#下载与安装--在线升级)
+[![GitHub OTA](https://img.shields.io/badge/OTA-GitHub%20在线自动更新-7c3aed?style=flat-square&logo=github&logoColor=white)](./ota/sagit.json)
+[![SELinux](https://img.shields.io/badge/SELinux-Enforcing-16a34a?style=flat-square)](#真机实测与注意事项)
+
+</div>
+
+---
 
 > [!WARNING]
-> 只支持产品代号 **`sagit`** 的小米 6。小米 6X、其他机型和已改分区设备请勿刷入。先备份到电脑并确认可以恢复。由 MIUI 或其他 ROM 迁入可能需要格式化 Data，内部存储会被清空。请保留原 Recovery 和可用的回退包。
+> **仅限代号 `sagit`、已解锁 Bootloader、原厂静态分区的小米 6**（需 MIUI 9.5.16 或更新底包）。小米 6X、其他机型或已改分区设备请勿刷入。刷机前请务必把重要资料备份到电脑，由 MIUI 或其他 ROM 迁入时通常需要格式化 Data（会清空内部存储）。
 
-## 下载前先看
+## 这版有什么好用功能？
 
-| 发布信息 | 内容 |
+不需要懂底层参数，刷入 **`1797776073`** 后，日常开机就能直接用到这些体验：
+
+| 功能亮点 | 普通用户能直接感受到的变化 | 手机里的入口 |
+| --- | --- | --- |
+| **在线自动 OTA 更新** | 刷入本版后，以后出新版直接在手机里点「检查更新」自动下载、自动重启刷入并同步更新 Recovery，保留全部数据，告别次次连电脑线刷 | 设置 → 系统 → 系统更新 |
+| **修好游戏二次启动没声音** | 彻底解决《QQ 飞车》等游戏第二次打开没声音的问题，游戏全程有声流畅 | 开机自动生效 |
+| **充电上限与「真旁路供电」** | 可设 75% / 80% / 85% / 90% 停充保护；支持手动或玩游戏时自动切换真旁路供电——插电玩游戏直接给主板供电，电池几乎零充放，不发烫不伤老电池 | 设置 → 电池 → 充电保护与旁路供电 |
+| **下拉「极客面板」与性能浮窗** | 下拉快捷栏新增「极客面板」（可在充电保护页一键添加磁贴），随时开关免 Root 实时浮窗，一行清爽显示帧率、温度、功耗、CPU/GPU 频率与内存状态 | 下拉快捷设置 → 极客面板 |
+| **多生态蓝牙耳机弹窗** | 靠近开盖或连接耳机时弹出卡片看电量，支持苹果 AirPods/Beats、三星 Galaxy Buds、谷歌 Pixel Buds，并尝试兼容部分国产老款/公开广播耳机；息屏自动停止扫描，不耗待机电量 | 设置 → 已连接的设备 → 蓝牙耳机弹窗 |
+| **高清双摄相机 + 谷歌相册** | 换掉老旧相机和图库，自带支持 1x/2x 光学变焦与画质优化的 Aperture 相机以及 Google 相册，拍照和看图更省心 | 桌面「相机」/「相册」 |
+| **屏幕色彩校准与夜间极暗** | 一键切换原厂标准、鲜艳通透、护眼暖色、夜间极暗预设，也支持手动微调屏幕三原色、饱和度、对比度与夜间极暗护眼 | 设置 → 显示 → 屏幕色彩与护眼 |
+| **游戏模式全面升级** | 内置常见国产游戏识别，支持右上角**手动添加任意已安装应用**，可按应用单独设省电/均衡/性能档位、分辨率缩放（0.7x–1.0x）与游戏免打扰 | 设置 → 系统 → 游戏模式 |
+| **2G + 2G 内存扩展与后台回收** | 默认开启 2 GB 内存压缩 + 2 GB 加密闪存扩展，并可在后台冻结应用时自动把闲置内存压入压缩空间释放可用内存；不喜欢也能在设置里自由调档或一键全关 | 设置 → 系统 → 内存扩展 |
+| **单包不到 2 GB · 日常稳用** | 精简冗余重型动态壁纸，整包约 `1.90 GiB`；同时完整继承 Wi-Fi 个人热点稳定开关、95°C 近无温控 + 电池防鼓包保护、四大核满血调度与浏览器正常渲染 | 开机自动生效 |
+
+| 你想做什么 | 直接看这里 |
 | --- | --- |
-| 版本 | `1797686751` · 2026-12-20 · 非官方公开测试版 |
-| 完整刷机包 | `PixelOS_sagit-17.0-tuned.zip`，2,135,430,459 字节 |
-| SHA-256 | `74e9a2f44082b7ab5ade91436344653481de64a4540cff8b586d343c53a83340` |
-| 前置条件 | 已解锁的引导程序，MIUI 9.5.16 或更新固件，通过包内 TZ 校验 |
-| 布局 | 非 A/B，system 5120 MiB，cust 832 MiB 承载 vendor，boot 与 recovery 各 64 MiB |
-| 已验证升级路径 | 本项目同签名优化版 `1797579833` / `1797508722` / `1797490666` 与基线 R8（`1797460383`），F2FS 和文件加密 v1。其他来源请先读迁移说明 |
+| 第一次给小米 6 刷入，或从旧版线刷升级 | [安装与回退指南（docs/INSTALL.md）](./docs/INSTALL.md) |
+| 查看每一版的新增功能和修复记录 | [简洁更新日志（ota/changelog.md）](./ota/changelog.md) · [详细优化清单（CHANGELOG_OPTIMIZATIONS.md）](./CHANGELOG_OPTIMIZATIONS.md) |
+| 核对本版在真机上测过哪些项目与完整哈希 | [实机交付报告（DELIVERY_REPORT.md）](./DELIVERY_REPORT.md#优化版-1797776073) |
+| 在 Windows WSL2 自己动手从源码编译 | [WSL2 编译与验收指南（WINDOWS_BUILD_GUIDE.md）](./WINDOWS_BUILD_GUIDE.md) |
+| 反馈 Bug 或一起提交补丁完善小米 6 | [GitHub Issues](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/issues) · [参与贡献与 PR 规范](#参与贡献与-pr-规范) |
 
-**只下载一个刷机 ZIP。** 核对 SHA-256 后，从包内提取 `recovery.img` 用于临时引导。向 Recovery 传入完整的原始 ZIP，保留常驻 Recovery。包内的 `boot.img` 可独立提取核对。请勿单刷 boot 或安装 GitHub 自动生成的 Source code。
+## 下载与安装 / 在线升级
 
-为适配 GitHub 单文件下载，公开包只将 `vendor.new.dat.br` 无损重压为 Brotli 质量 11 并用原发布密钥重新整包签名，经 WSL2 与 macOS 双端 CMS/块哈希核验，且实机写入后的 `boot`/`system`/`cust` 与公开单包 ZIP 3/3 逐块读回完全一致。已装旧版 `1797579833` / `1797508722` / `1797490666` 的用户可直接保留数据升级至 `1797686751`（跳过格式化 Data）。
+### 本版文件与校验值（`1797776073` · 2026-12-20）
 
-## 日常使用
+| 文件 | 大小 | SHA-256 |
+| --- | ---: | --- |
+| [`PixelOS_sagit-17.0-tuned.zip`](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797776073/PixelOS_sagit-17.0-tuned.zip) | 2,035,804,556 字节（1.8960 GiB） | `43019771e55a4d23ae99df250e81ea977f169613599cb4367cda45afa30b4a81` |
+| [`recovery.img`](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797776073/recovery.img) | 30,470,144 字节 | `b0b298c159426be6e3419e2a11596a73f5a56e373ed2663aff80cebc308adc14` |
+| [`boot.img`](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797776073/boot.img) | 16,371,712 字节 | `b4da763002241b99a4c37a73f7610db0df847f92033649d3619925f994c5f328` |
 
-| 功能 | 这台小米 6 的实测与限制 |
-| --- | --- |
-| 内存与 LMKD | 内核补齐 `RssAnon/RssFile/RssShmem`（`0122`）并抬高空闲水位至 ~114.5 MiB，彻底根治 A17 LMKD“只唤醒不杀后台”导致的 UFS 抖动与 ANR。默认随 RAM 分档启用高速 ZRAM（`prio=100`）与加密闪存扩展（`prio=10`，`swappiness=35`）；也可在设置中将两项均关闭回到纯物理内存（`SwapTotal = 0 kB`） |
-| 内存扩展设置 | **设置 → 系统 → 内存扩展**。两项独立开关、重启生效：**内存压缩（ZRAM）**可选 `关闭 / 2 GB / 4 GB / 6 GB`（纯内存 LZ4，`prio=100`，**4 GB 机型默认 2 GB，6/8 GB 机型默认 4 GB**）；**闪存扩展**可选 `关闭 / 2 GB / 4 GB / 6 GB / 8 GB`（每启动独立 fscrypt AES-256-XTS 加密文件，`prio=10`，**默认 2 GB**，要求剩余“所选容量 + 4 GiB”，空间不足安全回退，关闭重启自动彻底回收空间）。升级用户若先前显式选过“关闭”，将继续保留你的选择 |
-| Wi-Fi 个人热点 | 内核补齐 Linux 5.9 `close_range(2)` 系统调用（`0123`，修复 A17 Bionic `posix_spawn` 启动 `dnsmasq` 失败）并修复 `qcacld-3.0` 随机 MAC 槽位泄漏（`0124`）。实机连续 6 次热点开关全部正常，零 `EREMOTEIO` / `-ENOSPC` / AVC 拒绝 |
-| 调度与 I/O | 四颗大核（CPU 4–7）全程常驻在线并关闭 `core_ctl` 热插拔，屏蔽 QTI `perf-hal-1-0` 回写覆盖；HMP `65/45`、`schedutil` `20ms/30ms` 缓降频 + `iowait_boost` + 双簇 `120ms` 触摸加速 + `schedtune.prefer_idle=1`；全 6 个 UFS LUN（`sd[a-f]`）切换 `deadline` + `128 KiB` 预读；关闭实时窗口模糊，采用 `skiagl` 渲染与 ART `8/6/4` 线程加速 |
-| 近无温控 | 隔离小米加密 `thermal-engine`（仅保留给关机充电），内核 `msm_thermal` 拔核阈值提至 105°C，由开源 `sagit-thermal` 接管：95°C 以下满血 2.4576 GHz / 710 MHz 不降频不拔核；95/100/105°C 阶梯防烧（5°C 滞回 + 异常 fail-closed）；保留 115°C 硬件复位、PMIC BCL 及电池/主板阶梯充电限流保护 |
-| 图形与游戏模式 | 保持 Pixel 2 Adreno 540 **V490**（OpenGL ES 3.2 + 双架构 Vulkan 1.1.128）与 Chrome/Edge `0114` 沙箱修复零回归。**设置 → 系统 → 游戏模式**升级为 Plan B 三档动态调度（`daily` / `balanced` / `performance`），退出自动回滚日常档 |
-| 应用冻结 | 原生 Cached Apps Freezer 已启用，防抖 5 秒。已观察到冻结进程，尚无整夜待机和推送延迟对比 |
+> [!TIP]
+> **只需下载一个完整的 `PixelOS_sagit-17.0-tuned.zip`**（内含配套 `recovery.img` 与 `boot.img`，Release 页面也提供了独立镜像和完整 `SHA256SUMS` 便于直接核对或刷入常驻 Recovery）。**请勿安装 GitHub 自动生成的 Source code 压缩包。**
 
-## 已测到哪里
+### 两种升级方式
 
-- **`1797686751` 真机全项验收**：从 `1797579833` 保留数据升级至 `1797686751`，写入 `boot`/`system`/`cust` 后逐块读回 3/3 与公开单包 ZIP 完全一致，SELinux 保持 Enforcing，Adreno V490、`sagit-thermal`、`sagit-game`、`lmkd` 与 Plan B 调度全项零回归，0 新增 AVC denial。
-- **个人热点 6 次连续开关压测**：开启随机 MAC（`MacRandomizationSetting=2`）连续执行 6 轮热点开关，6/6 稳定拉起 `wlan2` + `hostapd` + `/system/bin/dnsmasq` 并正常监听 `:53`，关闭时干净退出，全程 0 `EREMOTEIO`、0 `Broken pipe`、0 `-ENOSPC` / `No free derived Addresses`、0 AVC denial。
-- **全新默认内存扩展态与设置页实测**：清空两项持久化属性重启模拟首次开机，6 GB 小米 6 自动生效 **4 GB ZRAM（`prio=100`）+ 2 GB 加密闪存扩展（`prio=10`）**，`/proc/meminfo` `SwapTotal = 6,291,448 kB`、`swappiness = 35`、`extra_free_kbytes = 81920`；**设置 → 系统 → 内存扩展**正常绘制无异常。
-- **既有四模块验证（`1797579833` 同代码链）**：已完成 0+0 态连续冷启动 8 个重载应用 LMKD 实杀、双开关切回 0+0 自动彻底回收 ~2.01 GiB 空间、原神 `performance` 档 79.4°C 满血不降频与 `xo_therm` 43°C 充电限流滞回验证。
-- **已知提示**：32 位老版应用（如旧 32 位番茄小说）在 Android 17 + Linux 4.4 无 `userfaultfd` 下虚拟地址空间受限，建议优先安装应用商店 64 位版本（`arm64-v8a`）。通话与移动数据、指纹、相机全模式、支付与设备完整性、长期续航尚未完整验证，建议先用备用机。
+1. **首次刷入，或从旧版（`1797686751` 及更早版本）升级**：
+   - 下载 `PixelOS_sagit-17.0-tuned.zip` 并核对 SHA-256，按 [安装与回退指南](./docs/INSTALL.md) 使用配套 Recovery 刷入。
+   - 已运行本项目同签名旧版（`1797686751` / `1797579833` / `1797508722` / `1797490666` / R8）的用户可**直接保留数据升级**（跳过格式化 Data）。
+   - 如果希望以后直接在系统里一键自动更新，建议同步刷入本版常驻 `recovery.img`，并在系统更新里打开「更新设置 → 同步更新 Recovery」。
+2. **升到 `1797776073` 之后的后续新版本（一键在线 OTA）**：
+   - 打开 **设置 → 系统 → 系统更新**，点「检查更新」即可在线下载新版。
+   - 校验通过后点击「立即安装」，手机会自动解密准备安装包、重启进入配套 PixelOS Recovery 验签刷入并自动重启回桌面，全程保留用户应用与数据，首次开机自动同步最新版 Recovery。
 
-## 源码和构建
+## 真机实测与注意事项
 
-上游为 [PixelOS-AOSP/android_manifest · seventeen](https://github.com/PixelOS-AOSP/android_manifest/tree/seventeen)，本次构建锁定 [f656916](https://github.com/PixelOS-AOSP/android_manifest/commit/f6569165434bab2e0e5b342d043aa873f66515c4)。小米 6 设备树、通用设备树和内核分别从 LineageOS 对应的 `lineage-22.2` 仓库移植。
+本版（`1797776073`）已在 6 GB 小米 6（`sagit`）完成 **10/10 全项真机闭环验收**：
 
-本仓维护[源码锁定清单](releases/1797686751/manifest.xml)、[发布清单](releases/1797686751/release.json)、[文件摘要](releases/1797686751/SHA256SUMS)、兼容补丁和检查脚本（历史版本记录仍保留在 `releases/1797579833/`、`releases/1797508722/` 与 `releases/1797490666/`）。`seventeen` 保留纯净基线，默认分支 `seventeen-tuned` 提供优化版。本次签名包采用 [Phase 4 检查点](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/tree/checkpoint-phase4-gamemode) 和 [93be1e0](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/93be1e001d10aa2dc4f621f5eced98b9d8d85a46) 的 42 份 Phase 5 补丁（18 份公共 + 24 份优化）。下载源码归档不会得到可刷镜像。
+- **无人工干预 OTA 升级与 Recovery 自动同步**：通过内置「系统更新」导入本地 2.04 GB 完整包 → F2FS `uncrypt`（`21.06s`，0 AVC）→ 常驻 Recovery 整包 RSA 验签与块刷入（`242.3s`）→ 开机自动执行 `vendor_flash_recovery` 同步常驻 Recovery（`2.35s`，0 AVC），原有应用与 `/data` 完整保留。
+- **全部新功能实机验证通过**：硬件屏幕调色与 HSIC 预设（`鲜艳通透` / `护眼暖色` / `夜间极暗` 实测驱动寄存器生效、零 `SecurityException`）、充电保护 4 列功耗遥测与真旁路开关、无空白标题栏的「极客面板」与单行紧凑内存浮窗、多生态蓝牙耳机弹窗（默认权限预授、前台服务稳定运行、4 大生态卡片实时预览）、游戏音频修复（禁用异常 AAudio MMAP 通路）、Aperture 双摄与 Google 相册、2G+2G 内存扩展与冻结后台自动压缩回收。
+- **稳定性与安全基线**：保持 `release-keys` 与 **SELinux Enforcing**，全程 **0 崩溃、0 新增 AVC 拒绝**。
+- **已知提示**：
+  - 32 位老版大型应用（如旧 32 位番茄小说）在 Android 17 + Linux 4.4 无 `userfaultfd` 下易触及虚拟地址空间上限，建议优先安装应用商店 64 位版本（`arm64-v8a`）。
+  - 实体通话、移动数据、指纹全场景、支付与设备完整性、整夜超长待机仍欢迎持有备用机的机友反馈实测情况。
 
-[小米 6 设备树](https://github.com/XueHua-s/android_device_xiaomi_sagit/tree/seventeen-tuned)　·　[MSM8998 通用设备树](https://github.com/XueHua-s/android_device_xiaomi_msm8998-common/tree/seventeen-tuned)　·　[内核](https://github.com/XueHua-s/android_kernel_xiaomi_msm8998/tree/seventeen-tuned)　·　[WSL2 构建指南](WINDOWS_BUILD_GUIDE.md)
+## 技术架构、源码与本地构建
 
-感谢 [PixelOS](https://github.com/PixelOS-AOSP/android_manifest)、[LineageOS](https://github.com/LineageOS)、[TheMuppets](https://github.com/TheMuppets) 以及小米 6 社区的维护者。各项目保留原有版权和许可。本版本由社区独立维护。
+- **上游与分支**：上游基于 [PixelOS-AOSP/android_manifest · seventeen](https://github.com/PixelOS-AOSP/android_manifest/tree/seventeen)（锁定提交 [f656916](https://github.com/PixelOS-AOSP/android_manifest/commit/f6569165434bab2e0e5b342d043aa873f66515c4)），设备树与内核从 LineageOS `lineage-22.2` 移植。本仓 `seventeen` 保留纯净基线，默认分支 `seventeen-tuned` 维护优化版。
+- **分区与内核约束**：保留原厂静态非 A/B 分区（`system` 5120 MiB、`cust` 承载 `/vendor` 832 MiB、`boot`/`recovery` 各 64 MiB）、`MIUI 9.5.16` / `TZ.BF.4.0.6-00178` 固件断言、VINTF FCM 5、F2FS + fscrypt v1 与 Linux 4.4.302 反向移植补丁链。
+- **本版构建指纹**：基于 [checkpoint-phase4-gamemode](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/tree/checkpoint-phase4-gamemode) 与控制仓提交 [4d66153](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/4d661535530404e2aabd6ec2a9abd83c9bfa0fdd)，叠加 **58 份 Phase 5 补丁**（18 份公共 + 40 份优化，`series_sha256`：`c68e2128337999662a9bdeb9cd94e58a475a6788584cdb69860890efe808b6d0`）。原生签名包天然小于 2 GiB，无需二次重压。
+- **可复现元数据与 OTA 源**：[源码锁定清单](releases/1797776073/manifest.xml) · [发布清单](releases/1797776073/release.json) · [文件摘要](releases/1797776073/SHA256SUMS) · [OTA Feed](ota/sagit.json)（历史版本保留在 `releases/1797686751/`、`releases/1797579833/`、`releases/1797508722/`、`releases/1797490666/`）。
+- **关联仓库与编译**：[小米 6 设备树](https://github.com/XueHua-s/android_device_xiaomi_sagit/tree/seventeen-tuned) · [MSM8998 通用设备树](https://github.com/XueHua-s/android_device_xiaomi_msm8998-common/tree/seventeen-tuned) · [内核](https://github.com/XueHua-s/android_kernel_xiaomi_msm8998/tree/seventeen-tuned) · [WSL2 编译指南](./WINDOWS_BUILD_GUIDE.md)。
+
+## 参与贡献与 PR 规范
+
+欢迎提交 Bug 报告、功能建议与 Pull Request，请遵循以下仓库约定以保证构建与真机安全：
+
+1. **目标分支**：所有功能与优化请基于并提交到 **`seventeen-tuned`**（`seventeen` 分支保持纯净基线）。
+2. **补丁化工作流**：源码改动请以独立补丁形式放入 `patches/phase5-tuned/`，并按应用顺序登记到 `patches/phase5-tuned/series`；请勿直接修改或提交 `repos/*`、签名私钥（`*.pk8` / `*.pem`）及 `.zip` / `.img` 大文件，也不要改写已发布的 `releases/<id>/` 记录或标签。
+3. **提交信息规范**：使用简洁的 Conventional Commits 风格，例如 `sagit: ...`、`fix: ...`、`scripts: ...`、`docs: ...`。
+4. **提交前必跑本地门控**：
+   ```sh
+   python3 -B tools/prepare_refs.py                 # 修改补丁或引用时先校验稀疏参考仓
+   python3 -B tools/verify_tuned.py                 # 静态检查、SEPolicy 与宿主回归门控
+   python3 -B -m unittest discover -b -s tests      # 全部 Python 单元测试
+   git diff --check                                 # 检查空白与补丁格式
+   ```
+5. **安全底线与真机证据**：保持 SELinux 严格 **Enforcing**（禁止 `permissive`、`SELINUX_IGNORE_NEVERALLOWS` 或未经审查的 `audit2allow`）；保留静态非 A/B 分区、115°C 硬件热复位、PMIC BCL、原厂 GPU 频表与电池充电保护；禁止给 `/data` 添加 `formattable`。涉及系统服务、内核、权限或界面的改动，请在 PR 中附上真实设备验证结果（日志或截图），并按 [PR 模板](./.github/PULL_REQUEST_TEMPLATE.md) 勾选核对项。
+
+## 致谢与维护说明
+
+感谢 [PixelOS](https://github.com/PixelOS-AOSP/android_manifest)、[LineageOS](https://github.com/LineageOS)、[TheMuppets](https://github.com/TheMuppets) 以及小米 6 社区的维护者。各项目保留原有版权和许可。本版本由个人维护，欢迎感兴趣的朋友提交 Issue 与 PR 一起完善。

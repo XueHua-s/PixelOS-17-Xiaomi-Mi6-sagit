@@ -4,7 +4,7 @@
 
 **顺序不可跳过。** 在 WSL2 构建基线，把基线装到小米 6，亲自确认桌面、Wi-Fi、触控与声音正常，再回到同一 WSL2 工作区确认，最后构建调优版。构建不会自动操作手机。
 
-下载公开优化版 `1797686751` 后，请先阅读[单包安装与回退](docs/INSTALL.md)。构建者可查阅[原始验收步骤](#从-r8-升级与故障回退)。
+下载公开优化版 `1797776073` 后，请先阅读[单包安装与回退](docs/INSTALL.md)。构建者可查阅[原始验收步骤](#从-r8-升级与故障回退)。
 
 主控仓的 `origin` 指向 [XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit)，默认分支为 `seventeen-tuned`，本地基线和优化分支跟踪各自的 origin 分支。`upstream` 指向 [PixelOS-AOSP/android_manifest](https://github.com/PixelOS-AOSP/android_manifest)，本次基于 `seventeen` 的 `f6569165434bab2e0e5b342d043aa873f66515c4`。WSL2 下两套 `.repo/manifests` 是 repo 工具管理的独立检出，其 origin 指向 PixelOS。请保留设备树和内核各自的 LineageOS 来源。
 
