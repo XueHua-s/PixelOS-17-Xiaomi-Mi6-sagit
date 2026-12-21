@@ -1,0 +1,420 @@
+From e6c794327cccf81bd7451a0c6bdc24be3ec167b3 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Mon, 21 Dec 2026 21:00:00 +0800
+Subject: [PATCH] sagit: fix AirPods 4 lid-open popup detection, RSSI
+ threshold, and BLE scan duty cycle
+
+Harden AppleAirPodsParser against AirPods 4 real-world BLE frames:
+- Require plaintext Continuity prefix 0x01 (rejecting AirPods 4 0x07
+  identity/connect frames whose non-plaintext bytes fail or corrupt state).
+- Clamp battery nibbles 11..14 to 100% instead of dropping the frame.
+- Gate TWS lid state on Apple Continuity case-context bits (0x40/0x04)
+  so in-ear and stale out-of-case frames do not cause phantom opens/dismisses,
+  while allowing verified lid-open pairing/wake frames with 0xF batteries.
+- Add AirPods Pro 3 (0x2720), AirPods 5 (0x3620/0x3020), AirPods Max 2,
+  Beats Solo 4, Powerbeats Pro 2, and Beats Solo Buds.
+
+Improve Xiaomi Mi 6 WCN3990 BLE reception while preserving zero screen-off
+drain: switch interactive scan from LOW_POWER (10% duty) to BALANCED (25%
+duty) with MATCH_NUM_MAX_ADVERTISEMENT and extended-scan support, refresh
+every 8 min to avoid Android 17's 10-min scan timeout downgrade, calibrate
+RSSI defaults to -66 / -80 / -88 dBm (with legacy pref migration), add
+1.5 s lid-close bounce suppression, and emit rate-limited privacy-safe
+diagnostics for Apple 0x07 frames.
+---
+ EarbudsPopup/res/values-zh-rCN/strings.xml    |  6 +-
+ EarbudsPopup/res/values/strings.xml           |  6 +-
+ .../sagit/earbuds/AppleAirPodsParser.java     | 48 ++++++++++----
+ .../sagit/earbuds/EarbudsBleScanner.java      | 65 +++++++++++++++++--
+ .../sagit/earbuds/EarbudsMonitorService.java  |  5 +-
+ .../lineageos/sagit/earbuds/EarbudsPrefs.java | 19 ++++--
+ .../sagit/earbuds/PopupDebounceTracker.java   |  7 +-
+ 7 files changed, 127 insertions(+), 29 deletions(-)
+
+diff --git a/EarbudsPopup/res/values-zh-rCN/strings.xml b/EarbudsPopup/res/values-zh-rCN/strings.xml
+index 04f747f..84ea117 100644
+--- a/EarbudsPopup/res/values-zh-rCN/strings.xml
++++ b/EarbudsPopup/res/values-zh-rCN/strings.xml
+@@ -24,9 +24,9 @@
+ 
+     <string name="section_rssi">靠近触发灵敏度</string>
+     <string name="rssi_hint">信号阈值越宽松触发距离越远；近距离档位可减少误弹附近陌生人的耳机。</string>
+-    <string name="rssi_near">近距离 (-62 dBm)</string>
+-    <string name="rssi_normal">标准 (-70 dBm)</string>
+-    <string name="rssi_far">较远 (-78 dBm)</string>
++    <string name="rssi_near">近距离 (-66 dBm)</string>
++    <string name="rssi_normal">标准 (-80 dBm)</string>
++    <string name="rssi_far">较远 (-88 dBm)</string>
+ 
+     <string name="section_preview">实时预览</string>
+     <string name="preview_desc">点击循环预览苹果、三星、谷歌与小米耳机的弹窗卡片效果。</string>
+diff --git a/EarbudsPopup/res/values/strings.xml b/EarbudsPopup/res/values/strings.xml
+index da1a3fc..a66b879 100644
+--- a/EarbudsPopup/res/values/strings.xml
++++ b/EarbudsPopup/res/values/strings.xml
+@@ -24,9 +24,9 @@
+ 
+     <string name="section_rssi">Proximity sensitivity</string>
+     <string name="rssi_hint">Higher sensitivity detects earbuds further away; Near avoids popups from nearby strangers.</string>
+-    <string name="rssi_near">Near (-62 dBm)</string>
+-    <string name="rssi_normal">Normal (-70 dBm)</string>
+-    <string name="rssi_far">Far (-78 dBm)</string>
++    <string name="rssi_near">Near (-66 dBm)</string>
++    <string name="rssi_normal">Normal (-80 dBm)</string>
++    <string name="rssi_far">Far (-88 dBm)</string>
+ 
+     <string name="section_preview">Live preview</string>
+     <string name="preview_desc">Tap to cycle sample popup cards for Apple, Samsung, Google, and Xiaomi earbuds.</string>
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/AppleAirPodsParser.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/AppleAirPodsParser.java
+index 1e300a9..dc5c45d 100644
+--- a/EarbudsPopup/src/org/lineageos/sagit/earbuds/AppleAirPodsParser.java
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/AppleAirPodsParser.java
+@@ -13,10 +13,14 @@ import java.util.Map;
+ public final class AppleAirPodsParser {
+     public static final int MANUFACTURER_ID = 0x004C;
+     public static final int CONTINUITY_TYPE_PROXIMITY_PAIRING = 0x07;
++    public static final int PROXIMITY_PLAINTEXT_PREFIX = 0x01;
+     public static final int MIN_TLV_LENGTH = 25;
+ 
+     private static final int NIBBLE_UNKNOWN = 0x0F;
+     private static final int MAX_STEP = 10;
++    private static final int STATUS_THIS_POD_IN_CASE = 0x40;
++    private static final int STATUS_ONE_POD_IN_CASE = 0x10;
++    private static final int STATUS_BOTH_PODS_IN_CASE = 0x04;
+ 
+     private static final class ModelSpec {
+         final String name;
+@@ -42,13 +46,20 @@ public final class AppleAirPodsParser {
+         m.put(0x0E20, new ModelSpec("AirPods Pro", EarbudsState.FormFactor.TWS_BUDS));
+         m.put(0x1420, new ModelSpec("AirPods Pro 2", EarbudsState.FormFactor.TWS_BUDS));
+         m.put(0x2420, new ModelSpec("AirPods Pro 2 (USB-C)", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x2720, new ModelSpec("AirPods Pro 3", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x3620, new ModelSpec("AirPods 5", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x3020, new ModelSpec("AirPods 5 (Wireless)", EarbudsState.FormFactor.TWS_BUDS));
+         m.put(0x0A20, new ModelSpec("AirPods Max", EarbudsState.FormFactor.HEADPHONES));
+         m.put(0x1F20, new ModelSpec("AirPods Max (USB-C)", EarbudsState.FormFactor.HEADPHONES));
++        m.put(0x2D20, new ModelSpec("AirPods Max 2", EarbudsState.FormFactor.HEADPHONES));
+         m.put(0x0B20, new ModelSpec("Powerbeats Pro", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x1D20, new ModelSpec("Powerbeats Pro 2", EarbudsState.FormFactor.TWS_BUDS));
+         m.put(0x1220, new ModelSpec("Beats Fit Pro", EarbudsState.FormFactor.TWS_BUDS));
+         m.put(0x1120, new ModelSpec("Beats Studio Buds", EarbudsState.FormFactor.TWS_BUDS));
+         m.put(0x1620, new ModelSpec("Beats Studio Buds +", EarbudsState.FormFactor.TWS_BUDS));
++        m.put(0x2620, new ModelSpec("Beats Solo Buds", EarbudsState.FormFactor.TWS_BUDS));
+         m.put(0x0620, new ModelSpec("Beats Solo3", EarbudsState.FormFactor.HEADPHONES));
++        m.put(0x2520, new ModelSpec("Beats Solo 4", EarbudsState.FormFactor.HEADPHONES));
+         m.put(0x0C20, new ModelSpec("Beats Solo Pro", EarbudsState.FormFactor.HEADPHONES));
+         m.put(0x0920, new ModelSpec("Beats Studio3", EarbudsState.FormFactor.HEADPHONES));
+         m.put(0x1720, new ModelSpec("Beats Studio Pro", EarbudsState.FormFactor.HEADPHONES));
+@@ -83,6 +94,11 @@ public final class AppleAirPodsParser {
+     }
+ 
+     private static EarbudsState parseProximityTlv(byte[] data, int base, int rssi) {
++        // Only plaintext Continuity status frames carry prefix 0x01; reject identity/
++        // connect frames (e.g. AirPods 4 prefix 0x07) whose body is not plaintext.
++        if ((data[base + 2] & 0xFF) != PROXIMITY_PLAINTEXT_PREFIX) {
++            return null;
++        }
+         int modelId = ((data[base + 3] & 0xFF) << 8) | (data[base + 4] & 0xFF);
+         ModelSpec spec = MODELS.get(modelId);
+         if (spec == null) {
+@@ -106,9 +122,6 @@ public final class AppleAirPodsParser {
+         int leftPct = decodeBatteryNibble(leftNibble);
+         int rightPct = decodeBatteryNibble(rightNibble);
+         int casePct = decodeBatteryNibble(caseNibble);
+-        if (leftPct == INVALID_NIBBLE || rightPct == INVALID_NIBBLE || casePct == INVALID_NIBBLE) {
+-            return null;
+-        }
+ 
+         boolean leftCharging = leftPct >= 0 && (chargeFlags & (flipped ? 0x02 : 0x01)) != 0;
+         boolean rightCharging = rightPct >= 0 && (chargeFlags & (flipped ? 0x01 : 0x02)) != 0;
+@@ -139,12 +152,27 @@ public final class AppleAirPodsParser {
+                     rssi);
+         }
+ 
+-        if (leftPct < 0 && rightPct < 0 && casePct < 0) {
++        // Lid open/closed bit is only meaningful when broadcast by a pod inside the
++        // case (bit 6) or while both pods are in the case (bit 2). Ignore out-of-case
++        // in-ear broadcasts and bit4-only frames carrying a stale lid byte.
++        boolean isThisPodInCase = (status & STATUS_THIS_POD_IN_CASE) != 0;
++        boolean isOnePodInCase = (status & STATUS_ONE_POD_IN_CASE) != 0;
++        boolean areBothPodsInCase = (status & STATUS_BOTH_PODS_IN_CASE) != 0;
++        boolean hasCaseContext = isThisPodInCase || isOnePodInCase
++                || areBothPodsInCase || casePct >= 0;
++        boolean lidReadingReliable = isThisPodInCase || areBothPodsInCase
++                || (casePct >= 0 && !isOnePodInCase);
++        if (!hasCaseContext || !lidReadingReliable) {
+             return null;
+         }
+         int lidByte = data[base + 8] & 0xFF;
+         boolean lidOpen = (lidByte & 0x08) == 0;
+         int lidCounter = lidByte & 0x07;
++        // Allow verified lid-open pairing/wake frames with unknown (0xF) battery
++        // nibbles; live battery frames immediately update the visible popup.
++        if (!lidOpen && leftPct < 0 && rightPct < 0 && casePct < 0) {
++            return null;
++        }
+ 
+         return new EarbudsState(
+                 EarbudsState.Ecosystem.APPLE,
+@@ -165,16 +193,14 @@ public final class AppleAirPodsParser {
+                 rssi);
+     }
+ 
+-    private static final int INVALID_NIBBLE = -2;
+-
+     private static int decodeBatteryNibble(int nibble) {
+-        if (nibble >= 0 && nibble <= MAX_STEP) {
+-            return nibble * 10;
+-        }
+         if (nibble == NIBBLE_UNKNOWN) {
+             return EarbudsState.BATTERY_UNKNOWN;
+         }
+-        return INVALID_NIBBLE;
++        if (nibble > MAX_STEP) {
++            return 100;
++        }
++        return nibble * 10;
+     }
+ 
+     /** Classic Bluetooth fallback card when AirPods/Beats connect without a recent BLE frame. */
+@@ -187,7 +213,7 @@ public final class AppleAirPodsParser {
+             return null;
+         }
+         boolean headphones = lower.contains("airpods max")
+-                || lower.contains("solo")
++                || (lower.contains("solo") && !lower.contains("buds"))
+                 || lower.contains("studio3")
+                 || lower.contains("studio pro")
+                 || lower.contains("beatsx")
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsBleScanner.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsBleScanner.java
+index 6a7988a..c320edb 100644
+--- a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsBleScanner.java
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsBleScanner.java
+@@ -18,6 +18,7 @@ import android.util.Log;
+ 
+ import java.util.ArrayList;
+ import java.util.List;
++import java.util.Locale;
+ 
+ /**
+  * Hardware-filtered BLE proximity scanner enforcing zero screen-off drain and guarding against
+@@ -27,6 +28,10 @@ final class EarbudsBleScanner {
+     private static final String TAG = "SagitEarbudsBle";
+     private static final long START_DEBOUNCE_MS = 600L;
+     private static final long MIN_RESTART_INTERVAL_MS = 6_000L;
++    // Refresh active scan before Android 17's 10-minute DEFAULT_SCAN_TIMEOUT
++    // forces a downgraded scan window while screen stays interactive.
++    private static final long SCAN_REFRESH_INTERVAL_MS = 8 * 60_000L;
++    private static final long DIAG_LOG_INTERVAL_MS = 2_000L;
+ 
+     private static final ParcelUuid UUID_FAST_PAIR =
+             ParcelUuid.fromString(GoogleFastPairParser.SERVICE_UUID);
+@@ -47,9 +52,11 @@ final class EarbudsBleScanner {
+     private final Listener listener;
+     private final Handler handler = new Handler(Looper.getMainLooper());
+     private final Runnable deferredStart = this::startNow;
++    private final Runnable periodicRefresh = this::refreshActiveScan;
+ 
+     private boolean scanning;
+     private long lastStartElapsedMs;
++    private long lastDiagLogElapsedMs;
+ 
+     private final ScanCallback scanCallback = new ScanCallback() {
+         @Override
+@@ -98,6 +105,7 @@ final class EarbudsBleScanner {
+ 
+     void stop() {
+         handler.removeCallbacks(deferredStart);
++        handler.removeCallbacks(periodicRefresh);
+         if (!scanning) {
+             return;
+         }
+@@ -134,15 +142,22 @@ final class EarbudsBleScanner {
+         if (filters.isEmpty()) {
+             return;
+         }
+-        ScanSettings settings = new ScanSettings.Builder()
+-                .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
++        ScanSettings.Builder settingsBuilder = new ScanSettings.Builder()
++                .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
+                 .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+                 .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
+-                .build();
++                .setNumOfMatches(ScanSettings.MATCH_NUM_MAX_ADVERTISEMENT);
++        if (bluetoothAdapter.isLeExtendedAdvertisingSupported()) {
++            settingsBuilder.setLegacy(false)
++                    .setPhy(ScanSettings.PHY_LE_ALL_SUPPORTED);
++        }
++        ScanSettings settings = settingsBuilder.build();
+         try {
+             scanner.startScan(filters, settings, scanCallback);
+             scanning = true;
+             lastStartElapsedMs = SystemClock.elapsedRealtime();
++            handler.removeCallbacks(periodicRefresh);
++            handler.postDelayed(periodicRefresh, SCAN_REFRESH_INTERVAL_MS);
+             listener.onScanningChanged(true);
+         } catch (RuntimeException e) {
+             Log.w(TAG, "Unable to start BLE scan", e);
+@@ -191,22 +206,62 @@ final class EarbudsBleScanner {
+         return filters;
+     }
+ 
++    private void refreshActiveScan() {
++        if (!scanning || !canScanNow()) {
++            return;
++        }
++        stop();
++        scheduleRefresh();
++    }
++
+     private void handleScanResult(ScanResult result) {
+-        if (!prefs.isMasterEnabled() || result.getRssi() < prefs.getRssiThreshold()) {
++        if (!prefs.isMasterEnabled()) {
+             return;
+         }
+         ScanRecord record = result.getScanRecord();
+         if (record == null) {
+             return;
+         }
++        int rssi = result.getRssi();
++        int threshold = prefs.getRssiThreshold();
++        byte[] appleData = prefs.isAppleEnabled()
++                ? record.getManufacturerSpecificData(AppleAirPodsParser.MANUFACTURER_ID)
++                : null;
++        if (rssi < threshold) {
++            logAppleFrame(appleData, rssi, threshold, null, "below_rssi");
++            return;
++        }
+         String bleName = record.getDeviceName();
+         String addr = result.getDevice() != null ? result.getDevice().getAddress() : null;
+-        EarbudsState parsed = parseRecord(record, bleName, addr, result.getRssi());
++        EarbudsState parsed = parseRecord(record, bleName, addr, rssi);
++        if (appleData != null) {
++            logAppleFrame(appleData, rssi, threshold, parsed,
++                    parsed != null ? "parsed" : "filtered");
++        }
+         if (parsed != null) {
+             listener.onEarbudsAdvertisement(parsed);
+         }
+     }
+ 
++    private void logAppleFrame(
++            byte[] data, int rssi, int threshold, EarbudsState parsed, String outcome) {
++        if (data == null || data.length < 9
++                || (data[0] & 0xFF) != AppleAirPodsParser.CONTINUITY_TYPE_PROXIMITY_PAIRING) {
++            return;
++        }
++        long now = SystemClock.elapsedRealtime();
++        if (now - lastDiagLogElapsedMs < DIAG_LOG_INTERVAL_MS) {
++            return;
++        }
++        lastDiagLogElapsedMs = now;
++        int model = ((data[3] & 0xFF) << 8) | (data[4] & 0xFF);
++        Log.i(TAG, String.format(Locale.US,
++                "apple07 outcome=%s model=0x%04X pre=0x%02X st=0x%02X lid=0x%02X "
++                        + "rssi=%d thr=%d open=%s",
++                outcome, model, data[2] & 0xFF, data[5] & 0xFF, data[8] & 0xFF,
++                rssi, threshold, parsed != null ? String.valueOf(parsed.lidOpen) : "n/a"));
++    }
++
+     private EarbudsState parseRecord(ScanRecord record, String bleName, String addr, int rssi) {
+         if (prefs.isAppleEnabled()) {
+             EarbudsState apple = AppleAirPodsParser.parseAdvertisement(
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsMonitorService.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsMonitorService.java
+index 568ccca..c390518 100644
+--- a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsMonitorService.java
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsMonitorService.java
+@@ -244,10 +244,13 @@ public final class EarbudsMonitorService extends Service implements EarbudsBleSc
+         PopupDebounceTracker.Decision decision = debounceTracker.evaluate(
+                 state, now, prefs.getRssiThreshold(), sameDevice, sameEco);
+         if (decision == PopupDebounceTracker.Decision.SHOW_NEW) {
+-            overlay.showOrUpdate(state);
++            boolean shown = overlay.showOrUpdate(state);
++            Log.i(TAG, "popup SHOW_NEW model=" + state.modelName + " src=" + state.source
++                    + " rssi=" + state.rssi + " shown=" + shown);
+         } else if (decision == PopupDebounceTracker.Decision.UPDATE_VISIBLE && current != null) {
+             overlay.showOrUpdate(current.mergeWith(state));
+         } else if (decision == PopupDebounceTracker.Decision.DISMISS && sameDevice) {
++            Log.i(TAG, "popup DISMISS model=" + state.modelName);
+             overlay.dismiss();
+         }
+     }
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsPrefs.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsPrefs.java
+index 0da34b4..6331372 100644
+--- a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsPrefs.java
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsPrefs.java
+@@ -16,9 +16,12 @@ public final class EarbudsPrefs {
+     private static final String KEY_RSSI = "rssi_threshold_dbm";
+     private static final String KEY_PREVIEW_INDEX = "preview_index";
+ 
+-    public static final int RSSI_NEAR = -62;
+-    public static final int RSSI_NORMAL = -70;
+-    public static final int RSSI_FAR = -78;
++    public static final int RSSI_NEAR = -66;
++    public static final int RSSI_NORMAL = -80;
++    public static final int RSSI_FAR = -88;
++    private static final int LEGACY_RSSI_NEAR = -62;
++    private static final int LEGACY_RSSI_NORMAL = -70;
++    private static final int LEGACY_RSSI_FAR = -78;
+ 
+     private final SharedPreferences prefs;
+ 
+@@ -101,8 +104,14 @@ public final class EarbudsPrefs {
+     }
+ 
+     public static int sanitizeRssi(int dbm) {
+-        if (dbm == RSSI_NEAR || dbm == RSSI_NORMAL || dbm == RSSI_FAR) {
+-            return dbm;
++        if (dbm == RSSI_NEAR || dbm == LEGACY_RSSI_NEAR) {
++            return RSSI_NEAR;
++        }
++        if (dbm == RSSI_FAR || dbm == LEGACY_RSSI_FAR) {
++            return RSSI_FAR;
++        }
++        if (dbm == RSSI_NORMAL || dbm == LEGACY_RSSI_NORMAL) {
++            return RSSI_NORMAL;
+         }
+         return RSSI_NORMAL;
+     }
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/PopupDebounceTracker.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/PopupDebounceTracker.java
+index 7bda54a..0f4089d 100644
+--- a/EarbudsPopup/src/org/lineageos/sagit/earbuds/PopupDebounceTracker.java
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/PopupDebounceTracker.java
+@@ -14,6 +14,7 @@ import java.util.Map;
+ public final class PopupDebounceTracker {
+     public static final long COOLDOWN_MS = 30_000L;
+     public static final long CROSS_SOURCE_DEDUP_MS = 12_000L;
++    public static final long LID_CLOSE_BOUNCE_MS = 1_500L;
+     private static final int MAX_TRACKED_DEVICES = 32;
+ 
+     public enum Decision {
+@@ -25,6 +26,7 @@ public final class PopupDebounceTracker {
+ 
+     private static final class Entry {
+         long lastShownMs;
++        long lastLidCloseMs;
+         int lastLidCounter;
+         boolean rearmedByLidClose;
+         EarbudsState lastState;
+@@ -55,6 +57,7 @@ public final class PopupDebounceTracker {
+                 Entry entry = entries.get(state.deviceKey);
+                 if (entry != null) {
+                     entry.rearmedByLidClose = true;
++                    entry.lastLidCloseMs = nowMs;
+                 }
+                 return visibleForSameDevice ? Decision.DISMISS : Decision.IGNORE;
+             }
+@@ -65,8 +68,10 @@ public final class PopupDebounceTracker {
+             boolean lidCounterAdvanced = state.lidCounter >= 0
+                     && entry.lastLidCounter >= 0
+                     && state.lidCounter != entry.lastLidCounter;
++            boolean settledReopen = entry.rearmedByLidClose
++                    && (nowMs - entry.lastLidCloseMs) >= LID_CLOSE_BOUNCE_MS;
+             boolean withinCooldown = (nowMs - entry.lastShownMs) < COOLDOWN_MS;
+-            if (withinCooldown && !entry.rearmedByLidClose && !lidCounterAdvanced) {
++            if (withinCooldown && !settledReopen && !lidCounterAdvanced) {
+                 if (visibleForSameDevice && state.isSignificantBatteryChange(entry.lastState)) {
+                     entry.lastState = entry.lastState != null
+                             ? entry.lastState.mergeWith(state) : state;
+
+base-commit: 393b24467d6f59b09c8c68d30fc84176fb784ddd

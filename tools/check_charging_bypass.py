@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Static Stage A checks for sagit charging bypass/telemetry (0134), SEPolicy overlay, and 0134-0137 series."""
+"""Static Stage A checks for sagit charging bypass/telemetry (0134+0143), SEPolicy overlay, and series."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ def check(directory: Path | None = None, entries: list[list[str]] | None = None)
             ("frameworks/base", FWB_BASE, "0135-framework-frozen-zram-reclaim.patch"),
             ("system/memory/lmkd", LMKD_BASE, "0136-lmkd-frozen-zram-reclaim.patch"),
             ("device/xiaomi/sagit", sagit_head, "0137-sagit-geek-suite-ui.patch"),
+            ("device/xiaomi/sagit", sagit_head, "0143-sagit-charging-actuator-readback-and-tests.patch"),
         )
         for project, sha, patch_name in expected_rows:
             require([r for r in entries if r[-1] == patch_name] == [[project, sha, patch_name]],
@@ -36,6 +37,8 @@ def check(directory: Path | None = None, entries: list[list[str]] | None = None)
         names = [r[-1] for r in entries]
         require(names.index("0121-sagit-game-plan-b-profiles.patch") <
                 names.index("0134-sagit-charging-bypass-and-telemetry.patch"), "0134 must follow 0121")
+        require(names.index("0134-sagit-charging-bypass-and-telemetry.patch") <
+                names.index("0143-sagit-charging-actuator-readback-and-tests.patch"), "0143 must follow 0134")
         require(names.index("0128-framework-chinese-mainstream-games.patch") <
                 names.index("0135-framework-frozen-zram-reclaim.patch"), "0135 must follow 0128")
         require(names.index("0129-sagit-gamemode-query-service-games.patch") <
@@ -68,6 +71,8 @@ def check(directory: Path | None = None, entries: list[list[str]] | None = None)
             ("0121-sagit-game-plan-b-profiles.patch", ("configs/sagit-power/*", "sepolicy/*")),
             ("0134-sagit-charging-bypass-and-telemetry.patch",
              ("BoardConfig.mk", "configs/sagit-power/*", "sepolicy/*")),
+            ("0143-sagit-charging-actuator-readback-and-tests.patch",
+             ("configs/sagit-power/*",)),
         )
         for p_name, includes in stack:
             inc_args = [f"--include={inc}" for inc in includes]
@@ -77,6 +82,8 @@ def check(directory: Path | None = None, entries: list[list[str]] | None = None)
         charging_src = (s_copy / "configs/sagit-power/charging.cpp").read_text(encoding="utf-8")
         require("input_suspend" not in thermal_src and "input_suspend" not in charging_src,
                 "charging bypass must never touch input_suspend")
+        require("syncChargingEnabled" in thermal_src and "syncChargingEnabled" in charging_src,
+                "charging_enabled actuator must verify sysfs readback")
         require("/sys/class/power_supply/battery/charging_enabled" in thermal_src
                 and "/sys/class/power_supply/battery/system_temp_level" in thermal_src,
                 "missing independent USER_VOTER or thermal charging guard actuator")
@@ -105,7 +112,7 @@ def check(directory: Path | None = None, entries: list[list[str]] | None = None)
             inc_args = [f"--include={inc}" for inc in includes]
             run("git", "apply", "--reverse", *inc_args, directory / p_name, cwd=s_copy)
 
-    print("Charging bypass/telemetry (0134) C++ UBSan, safety invariants, and 4-matrix SEPolicy passed.")
+    print("Charging bypass/telemetry (0134+0143) C++ UBSan, drift readback, safety invariants, and 4-matrix SEPolicy passed.")
 
 
 if __name__ == "__main__":

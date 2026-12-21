@@ -1,0 +1,32 @@
+From f93ef7b81df49e1ca60397adcaed584bb7c8422c Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Mon, 21 Dec 2026 21:00:00 +0800
+Subject: [PATCH] sagit: enable config_showNavigationBar for gesture edge-swipe
+ back
+
+Android 17 DisplayPolicy.hasSideGestures() and SystemUI's
+NavigationBarControllerImpl only attach EdgeBackGestureHandler when
+config_showNavigationBar is true. Without this overlay, gestural
+navigation_mode=2 leaves mHasNavigationBar=false and edge-swipe back
+monitors are never registered. Enabling config_showNavigationBar keeps
+vendor hardware capacitive keys intact via synaptics/goodix/fpc keylayouts.
+---
+ overlay/frameworks/base/core/res/res/values/config.xml | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/overlay/frameworks/base/core/res/res/values/config.xml b/overlay/frameworks/base/core/res/res/values/config.xml
+index f7c3a90..98ec115 100644
+--- a/overlay/frameworks/base/core/res/res/values/config.xml
++++ b/overlay/frameworks/base/core/res/res/values/config.xml
+@@ -96,4 +96,9 @@
+     <!-- Raise kernel zone watermarks (~115 MiB total high+protection) so LMKD
+          reclaims cached apps before kswapd0 triggers UFS file-cache thrashing. -->
+     <integer name="config_extraFreeKbytesAbsolute">81920</integer>
++
++    <!-- Enable SystemUI NavigationBar and EdgeBackGestureHandler so Android 17
++         gestural edge-swipe back attaches while vendor keylayouts keep hardware
++         capacitive keys functional. -->
++    <bool name="config_showNavigationBar">true</bool>
+ </resources>
+
+base-commit: 393b24467d6f59b09c8c68d30fc84176fb784ddd

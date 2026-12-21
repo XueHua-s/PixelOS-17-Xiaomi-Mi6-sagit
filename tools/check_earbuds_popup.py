@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Offline Stage A verifier and host Java 17 test suite for 0140-sagit-earbuds-popup.patch."""
+"""Offline Stage A verifier and host Java 17 test suite for 0140 + 0144 earbuds popup stack."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from check_common import ROOT, SAGIT, require, run
 CHECKPOINT = "checkpoint-phase4-gamemode"
 SAGIT_BASE = "393b24467d6f59b09c8c68d30fc84176fb784ddd"
 PATCH_140 = "0140-sagit-earbuds-popup.patch"
+PATCH_144 = "0144-sagit-earbuds-airpods4-ble-fixes.patch"
 PRIOR_SAGIT_PATCHES = (
     "0102-sagit-memory-property.patch", "0107-game-boost-expiry.patch",
     "0112-sagit-game-no-replay.patch", "0117-sagit-thermal-near-unthrottled.patch",
@@ -27,6 +28,11 @@ PRIOR_SAGIT_PATCHES = (
 )
 POST_133_SAGIT_PATCHES = (
     "0134-sagit-charging-bypass-and-telemetry.patch", "0137-sagit-geek-suite-ui.patch",
+)
+POST_140_SAGIT_PATCHES = (
+    "0141-sagit-enable-gesture-navigation-bar.patch",
+    "0143-sagit-charging-actuator-readback-and-tests.patch",
+    PATCH_144,
 )
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 MAX_BUSINESS_LINES = 500
@@ -91,8 +97,35 @@ public final class EarbudsHostTest {
         check(AppleAirPodsParser.parseAdvertisement(hex("07 19 01 24 20"), -50) == null, "reject short");
         check(AppleAirPodsParser.parseAdvertisement(hex("10 19 01 24 20 75 89 67 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"), -50) == null, "reject non-07");
         check(AppleAirPodsParser.parseAdvertisement(hex("07 19 01 99 99 75 89 67 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"), -50) == null, "reject unknown model");
-        check(AppleAirPodsParser.parseAdvertisement(hex("07 19 01 24 20 75 C9 07 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"), -50) == null, "reject nibble C");
-        check(AppleAirPodsParser.parseAdvertisement(hex("07 19 01 24 20 75 FF 0F 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"), -50) == null, "reject all unknown");
+        // AirPods 4 (0x1920) real-device regressions (CAPod #225 / #603 / #609):
+        // 1) Prefix 0x07 identity/connect frame must be rejected fail-closed.
+        check(AppleAirPodsParser.parseAdvertisement(
+                hex("07 19 07 19 20 35 DF DE 46 76 CE 66 5C F4 6E BA B6 AC 1B 69 4C A7 D8 09 BF 9A 04"), -60) == null, "reject ap4 prefix 07");
+        // 2) Both pods out of case / in-ear (status=0x2B, case=0xF) must not trigger lid-open popup.
+        check(AppleAirPodsParser.parseAdvertisement(
+                hex("07 19 01 19 20 2B 33 8F 11 00 04 59 D4 57 20 0F 1C 13 38 B2 00 74 E9 DD 70 D7 A5"), -62) == null, "ignore ap4 in-ear");
+        // 3) Out-of-case pod broadcasting bit4-only (0x10) has stale lid byte -> must be ignored.
+        check(AppleAirPodsParser.parseAdvertisement(
+                hex("07 19 01 19 20 10 99 0F 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"), -62) == null, "ignore stale bit4");
+        // 4) AirPods 4 lid-open in case (status=0x75, lid=0x31) & unknown-battery wake/pairing frame (FF 0F).
+        EarbudsState ap4 = AppleAirPodsParser.parseAdvertisement(
+                hex("07 19 01 19 20 75 AA B9 31 00 04 67 9A 57 DF BE F6 90 52 B0 04 1F 8D 89 DA F4 9E"), -76);
+        check(ap4 != null && ap4.modelName.equals("AirPods 4") && ap4.lidOpen && ap4.leftBattery == 100 && ap4.caseBattery == 90, "ap4 open");
+        EarbudsState ap4Wake = AppleAirPodsParser.parseAdvertisement(
+                hex("07 19 01 19 20 75 FF 0F 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"), -75);
+        check(ap4Wake != null && ap4Wake.modelName.equals("AirPods 4") && ap4Wake.lidOpen && !ap4Wake.hasDetailedBattery(), "ap4 pairing wake");
+        check(AppleAirPodsParser.parseAdvertisement(
+                hex("07 19 01 19 20 75 FF 0F 0B 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"), -75) == null, "reject closed all unknown");
+        // 5) Nibbles 11..14 clamp to 100% rather than dropping the packet.
+        EarbudsState clamp = AppleAirPodsParser.parseAdvertisement(
+                hex("07 19 01 24 20 75 C9 07 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"), -50);
+        check(clamp != null && clamp.rightBattery == 100 && clamp.leftBattery == 90, "clamp nibble C");
+        // 6) Newer Apple & Beats models.
+        check(AppleAirPodsParser.parseAdvertisement(
+                hex("07 19 01 27 20 75 99 08 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"), -60).modelName.equals("AirPods Pro 3"), "pro3");
+        check(AppleAirPodsParser.parseAdvertisement(
+                hex("07 19 01 36 20 75 99 08 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"), -60).modelName.equals("AirPods 5"), "ap5");
+        check(AppleAirPodsParser.parseConnected("AA:BB:CC:DD:EE:FF", "Beats Solo Buds", 80).formFactor == EarbudsState.FormFactor.TWS_BUDS, "solo buds tws");
     }
 
     private static void testSamsungParser() {
@@ -172,14 +205,17 @@ public final class EarbudsHostTest {
         EarbudsState closed = new EarbudsState(EarbudsState.Ecosystem.APPLE, EarbudsState.Source.BLE_ADVERTISEMENT,
                 EarbudsState.FormFactor.TWS_BUDS, "apple:2420", "AirPods Pro 2", 80, 90, 70, -1, false, false, false, false, false, 1, -55);
         check(t.evaluate(closed, 8000L, -70, true, true) == PopupDebounceTracker.Decision.DISMISS, "lid close dismiss");
-        check(t.evaluate(strong, 9000L, -70, false, false) == PopupDebounceTracker.Decision.SHOW_NEW, "rearmed");
+        // Residual open frame with same lidCounter within 1.5s after close must not bounce-reopen.
+        check(t.evaluate(strong, 8500L, -70, false, false) == PopupDebounceTracker.Decision.IGNORE, "lid close bounce");
+        // After 1.5s settle window, reopen re-arms cleanly.
+        check(t.evaluate(strong, 9600L, -70, false, false) == PopupDebounceTracker.Decision.SHOW_NEW, "rearmed");
 
         EarbudsState bumped = new EarbudsState(EarbudsState.Ecosystem.APPLE, EarbudsState.Source.BLE_ADVERTISEMENT,
                 EarbudsState.FormFactor.TWS_BUDS, "apple:2420", "AirPods Pro 2", 90, 90, 70, -1, false, false, false, false, true, 2, -55);
-        check(t.evaluate(bumped, 9200L, -70, false, false) == PopupDebounceTracker.Decision.SHOW_NEW, "lid counter bump");
+        check(t.evaluate(bumped, 9800L, -70, false, false) == PopupDebounceTracker.Decision.SHOW_NEW, "lid counter bump");
 
         t.onDisconnected("apple:2420");
-        check(t.evaluate(strong, 9500L, -70, false, false) == PopupDebounceTracker.Decision.SHOW_NEW, "disconnect reset");
+        check(t.evaluate(strong, 10000L, -70, false, false) == PopupDebounceTracker.Decision.SHOW_NEW, "disconnect reset");
     }
 
     public static void main(String[] args) {
@@ -293,7 +329,9 @@ def _check_resources_and_java(app: Path) -> None:
         require(not missing, f"unresolved XML @{kind}/: {sorted(missing)}")
 
     for token in ("APPEARANCE_LIGHT_STATUS_BARS", "APPEARANCE_LIGHT_NAVIGATION_BARS", "ACTION_SCREEN_OFF",
-                  "SCAN_MODE_LOW_POWER", "TYPE_APPLICATION_OVERLAY", "FOREGROUND_SERVICE_TYPE_SPECIAL_USE",
+                  "SCAN_MODE_BALANCED", "MATCH_NUM_MAX_ADVERTISEMENT", "SCAN_REFRESH_INTERVAL_MS",
+                  "PROXIMITY_PLAINTEXT_PREFIX", "RSSI_NORMAL = -80", "LEGACY_RSSI_NORMAL = -70",
+                  "TYPE_APPLICATION_OVERLAY", "FOREGROUND_SERVICE_TYPE_SPECIAL_USE",
                   "RECEIVER_EXPORTED", "METADATA_UNTETHERED_LEFT_BATTERY"):
         require(token in all_java, f"missing required contract token: {token}")
     require("SecurityException | RuntimeException" not in all_java
@@ -324,7 +362,9 @@ def _run_host_java_tests(app: Path) -> None:
 def check(directory: Path | None = None) -> None:
     patch_dir = (directory or (ROOT / "patches/phase5-tuned")).resolve()
     p140 = patch_dir / PATCH_140
+    p144 = patch_dir / PATCH_144
     _check_patch_hygiene(p140)
+    _check_patch_hygiene(p144)
     sagit_head = base.git(SAGIT, "rev-parse", CHECKPOINT + "^{commit}")
     require(sagit_head == SAGIT_BASE, f"unexpected sagit checkpoint {sagit_head}")
     with tempfile.TemporaryDirectory(prefix="sagit-earbuds-apply-") as tmp:
@@ -341,15 +381,17 @@ def check(directory: Path | None = None) -> None:
         for name in POST_133_SAGIT_PATCHES:
             run("git", "apply", "--index", "--whitespace=error-all", patch_dir / name, cwd=repo)
         run("git", "apply", "--index", "--whitespace=error-all", p140, cwd=repo)
+        for name in POST_140_SAGIT_PATCHES:
+            run("git", "apply", "--index", "--whitespace=error-all", patch_dir / name, cwd=repo)
         _check_bp_and_manifests(repo / "EarbudsPopup", repo / "lineage_sagit.mk")
         _check_resources_and_java(repo / "EarbudsPopup")
         _run_host_java_tests(repo / "EarbudsPopup")
-        for name in reversed((*PRIOR_SAGIT_PATCHES, *POST_133_SAGIT_PATCHES, PATCH_140)):
+        for name in reversed((*PRIOR_SAGIT_PATCHES, *POST_133_SAGIT_PATCHES, PATCH_140, *POST_140_SAGIT_PATCHES)):
             run("git", "apply", "--reverse", "--index", patch_dir / name, cwd=repo)
         run("git", "diff", "--quiet", "HEAD", cwd=repo)
-    print("Earbuds Popup (0140): patch stack/reverse (0102..0133 & 0134/0137), Soong/Make syntax, "
+    print("Earbuds Popup (0140+0144): full sagit stack/reverse (0102..0144), Soong/Make syntax, "
           "manifest/privapp/default-permissions, i18n/resources, 500-line cap, ParseJava (14 files), "
-          "and host Java 17 parser/debounce unit tests passed.")
+          "and host Java 17 AirPods 4/debounce unit tests passed.")
 
 
 if __name__ == "__main__":

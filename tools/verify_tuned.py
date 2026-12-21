@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 
 import check_audio_mmap
 import check_bg_reclaim
+import check_bugfixes_v2
 import check_camera_plan1
 import check_charging_bypass
 import check_earbuds_popup
@@ -429,7 +430,8 @@ def memory_expansion(kernel, env):
     check_audio_mmap.check(directory, entries)
     check_livedisplay_fix.check(directory, entries)
     check_earbuds_popup.check(directory)
-    print("Tuned Phase 5 thermal, charging, camera, audio, scheduling, VM, Geek UI, LiveDisplay, Earbuds, and SEPolicy overlays passed.")
+    check_bugfixes_v2.check(directory, entries)
+    print("Tuned Phase 5 thermal, charging, camera, audio, scheduling, VM, Geek UI, LiveDisplay, Earbuds, nav/smb2, and SEPolicy overlays passed.")
     check_updater.check(directory, entries)
     run(sys.executable, "-B", checks / "check.py")
     run(sys.executable, "-B", checks / "check_memory_settings.py")

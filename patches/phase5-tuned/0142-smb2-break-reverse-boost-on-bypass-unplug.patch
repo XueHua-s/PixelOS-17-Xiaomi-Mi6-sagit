@@ -1,0 +1,260 @@
+From f750762a8143d3eac583be27b6eeb63141a9f299 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Mon, 21 Dec 2026 21:00:00 +0800
+Subject: [PATCH] power: supply: qpnp-smb2: break reverse-boost on bypass
+ unplug and recover on re-enable
+
+On PMI8998 (sagit), unplugging USB while charging is disabled via
+USER_VOTER (game/manual bypass or charge limit) can latch the buck
+switcher in reverse-boost, holding VBUS above UVLO so USBIN_PLUGIN
+never detaches, AICL collapses to the 25 mA hardware floor, and
+subsequent replugs remain stuck without APSD/AICL recovery.
+
+Invoke Qualcomm's existing transient 750 ms BOOST_BACK_VOTER workaround
+(with a 5 s anti-oscillation cooldown, cleared on detach) when AICL
+collapses to <= 25 mA while charging is disabled or the battery is
+discharging, fast-path SWITCH_POWER_OK storms during bypass, and on
+USER_VOTER 0->1 re-enable clear stale WEAK_CHARGER_VOTER and either
+break latched reverse-boost or re-run AICL while notifying batt_psy.
+Preserves THERMAL_DAEMON_VOTER and never uses USER_VOTER input_suspend.
+---
+ drivers/power/supply/qcom/qpnp-smb2.c |   2 +-
+ drivers/power/supply/qcom/smb-lib.c   | 120 +++++++++++++++++++++++---
+ drivers/power/supply/qcom/smb-lib.h   |   3 +
+ 3 files changed, 112 insertions(+), 13 deletions(-)
+
+diff --git a/drivers/power/supply/qcom/qpnp-smb2.c b/drivers/power/supply/qcom/qpnp-smb2.c
+index 5c5081f..8f22cc3 100644
+--- a/drivers/power/supply/qcom/qpnp-smb2.c
++++ b/drivers/power/supply/qcom/qpnp-smb2.c
+@@ -1172,7 +1172,7 @@ static int smb2_batt_set_prop(struct power_supply *psy,
+ 
+ 	switch (prop) {
+ 	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
+-		vote(chg->chg_disable_votable, USER_VOTER, !!!val->intval, 0);
++		rc = smblib_set_prop_charging_enabled(chg, val);
+ 		break;
+ 	case POWER_SUPPLY_PROP_INPUT_SUSPEND:
+ 		rc = smblib_set_prop_input_suspend(chg, val);
+diff --git a/drivers/power/supply/qcom/smb-lib.c b/drivers/power/supply/qcom/smb-lib.c
+index af97b09..25b68ae 100644
+--- a/drivers/power/supply/qcom/smb-lib.c
++++ b/drivers/power/supply/qcom/smb-lib.c
+@@ -13,6 +13,7 @@
+ #include <linux/device.h>
+ #include <linux/regmap.h>
+ #include <linux/delay.h>
++#include <linux/jiffies.h>
+ #include <linux/iio/consumer.h>
+ #include <linux/power_supply.h>
+ #include <linux/regulator/driver.h>
+@@ -664,6 +665,7 @@ static void smblib_uusb_removal(struct smb_charger *chg)
+ 			vote(chg->usb_icl_votable, BOOST_BACK_VOTER, false, 0);
+ 			vote(chg->usb_icl_votable, WEAK_CHARGER_VOTER,
+ 					false, 0);
++			chg->last_bb_wa_jiffies = 0;
+ 		}
+ 	}
+ 	vote(chg->pl_disable_votable, PL_DELAY_VOTER, true, 0);
+@@ -1885,6 +1887,83 @@ int smblib_set_prop_input_suspend(struct smb_charger *chg,
+ 	return rc;
+ }
+ 
++#define BOOST_BACK_UNVOTE_DELAY_MS		750
++#define BOOST_BACK_COOLDOWN_MS			5000
++#define BOOST_BACK_DISCHARGE_THRESH_UA		50000
++static bool smblib_trigger_boost_back_wa(struct smb_charger *chg, bool force)
++{
++	unsigned long now = jiffies;
++	int usb_icl;
++
++	if (!(chg->wa_flags & BOOST_BACK_WA))
++		return false;
++
++	if (is_client_vote_enabled(chg->usb_icl_votable, BOOST_BACK_VOTER))
++		return false;
++
++	usb_icl = get_effective_result(chg->usb_icl_votable);
++	if (usb_icl >= 0 && usb_icl < USBIN_25MA)
++		return false;
++
++	if (!force && chg->last_bb_wa_jiffies &&
++	    time_before(now, chg->last_bb_wa_jiffies +
++			msecs_to_jiffies(BOOST_BACK_COOLDOWN_MS)))
++		return false;
++
++	chg->last_bb_wa_jiffies = now ? now : 1UL;
++	smblib_err(chg,
++		"Reverse boost detected: voting 0mA to suspend input\n");
++	vote(chg->usb_icl_votable, BOOST_BACK_VOTER, true, 0);
++	vote(chg->awake_votable, BOOST_BACK_VOTER, true, 0);
++	/*
++	 * Remove the boost-back vote after a delay, to avoid
++	 * permanently suspending the input if the boost-back
++	 * condition is unintentionally hit.
++	 */
++	schedule_delayed_work(&chg->bb_removal_work,
++		msecs_to_jiffies(BOOST_BACK_UNVOTE_DELAY_MS));
++	return true;
++}
++
++int smblib_set_prop_charging_enabled(struct smb_charger *chg,
++				     const union power_supply_propval *val)
++{
++	bool enable = (bool)val->intval;
++	bool was_disabled;
++	union power_supply_propval usb_present = {0, };
++	int rc, settled_ua;
++	u8 stat;
++
++	was_disabled = is_client_vote_enabled(chg->chg_disable_votable,
++					      USER_VOTER);
++	rc = vote(chg->chg_disable_votable, USER_VOTER, !enable, 0);
++	if (rc < 0)
++		return rc;
++
++	if (was_disabled && enable) {
++		if (chg->wa_flags & BOOST_BACK_WA)
++			vote(chg->usb_icl_votable, WEAK_CHARGER_VOTER,
++			     false, 0);
++
++		if (!smblib_get_prop_usb_present(chg, &usb_present) &&
++		    usb_present.intval &&
++		    !smblib_read(chg, POWER_PATH_STATUS_REG, &stat) &&
++		    !(stat & (USBIN_SUSPEND_STS_BIT | USE_DCIN_BIT))) {
++			if ((chg->wa_flags & BOOST_BACK_WA) &&
++			    !smblib_get_charge_param(chg, &chg->param.icl_stat,
++						     &settled_ua) &&
++			    settled_ua <= USBIN_25MA) {
++				smblib_trigger_boost_back_wa(chg, true);
++			} else {
++				smblib_rerun_aicl(chg);
++			}
++		}
++	}
++
++	power_supply_changed(chg->batt_psy);
++	return 0;
++}
++
+ int smblib_set_prop_batt_capacity(struct smb_charger *chg,
+ 				  const union power_supply_propval *val)
+ {
+@@ -3466,11 +3545,14 @@ void smblib_usb_plugin_hard_reset_locked(struct smb_charger *chg)
+ 						false, 0);
+ 				vote(chg->usb_icl_votable, WEAK_CHARGER_VOTER,
+ 						false, 0);
++				chg->last_bb_wa_jiffies = 0;
+ 			}
+ 		}
+ 	}
+ 
+ 	power_supply_changed(chg->usb_psy);
++	if (!vbus_rising)
++		power_supply_changed(chg->batt_psy);
+ 	smblib_dbg(chg, PR_INTERRUPT, "IRQ: usbin-plugin %s\n",
+ 					vbus_rising ? "attached" : "detached");
+ }
+@@ -3515,6 +3597,7 @@ void smblib_usb_plugin_locked(struct smb_charger *chg)
+ 						false, 0);
+ 				vote(chg->usb_icl_votable, WEAK_CHARGER_VOTER,
+ 						false, 0);
++				chg->last_bb_wa_jiffies = 0;
+ 			}
+ 		}
+ 
+@@ -4181,6 +4264,7 @@ static void smblib_handle_typec_removal(struct smb_charger *chg)
+ 			vote(chg->usb_icl_votable, BOOST_BACK_VOTER, false, 0);
+ 			vote(chg->usb_icl_votable, WEAK_CHARGER_VOTER,
+ 					false, 0);
++			chg->last_bb_wa_jiffies = 0;
+ 		}
+ 	}
+ 
+@@ -4492,7 +4576,6 @@ static void smblib_bb_removal_work(struct work_struct *work)
+ 	vote(chg->awake_votable, BOOST_BACK_VOTER, false, 0);
+ }
+ 
+-#define BOOST_BACK_UNVOTE_DELAY_MS		750
+ #define BOOST_BACK_STORM_COUNT			3
+ #define WEAK_CHG_STORM_COUNT			8
+ irqreturn_t smblib_handle_switcher_power_ok(int irq, void *data)
+@@ -4521,6 +4604,10 @@ irqreturn_t smblib_handle_switcher_power_ok(int irq, void *data)
+ 		return IRQ_HANDLED;
+ 
+ 	if (is_storming(&irq_data->storm_data)) {
++		if (get_effective_result(chg->chg_disable_votable) > 0) {
++			smblib_trigger_boost_back_wa(chg, false);
++			return IRQ_HANDLED;
++		}
+ 		/* This could be a weak charger reduce ICL */
+ 		if (!is_client_vote_enabled(chg->usb_icl_votable,
+ 						WEAK_CHARGER_VOTER)) {
+@@ -4535,17 +4622,7 @@ irqreturn_t smblib_handle_switcher_power_ok(int irq, void *data)
+ 			 */
+ 			update_storm_count(wdata, BOOST_BACK_STORM_COUNT);
+ 		} else {
+-			smblib_err(chg,
+-				"Reverse boost detected: voting 0mA to suspend input\n");
+-			vote(chg->usb_icl_votable, BOOST_BACK_VOTER, true, 0);
+-			vote(chg->awake_votable, BOOST_BACK_VOTER, true, 0);
+-			/*
+-			 * Remove the boost-back vote after a delay, to avoid
+-			 * permanently suspending the input if the boost-back
+-			 * condition is unintentionally hit.
+-			 */
+-			schedule_delayed_work(&chg->bb_removal_work,
+-				msecs_to_jiffies(BOOST_BACK_UNVOTE_DELAY_MS));
++			smblib_trigger_boost_back_wa(chg, false);
+ 		}
+ 	}
+ 
+@@ -4942,6 +5019,25 @@ static void smblib_icl_change_work(struct work_struct *work)
+ 
+ 	power_supply_changed(chg->usb_main_psy);
+ 
++	if ((chg->wa_flags & BOOST_BACK_WA) && settled_ua <= USBIN_25MA) {
++		union power_supply_propval usb_present = {0, };
++		union power_supply_propval bms_curr = {0, };
++		u8 stat = 0;
++		bool chg_disabled =
++			get_effective_result(chg->chg_disable_votable) > 0;
++		bool discharging =
++			!smblib_get_prop_from_bms(chg,
++				POWER_SUPPLY_PROP_CURRENT_NOW, &bms_curr) &&
++			bms_curr.intval > BOOST_BACK_DISCHARGE_THRESH_UA;
++
++		if ((chg_disabled || discharging) &&
++		    !smblib_get_prop_usb_present(chg, &usb_present) &&
++		    usb_present.intval &&
++		    !smblib_read(chg, POWER_PATH_STATUS_REG, &stat) &&
++		    !(stat & (USBIN_SUSPEND_STS_BIT | USE_DCIN_BIT)))
++			smblib_trigger_boost_back_wa(chg, false);
++	}
++
+ 	smblib_dbg(chg, PR_INTERRUPT, "icl_settled=%d\n", settled_ua);
+ }
+ 
+diff --git a/drivers/power/supply/qcom/smb-lib.h b/drivers/power/supply/qcom/smb-lib.h
+index 358cae6..ad874b6 100644
+--- a/drivers/power/supply/qcom/smb-lib.h
++++ b/drivers/power/supply/qcom/smb-lib.h
+@@ -370,6 +370,7 @@ struct smb_charger {
+ 
+ 	/* workaround flag */
+ 	u32			wa_flags;
++	unsigned long		last_bb_wa_jiffies;
+ 	bool			cc2_detach_wa_active;
+ 	bool			typec_en_dis_active;
+ 	bool			try_sink_active;
+@@ -458,6 +459,8 @@ int smblib_get_prop_input_current_limited(struct smb_charger *chg,
+ 				union power_supply_propval *val);
+ int smblib_set_prop_input_suspend(struct smb_charger *chg,
+ 				const union power_supply_propval *val);
++int smblib_set_prop_charging_enabled(struct smb_charger *chg,
++				const union power_supply_propval *val);
+ int smblib_set_prop_batt_capacity(struct smb_charger *chg,
+ 				const union power_supply_propval *val);
+ int smblib_set_prop_system_temp_level(struct smb_charger *chg,
+
+base-commit: dc94467e3d73e8c1a2167da6846936dc5d1a6815

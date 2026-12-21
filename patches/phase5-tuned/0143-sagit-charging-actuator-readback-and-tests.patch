@@ -1,0 +1,201 @@
+From 1c65fd6c29529fd909489a46ac9f3b7cd56eda48 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Mon, 21 Dec 2026 21:00:00 +0800
+Subject: [PATCH] sagit-power: verify charging_enabled sysfs readback and add
+ bypass regression tests
+
+Replace RAM-only Actuator caching for charging_enabled with
+sagit::charging::syncChargingEnabled(), which reads actual sysfs state
+before skipping writes so suspend/resume or external state drift is
+healed on the next poll tick without redundant writes in steady state.
+
+Add C++ UBSan host tests covering 3-round game bypass enter/unplug/
+replug/exit recovery, external sysfs drift healing, charge-limit
+overlap, and missing-node fail-closed retry behavior.
+---
+ configs/sagit-power/charging.cpp      | 15 ++++++
+ configs/sagit-power/charging.h        |  3 ++
+ configs/sagit-power/charging_test.cpp | 69 ++++++++++++++++++++++++++-
+ configs/sagit-power/thermal.cpp       | 28 +++++++++--
+ 4 files changed, 110 insertions(+), 5 deletions(-)
+
+diff --git a/configs/sagit-power/charging.cpp b/configs/sagit-power/charging.cpp
+index 5af568e..ea81008 100644
+--- a/configs/sagit-power/charging.cpp
++++ b/configs/sagit-power/charging.cpp
+@@ -185,6 +185,21 @@ int sampleGpuMhz(const std::string& gpuclkPath) {
+     return static_cast<int>(hz / 1000000LL);
+ }
+ 
++bool syncChargingEnabled(const std::string& path, bool desired, bool* wrote) {
++    if (wrote) *wrote = false;
++    const std::string current = readSysfs(path);
++    const char* target = desired ? "1" : "0";
++    if (current == target) return true;
++    int fd = open(path.c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
++    if (fd < 0) return false;
++    const ssize_t written = write(fd, target, 1);
++    close(fd);
++    if (written != 1) return false;
++    if (wrote) *wrote = true;
++    const std::string verified = readSysfs(path);
++    return verified.empty() || verified == target;
++}
++
+ std::string formatTelemetry(bool live, int gpuMhz, const BatterySample& battery,
+                             Decision decision, int thermalChargeLevel) {
+     const int gpu = (live && gpuMhz >= 0 && gpuMhz <= 9999) ? gpuMhz : -1;
+diff --git a/configs/sagit-power/charging.h b/configs/sagit-power/charging.h
+index 80f6213..53c8e3b 100644
+--- a/configs/sagit-power/charging.h
++++ b/configs/sagit-power/charging.h
+@@ -80,6 +80,9 @@ std::string normalizeStatus(std::string_view raw);
+ BatterySample sampleBattery(const std::string& powerSupplyRoot, bool fullTelemetry,
+                             int fallbackTempDeciC);
+ int sampleGpuMhz(const std::string& gpuclkPath);
++// Reads charging_enabled before deciding whether to write so external
++// sysfs drift or resume resets are healed on the next poll tick.
++bool syncChargingEnabled(const std::string& path, bool desired, bool* wrote = nullptr);
+ std::string formatTelemetry(bool live, int gpuMhz, const BatterySample& battery,
+                             Decision decision, int thermalChargeLevel);
+ 
+diff --git a/configs/sagit-power/charging_test.cpp b/configs/sagit-power/charging_test.cpp
+index 3ee9136..b1915d3 100644
+--- a/configs/sagit-power/charging_test.cpp
++++ b/configs/sagit-power/charging_test.cpp
+@@ -296,6 +296,72 @@ void testSysfsReadersAndTelemetryFormat(const std::string& root) {
+     assert(normalizeStatus("Weird") == "unknown");
+ }
+ 
++void testActuatorReadbackAndMultiRoundGameBypass(const std::string& root) {
++    const std::string node = root + "/charging_enabled";
++    auto readNode = [&]() {
++        std::ifstream in(node);
++        assert(in.good());
++        std::string s;
++        std::getline(in, s);
++        return s;
++    };
++    put(node, "1\n");
++
++    Policy p;
++    const Config gameOnly = parseConfig("0", "0", "1", "0");
++    bool wrote = false;
++
++    // Three full enter-game -> unplug/replug -> exit-game cycles must restore
++    // charging_enabled=1 without toggling any user setting.
++    for (int round = 0; round < 3; ++round) {
++        auto enter = p.evaluate(gameOnly, true, makeBatt(80, true));
++        assert(!enter.chargingEnabled && enter.reason == Reason::GameBypass);
++        assert(syncChargingEnabled(node, enter.chargingEnabled, &wrote) && wrote);
++        assert(readNode() == "0");
++
++        // Steady state while in game avoids redundant sysfs writes.
++        assert(syncChargingEnabled(node, enter.chargingEnabled, &wrote) && !wrote);
++
++        // Unplug and replug during game keeps bypass policy clean.
++        auto unplugged = p.evaluate(gameOnly, true, makeBatt(78, false));
++        assert(!unplugged.chargingEnabled && unplugged.reason == Reason::GameBypass);
++        auto replugged = p.evaluate(gameOnly, true, makeBatt(77, true));
++        assert(!replugged.chargingEnabled && replugged.reason == Reason::GameBypass);
++
++        // Exit game -> automatically restores charging_enabled=1.
++        auto exited = p.evaluate(gameOnly, false, makeBatt(77, true));
++        assert(exited.chargingEnabled && exited.reason == Reason::Normal);
++        assert(syncChargingEnabled(node, exited.chargingEnabled, &wrote) && wrote);
++        assert(readNode() == "1");
++    }
++
++    // External sysfs drift (e.g. left at 0 after suspend/resume or external reset)
++    // is detected via readback and healed even when desired stays 1.
++    put(node, "0\n");
++    auto steady = p.evaluate(gameOnly, false, makeBatt(70, true));
++    assert(steady.chargingEnabled && steady.reason == Reason::Normal);
++    assert(syncChargingEnabled(node, steady.chargingEnabled, &wrote) && wrote);
++    assert(readNode() == "1");
++    assert(syncChargingEnabled(node, steady.chargingEnabled, &wrote) && !wrote);
++
++    // Charge limit (80%) overlapping with game bypass preserves limit on exit
++    // and re-enables once battery drops to hysteresis floor (80 - kLimitHysteresis).
++    const Config limitAndGame = parseConfig("80", "0", "1", "0");
++    auto inGameHigh = p.evaluate(limitAndGame, true, makeBatt(82, true));
++    assert(!inGameHigh.chargingEnabled && inGameHigh.reason == Reason::GameBypass);
++    assert(syncChargingEnabled(node, inGameHigh.chargingEnabled, &wrote) && wrote);
++    auto exitStillHigh = p.evaluate(limitAndGame, false, makeBatt(82, true));
++    assert(!exitStillHigh.chargingEnabled && exitStillHigh.reason == Reason::ChargeLimit);
++    assert(syncChargingEnabled(node, exitStillHigh.chargingEnabled, &wrote) && !wrote);
++    auto exitBelowHyst = p.evaluate(limitAndGame, false, makeBatt(80 - kLimitHysteresis, true));
++    assert(exitBelowHyst.chargingEnabled && exitBelowHyst.reason == Reason::Normal);
++    assert(syncChargingEnabled(node, exitBelowHyst.chargingEnabled, &wrote) && wrote);
++    assert(readNode() == "1");
++
++    // Missing node fails closed so thermal loop retries at 1s cadence.
++    assert(!syncChargingEnabled(root + "/nonexistent_node", true, &wrote) && !wrote);
++}
++
+ }  // namespace
+ 
+ int main(int argc, char** argv) {
+@@ -306,5 +372,6 @@ int main(int argc, char** argv) {
+     testPriorityAndThermalIndependence();
+     testSysfsFailureFailSafe();
+     testSysfsReadersAndTelemetryFormat(argv[1]);
+-    std::puts("sagit-charging: limits, hysteresis, bypass floors, fail-safes and telemetry passed");
++    testActuatorReadbackAndMultiRoundGameBypass(argv[1]);
++    std::puts("sagit-charging: limits, hysteresis, bypass floors, drift readback and telemetry passed");
+ }
+diff --git a/configs/sagit-power/thermal.cpp b/configs/sagit-power/thermal.cpp
+index f74c65c..3de2f75 100644
+--- a/configs/sagit-power/thermal.cpp
++++ b/configs/sagit-power/thermal.cpp
+@@ -305,8 +305,9 @@ int main() {
+     Actuator gpuVote{"thermal_pwrlevel",
+                      "/sys/devices/soc/5000000.qcom,kgsl-3d0/kgsl/kgsl-3d0/thermal_pwrlevel"};
+     Actuator chargeVote{"system_temp_level", "/sys/class/power_supply/battery/system_temp_level"};
+-    Actuator chargeEnableVote{"charging_enabled",
+-                              "/sys/class/power_supply/battery/charging_enabled"};
++    constexpr char chargeEnablePath[] =
++        "/sys/class/power_supply/battery/charging_enabled";
++    bool chargeEnableFailed = false;
+ 
+     const auto profiles = loadProfiles("/vendor/etc/sagit");
+     if (!profiles.allowGame) {
+@@ -388,7 +389,26 @@ int main() {
+         littleVote.apply(tag, limits.littleKhz);
+         gpuVote.apply(tag, limits.gpuPwrlevel);
+         chargeVote.apply(tag, chargeLevel);
+-        chargeEnableVote.apply(tag, chargeDecision.chargingEnabled ? 1 : 0);
++        bool chargeEnableWrote = false;
++        if (charging::syncChargingEnabled(chargeEnablePath, chargeDecision.chargingEnabled,
++                                          &chargeEnableWrote)) {
++            if (chargeEnableFailed) {
++                __android_log_print(ANDROID_LOG_INFO, tag, "charging_enabled recovered");
++            } else if (chargeEnableWrote && initialized &&
++                       chargeDecision.chargingEnabled == lastChargeEnabled) {
++                __android_log_print(ANDROID_LOG_INFO, tag,
++                                    "charging_enabled drift healed (%d)",
++                                    chargeDecision.chargingEnabled ? 1 : 0);
++            }
++            chargeEnableFailed = false;
++        } else {
++            if (!chargeEnableFailed) {
++                __android_log_print(ANDROID_LOG_WARN, tag,
++                                    "charging_enabled write failed (%d), retrying",
++                                    chargeDecision.chargingEnabled ? 1 : 0);
++            }
++            chargeEnableFailed = true;
++        }
+ 
+         const bool stateChanged = !telemetryInitialized || wasTelemetry ||
+                                   chargeDecision.chargingEnabled != lastChargeEnabled ||
+@@ -412,7 +432,7 @@ int main() {
+         // No wake locks or wakeup alarms. Hardware 115 C TSENS reset and PMIC
+         // BCL run independently while this service sleeps or suspends.
+         const bool anyFailed = bigVote.failed || littleVote.failed || gpuVote.failed ||
+-                               chargeVote.failed || chargeEnableVote.failed;
++                               chargeVote.failed || chargeEnableFailed;
+         const bool active = game || chargeCfg.telemetry || (gameAny && chargeCfg.gameBypass) ||
+                             level != Level::Normal || chargeLevel > 0 || anyFailed;
+         const bool warm = peak >= 800 || board.batteryDeciC >= 370 || board.xoDeciC >= 410;
+
+base-commit: 393b24467d6f59b09c8c68d30fc84176fb784ddd
