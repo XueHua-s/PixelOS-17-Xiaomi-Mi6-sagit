@@ -1,0 +1,466 @@
+{
+  "commit": "010b395da720b32a61ed34187a5a3d0de5646a59",
+  "controller_commit": "91f039509d87e730d963286b3cd4836c643feede",
+  "files": {
+    "PixelOS_sagit-17.0-tuned.zip": "7e22dde0d7799c8d25ad6cfde565c5eed0be4ba9286f419c1c1c06548c804733",
+    "boot.img": "299328aac7df6eca0662c3b119063941e14d0b65665fd483aac294b3f9698b93",
+    "manifest.xml": "408f46a793c04731f7023c5d0bb48c4ee557c7ed438ed1f921a1c064d1f44d7c",
+    "recovery.img": "a9ff363d9b9e063ae96940bd2a43e3eeff6eb270bd8d3db8593272346939eb87",
+    "releasekey.x509.pem": "3fd82c055b4863953bc76cde7fb0ee486696bd0f2567f16abd8ff7138edbb231"
+  },
+  "metadata": {
+    "ota-property-files": "metadata:69:327,metadata.pb:464:207                 ",
+    "ota-required-cache": "0",
+    "ota-type": "BLOCK",
+    "post-build": "Xiaomi/sagit/sagit:8.0.0/OPR1.170623.027/V9.2.3.0.OCAMIEK:user/release-keys",
+    "post-build-incremental": "1797878565",
+    "post-sdk-level": "37",
+    "post-security-patch-level": "2026-12-01",
+    "post-timestamp": "1797878565",
+    "pre-device": "sagit"
+  },
+  "phase5": {
+    "applied": [
+      {
+        "base": "7f2058de8155b05ea3c3f8317d33bfe732cacf8b",
+        "patch": "0007-stabilize-soong-environment-order.patch",
+        "project": "build/blueprint",
+        "sha256": "bf7669a30ed61dccf171332a37663c68496b528ae6cf6ddf3eb089459dd6f68b"
+      },
+      {
+        "base": "f201c9c3ec3184695f012df5ef79d79b04fe2d36",
+        "patch": "0006-package-sagit-boot-ramdisk-nodes.patch",
+        "project": "build/make",
+        "sha256": "77c46b5e8b5babe1a2ba837ed753af84ccb986ba71bedc249a933504056971f1"
+      },
+      {
+        "base": "aab938fb55b676d1f35408f5c3fd419384e05cdd",
+        "patch": "0003-sagit-bound-soong-graph-memory.patch",
+        "project": "build/soong",
+        "sha256": "cc6135d8c56c7065220b412470a1fb1759c4b3375741f6d752eae24b1d5b9992"
+      },
+      {
+        "base": "b382bc468e5f44392c181913fa6e29ff9b3727b9",
+        "layer": "phase5-tuned",
+        "patch": "0127-custom-sepolicy-label-build-type.patch",
+        "project": "device/custom/sepolicy",
+        "sha256": "d864909abd902e06a1edaf296e812bebda5d9b7130a90cf357eca6d524f88e1e"
+      },
+      {
+        "base": "bb6c98e2f1348c45efe3234f1d0caf1fd469d80e",
+        "patch": "0004-restore-xiaomidoze-settings.patch",
+        "project": "device/xiaomi/msm8998-common",
+        "sha256": "025d86e0ddfe1c4d9f5d65a165f1dd796014f645decea091470c22f71a95f272"
+      },
+      {
+        "base": "bb6c98e2f1348c45efe3234f1d0caf1fd469d80e",
+        "patch": "0005-match-sagit-fcm5-to-android17.patch",
+        "project": "device/xiaomi/msm8998-common",
+        "sha256": "36bdf6fd7f93859206b6e0a080c0567bc4cab3e23c1cba106ca0bd2c594dd057"
+      },
+      {
+        "base": "bb6c98e2f1348c45efe3234f1d0caf1fd469d80e",
+        "layer": "phase5-tuned",
+        "patch": "0103-delay-zram-until-key-ready.patch",
+        "project": "device/xiaomi/msm8998-common",
+        "sha256": "658ce913c1db6dcc1cf43608849c1f784337f3a35d77803029fb029a600a5088"
+      },
+      {
+        "base": "bb6c98e2f1348c45efe3234f1d0caf1fd469d80e",
+        "layer": "phase5-tuned",
+        "patch": "0110-sagit-vulkan-adreno.patch",
+        "project": "device/xiaomi/msm8998-common",
+        "sha256": "59648874926baaab610d71737f77285ce7b957fa70c56aa1946f4c59fd78d7bb"
+      },
+      {
+        "base": "bb6c98e2f1348c45efe3234f1d0caf1fd469d80e",
+        "layer": "phase5-tuned",
+        "patch": "0116-sagit-thermal-engine-isolation.patch",
+        "project": "device/xiaomi/msm8998-common",
+        "sha256": "e48c2c8b3da51082bd71c18fd622574ae4f1edbc3c4a4af381c441f70deb7e1e"
+      },
+      {
+        "base": "bb6c98e2f1348c45efe3234f1d0caf1fd469d80e",
+        "layer": "phase5-tuned",
+        "patch": "0120-sagit-scheduling-io-and-render.patch",
+        "project": "device/xiaomi/msm8998-common",
+        "sha256": "9ddb5932f4b1a603efc91f55aa520248b12400a0898f5ec12d5d8c365214310e"
+      },
+      {
+        "base": "bb6c98e2f1348c45efe3234f1d0caf1fd469d80e",
+        "layer": "phase5-tuned",
+        "patch": "0132-msm8998-camera-isp-quality.patch",
+        "project": "device/xiaomi/msm8998-common",
+        "sha256": "8aa48a4273112b6376af7abb7064e38a586dfa4e50b2c038509101b4ac3a5db8"
+      },
+      {
+        "base": "bb6c98e2f1348c45efe3234f1d0caf1fd469d80e",
+        "layer": "phase5-tuned",
+        "patch": "0138-msm8998-disable-broken-aaudio-mmap.patch",
+        "project": "device/xiaomi/msm8998-common",
+        "sha256": "11b224352711c0fee42513e632eccd1ecc5941753af13700d018d88099d64d96"
+      },
+      {
+        "base": "393b24467d6f59b09c8c68d30fc84176fb784ddd",
+        "layer": "phase5-tuned",
+        "patch": "0102-sagit-memory-property.patch",
+        "project": "device/xiaomi/sagit",
+        "sha256": "15c7c8257b16a068dfcfb89dcbc828df5f2721aa519aa1c0c9b1bfafc0771339"
+      },
+      {
+        "base": "393b24467d6f59b09c8c68d30fc84176fb784ddd",
+        "layer": "phase5-tuned",
+        "patch": "0107-game-boost-expiry.patch",
+        "project": "device/xiaomi/sagit",
+        "sha256": "29468eb28eb68a2fcde2e91b7b6588af4b39ed3ba3f90f9ec9e2ce436beb5dd2"
+      },
+      {
+        "base": "393b24467d6f59b09c8c68d30fc84176fb784ddd",
+        "layer": "phase5-tuned",
+        "patch": "0112-sagit-game-no-replay.patch",
+        "project": "device/xiaomi/sagit",
+        "sha256": "f14b3082162dd55052d0d6ea03f3c2fdfa6917e09a67fa4e07e401607b069e15"
+      },
+      {
+        "base": "393b24467d6f59b09c8c68d30fc84176fb784ddd",
+        "layer": "phase5-tuned",
+        "patch": "0117-sagit-thermal-near-unthrottled.patch",
+        "project": "device/xiaomi/sagit",
+        "sha256": "35d4ff9532812883586379dcfa189f81080a4caf0e73f574a4b25311d7d48bd3"
+      },
+      {
+        "base": "393b24467d6f59b09c8c68d30fc84176fb784ddd",
+        "layer": "phase5-tuned",
+        "patch": "0121-sagit-game-plan-b-profiles.patch",
+        "project": "device/xiaomi/sagit",
+        "sha256": "3df841344196c5b2f54938bd7b80b8f118c49a374713d4dc77333765398e61b4"
+      },
+      {
+        "base": "393b24467d6f59b09c8c68d30fc84176fb784ddd",
+        "layer": "phase5-tuned",
+        "patch": "0125-sagit-enable-updater.patch",
+        "project": "device/xiaomi/sagit",
+        "sha256": "21e7fd8b9ba33a31f322c34b4f11e4f1f63d167ee609773acccd888ebe6573d1"
+      },
+      {
+        "base": "393b24467d6f59b09c8c68d30fc84176fb784ddd",
+        "layer": "phase5-tuned",
+        "patch": "0129-sagit-gamemode-query-service-games.patch",
+        "project": "device/xiaomi/sagit",
+        "sha256": "e74c5495038cfaff83e14143ff17d6137d2301a3978e5a744f714743a4a64d66"
+      },
+      {
+        "base": "393b24467d6f59b09c8c68d30fc84176fb784ddd",
+        "layer": "phase5-tuned",
+        "patch": "0133-sagit-aperture-and-photos.patch",
+        "project": "device/xiaomi/sagit",
+        "sha256": "8575bfbba5db249198b762957f340256d0ecdb43492d48f399e542673b2ddc3f"
+      },
+      {
+        "base": "393b24467d6f59b09c8c68d30fc84176fb784ddd",
+        "layer": "phase5-tuned",
+        "patch": "0134-sagit-charging-bypass-and-telemetry.patch",
+        "project": "device/xiaomi/sagit",
+        "sha256": "9dec6105edf822c5ff9cbc61556cffc77bd0627715c22772cc1d3537b9c1fede"
+      },
+      {
+        "base": "393b24467d6f59b09c8c68d30fc84176fb784ddd",
+        "layer": "phase5-tuned",
+        "patch": "0137-sagit-geek-suite-ui.patch",
+        "project": "device/xiaomi/sagit",
+        "sha256": "80e2fff41858d9870bc59c9ebce14268d28e30668b0aebc0be67ee15bb375905"
+      },
+      {
+        "base": "393b24467d6f59b09c8c68d30fc84176fb784ddd",
+        "layer": "phase5-tuned",
+        "patch": "0140-sagit-earbuds-popup.patch",
+        "project": "device/xiaomi/sagit",
+        "sha256": "cb53557e5959ea631f15cfe975d57ddc16d40f0b6e4d98879f2e86c2c96aa7fb"
+      },
+      {
+        "base": "393b24467d6f59b09c8c68d30fc84176fb784ddd",
+        "layer": "phase5-tuned",
+        "patch": "0141-sagit-enable-gesture-navigation-bar.patch",
+        "project": "device/xiaomi/sagit",
+        "sha256": "75de41370950c021665cdf8250c89508b6935cd2e869c1a0dc791c54536a6d81"
+      },
+      {
+        "base": "393b24467d6f59b09c8c68d30fc84176fb784ddd",
+        "layer": "phase5-tuned",
+        "patch": "0143-sagit-charging-actuator-readback-and-tests.patch",
+        "project": "device/xiaomi/sagit",
+        "sha256": "7620dbae4ff18c14eb7629ab15741d5d96212653815c4af7eb8a7761eaf7d9ef"
+      },
+      {
+        "base": "393b24467d6f59b09c8c68d30fc84176fb784ddd",
+        "layer": "phase5-tuned",
+        "patch": "0144-sagit-earbuds-airpods4-ble-fixes.patch",
+        "project": "device/xiaomi/sagit",
+        "sha256": "8058a75b4572a147ffc9d24cd592d04eff7d3ffdca8d4a41b139b0d48659277b"
+      },
+      {
+        "base": "393b24467d6f59b09c8c68d30fc84176fb784ddd",
+        "layer": "phase5-tuned",
+        "patch": "0146-sagit-release-version-17-0-6.patch",
+        "project": "device/xiaomi/sagit",
+        "sha256": "bf4019ce71f0684e1dedd17eb0c1f8c394f844eee71fbd3fc718d1cceaa99f22"
+      },
+      {
+        "base": "846dbb2d61e119b9fd8faa0dfafe5a4f33bbd785",
+        "patch": "0016-ant-private-receiver.patch",
+        "project": "external/ant-wireless/ant_client",
+        "sha256": "c4c28fcd725206ef9a1a8f21c7f9f409cb3549b499f73b84b8e492a36224edc7"
+      },
+      {
+        "base": "1d1b7f8bdd3b157764b41d3ae7f2dd3746ee4189",
+        "layer": "phase5-tuned",
+        "patch": "0108-preserve-active-game-on-profile-stop.patch",
+        "project": "frameworks/base",
+        "sha256": "e93a2d903cfaafd46d08f5dff30d6f8296868d97480027b07ade9b7067f1ddc7"
+      },
+      {
+        "base": "1d1b7f8bdd3b157764b41d3ae7f2dd3746ee4189",
+        "layer": "phase5-tuned",
+        "patch": "0128-framework-chinese-mainstream-games.patch",
+        "project": "frameworks/base",
+        "sha256": "ff0f60628c2a1c2a738608bd3c629abdbac4bb84c74f6daa936eee8471b62bbe"
+      },
+      {
+        "base": "1d1b7f8bdd3b157764b41d3ae7f2dd3746ee4189",
+        "layer": "phase5-tuned",
+        "patch": "0135-framework-frozen-zram-reclaim.patch",
+        "project": "frameworks/base",
+        "sha256": "951b0ce76fc145bbd9077ae73b4b70aaa2033ee2cb787455f81e6a4e747e8960"
+      },
+      {
+        "base": "1d1b7f8bdd3b157764b41d3ae7f2dd3746ee4189",
+        "layer": "phase5-tuned",
+        "patch": "0139-framework-livedisplay-clear-calling-identity.patch",
+        "project": "frameworks/base",
+        "sha256": "b6c1fd91fb1171a826a5f518fe77bc9d3c98ec78aedf2df2899b5336b3db4479"
+      },
+      {
+        "base": "9de6d032a248523c22d0bd86e224d1762355c41e",
+        "patch": "0001-restore-displayservice-hidl-client.patch",
+        "project": "frameworks/hardware/interfaces",
+        "sha256": "57f8d3253152e5ba5b150213206f50e42f8172423c9a681a16d8dc67deee3747"
+      },
+      {
+        "base": "3e11c2b9ced2443c1a3cfd9d839a6449318e85e6",
+        "layer": "phase5-tuned",
+        "patch": "0113-nativewindow-version-vendor-stubs.patch",
+        "project": "frameworks/native",
+        "sha256": "ef154ba41fbceb257ee4ee11ceaf66f1726037e149ad6b2efbf2aa0786dc9f7c"
+      },
+      {
+        "base": "557052f4f3c8bbf3175e4dc74d428a13f298ccc1",
+        "patch": "0012-unroll-health-filter.patch",
+        "project": "hardware/interfaces",
+        "sha256": "fd61dcd47d32271766b615d6b895eb8298798c8306c09d506daae14da5569636"
+      },
+      {
+        "base": "dc94467e3d73e8c1a2167da6846936dc5d1a6815",
+        "patch": "0008-backport-wipeonfork.patch",
+        "project": "kernel/xiaomi/msm8998",
+        "sha256": "cbd838c8d69c5492f59cda8a67c7ba6780ea2556656de63bd1ecc39e094f3c42"
+      },
+      {
+        "base": "dc94467e3d73e8c1a2167da6846936dc5d1a6815",
+        "patch": "0009-enforce-netlink-xperm.patch",
+        "project": "kernel/xiaomi/msm8998",
+        "sha256": "50c71e4bada740056cfcdac12de16975fca4b2ceb87fa669b8b5806216d78a25"
+      },
+      {
+        "base": "dc94467e3d73e8c1a2167da6846936dc5d1a6815",
+        "patch": "0010-label-binderfs-devices.patch",
+        "project": "kernel/xiaomi/msm8998",
+        "sha256": "5d84185b8625a5eed9775dd54d1e98f6f4806b693bb15e7adf6514868886b20d"
+      },
+      {
+        "base": "dc94467e3d73e8c1a2167da6846936dc5d1a6815",
+        "patch": "0011-enable-f2fs-project-quota.patch",
+        "project": "kernel/xiaomi/msm8998",
+        "sha256": "6ca9b203faff124db7fcf6769ca9848e32da91cac6dd8eb798990bb9f3c5803c"
+      },
+      {
+        "base": "dc94467e3d73e8c1a2167da6846936dc5d1a6815",
+        "patch": "0014-fix-workingset-shadow-tags.patch",
+        "project": "kernel/xiaomi/msm8998",
+        "sha256": "42eceb2ce28b942ea4b20dda523c0abaa61b78c8c818e86cbfcf70d659907116"
+      },
+      {
+        "base": "dc94467e3d73e8c1a2167da6846936dc5d1a6815",
+        "patch": "0015-fix-psi-window.patch",
+        "project": "kernel/xiaomi/msm8998",
+        "sha256": "695656f50f1c24ac445d0aaa85528d4286d6dac3cd79c2973bc3d10993ddf170"
+      },
+      {
+        "base": "dc94467e3d73e8c1a2167da6846936dc5d1a6815",
+        "patch": "0018-memfd-future-write.patch",
+        "project": "kernel/xiaomi/msm8998",
+        "sha256": "52f4f7cdc37197cf0bf339e26f66f3ac13302a13983220d56af4dcc4bfc80f66"
+      },
+      {
+        "base": "dc94467e3d73e8c1a2167da6846936dc5d1a6815",
+        "layer": "phase5-tuned",
+        "patch": "0101-zram-encrypted-writeback.patch",
+        "project": "kernel/xiaomi/msm8998",
+        "sha256": "a8ce7c483a1510cb2b1be3d85133edcee281a7e4cece73b840b4af218053b208"
+      },
+      {
+        "base": "dc94467e3d73e8c1a2167da6846936dc5d1a6815",
+        "layer": "phase5-tuned",
+        "patch": "0111-sagit-schedtune-spc.patch",
+        "project": "kernel/xiaomi/msm8998",
+        "sha256": "1fa4a1cf6853b24b26cd13e977bd23709f7e42aa6dfdf82a39d49f5f8ab7dca0"
+      },
+      {
+        "base": "dc94467e3d73e8c1a2167da6846936dc5d1a6815",
+        "layer": "phase5-tuned",
+        "patch": "0115-sagit-thermal-no-early-hotplug.patch",
+        "project": "kernel/xiaomi/msm8998",
+        "sha256": "a83ec601eb2749641512d2a6154a23e25ef45e75c9169a9214b46a2e2cde3100"
+      },
+      {
+        "base": "dc94467e3d73e8c1a2167da6846936dc5d1a6815",
+        "layer": "phase5-tuned",
+        "patch": "0118-sagit-kernel-io-and-idler.patch",
+        "project": "kernel/xiaomi/msm8998",
+        "sha256": "5052945f1c9701b1abd1b3a5c3adb6138b87df4afd57ba1d134112374d119ada"
+      },
+      {
+        "base": "dc94467e3d73e8c1a2167da6846936dc5d1a6815",
+        "layer": "phase5-tuned",
+        "patch": "0122-proc-status-rss-anon.patch",
+        "project": "kernel/xiaomi/msm8998",
+        "sha256": "5556ea36c82d9f815fad5ad53c9e5c283edc86b12c8f8f20654169f98e873635"
+      },
+      {
+        "base": "dc94467e3d73e8c1a2167da6846936dc5d1a6815",
+        "layer": "phase5-tuned",
+        "patch": "0123-kernel-close-range.patch",
+        "project": "kernel/xiaomi/msm8998",
+        "sha256": "576416bf274ea802ce831078eb04cf90e077a8bc32751471ae53bf0d9ac6fcb6"
+      },
+      {
+        "base": "dc94467e3d73e8c1a2167da6846936dc5d1a6815",
+        "layer": "phase5-tuned",
+        "patch": "0124-qcacld-release-allocated-mac.patch",
+        "project": "kernel/xiaomi/msm8998",
+        "sha256": "a7ee88bd069f48739f8d0e5ed252873009c47a154fc292b625865b7528d5161f"
+      },
+      {
+        "base": "dc94467e3d73e8c1a2167da6846936dc5d1a6815",
+        "layer": "phase5-tuned",
+        "patch": "0142-smb2-break-reverse-boost-on-bypass-unplug.patch",
+        "project": "kernel/xiaomi/msm8998",
+        "sha256": "9481aab38b04a04cb5cc53e26fca7926e80d97fadfe2a580b6fb4e04372ed2b0"
+      },
+      {
+        "base": "4114d9387aae5509534bee29776edbc934c64c24",
+        "layer": "phase5-tuned",
+        "patch": "0131-aperture-default-max-quality.patch",
+        "project": "packages/apps/Aperture",
+        "sha256": "2b1306b7f71c789ef8b78fff4c3ed0b2a969a85aaff99501ef31cea2e9e8c0e5"
+      },
+      {
+        "base": "391118e516d264381f0e278e448693ff26dc3362",
+        "layer": "phase5-tuned",
+        "patch": "0106-settings-memory-expansion.patch",
+        "project": "packages/apps/Settings",
+        "sha256": "ac702343de94ca130449212877e7a8ad8dd48e1d9599bb34cdda5aaee2b0e971"
+      },
+      {
+        "base": "3a80f17bc041de166895ffd2b8738c2f451fba93",
+        "layer": "phase5-tuned",
+        "patch": "0126-updater-github-ota-and-non-ab-fixes.patch",
+        "project": "packages/apps/Updater",
+        "sha256": "1ae57ff455c5625454be9832619cfa9b8b5edcef6bcce936b079c65a7010d768"
+      },
+      {
+        "base": "3a80f17bc041de166895ffd2b8738c2f451fba93",
+        "layer": "phase5-tuned",
+        "patch": "0147-updater-local-timezone-and-version-display.patch",
+        "project": "packages/apps/Updater",
+        "sha256": "961113f1da63e80a0b3d1b0b94d0b8573fe74bd4162fdb79de9d9457dac755d4"
+      },
+      {
+        "base": "a2eb9b585295d0186a1df81f83feed6ab4b43b67",
+        "layer": "phase5-tuned",
+        "patch": "0104-init-memory-expansion.patch",
+        "project": "system/core",
+        "sha256": "4728b6ea5c104608d34a1affbe9650c2539e54c0c28dd1f5c2b22142def30d25"
+      },
+      {
+        "base": "c3601e823bd07c9c190f67e2f9bc7486e4978328",
+        "layer": "phase5-tuned",
+        "patch": "0136-lmkd-frozen-zram-reclaim.patch",
+        "project": "system/memory/lmkd",
+        "sha256": "adbe3c74af7df32343d0c51412992b9f8501953290b883c3ef1fdcc8dbca26ea"
+      },
+      {
+        "base": "99c58a7cc9a44fe33c93808452d018e756d84753",
+        "layer": "phase5-tuned",
+        "patch": "0105-memory-expansion-policy.patch",
+        "project": "system/sepolicy",
+        "sha256": "bec7998b8dd8c2fae4ebc5474de333190d27c30fa19bcaec49e96f8928ad9c92"
+      },
+      {
+        "base": "5d0e05e6535fea94a674a359102bdd42944714f4",
+        "patch": "0002-recognize-frozen-displayservice-hidl.patch",
+        "project": "system/tools/hidl",
+        "sha256": "6c07704adfb251c6ea5ca43dd050f59059b5e48974602c688d5fc1c3a5465f91"
+      },
+      {
+        "base": "c24023080df0bdb5988c1e0c641d494574a97c40",
+        "layer": "phase5-tuned",
+        "patch": "0114-native-zygote-capability-bounds.patch",
+        "project": "system/zygote",
+        "sha256": "b8ccd30a75a16018f3510f210a37e3d5a0c1aca4240d8df6d4b43ae2843a2011"
+      },
+      {
+        "base": "b33a986edb013073b58e7612bf82f21a9f164fdf",
+        "layer": "phase5-tuned",
+        "patch": "0145-custom-allow-device-platform-version.patch",
+        "project": "vendor/custom",
+        "sha256": "57179d4a977c1ef9387cdcce07c7bb0e64a83967f1992ca7fb343831c7f6d1c6"
+      },
+      {
+        "base": "7feb3322ac4a0849f32d8b95e565e73cf6774a20",
+        "patch": "0017-sagit-gms-core-apk.patch",
+        "project": "vendor/pixel/gms",
+        "sha256": "3651cc4c0a622325d22792eb68ce281137948505d09c5a654ae447868aaadd3e"
+      },
+      {
+        "base": "28a194eb2eeddb8985723501a1688a9b71d3c356",
+        "layer": "phase5-tuned",
+        "patch": "0130-themepicker-defer-heavy-wallpapers.patch",
+        "project": "vendor/pixel/themepicker",
+        "sha256": "a0c92ece02a16f15a17ea7bca87580d72840c0c0e347f41b337dae7362b683ce"
+      },
+      {
+        "base": "a6984e1ec7774cbd1956346b1f74d8b578138729",
+        "patch": "0013-power-use-sagit-panel-rate.patch",
+        "project": "vendor/qcom/opensource/power",
+        "sha256": "a3af6c04ac45b052bfabb98ccc325874ac1488070d4f5e41d63ea8f2ea05274c"
+      },
+      {
+        "base": "9f0ddab69bfebd3bad1f444c2310871ea0f89b88",
+        "layer": "phase5-tuned",
+        "patch": "0109-walleye-adreno-490.patch",
+        "project": "vendor/xiaomi/msm8998-common",
+        "sha256": "9ad78223f033ceef3760355dbdc9bc1644299dac69d046045b5e334652be46ba"
+      },
+      {
+        "base": "9f0ddab69bfebd3bad1f444c2310871ea0f89b88",
+        "layer": "phase5-tuned",
+        "patch": "0119-sagit-perf-hal-no-override.patch",
+        "project": "vendor/xiaomi/msm8998-common",
+        "sha256": "74532c8d98b352768a67b2651961a00fce5d5c2a40b8c4e11980d2df91af9d9e"
+      }
+    ],
+    "series_sha256": "1eaa65d7673b1c7267b4275a90da07b3ca9f4d43c8052311a16bcf3884cd962b"
+  },
+  "profile": "tuned",
+  "tag": "checkpoint-phase4-gamemode"
+}

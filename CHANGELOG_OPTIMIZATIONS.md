@@ -1,6 +1,6 @@
 # PixelOS 17 · 小米 6 优化记录
 
-设备为 sagit，MSM8998、Adreno 540、6 GB RAM。macOS 检查覆盖源代码与宿主模拟。2026-12-17 至 2026-12-20 在 WSL2 陆续完成 R8 验收、优化版 `1797490666`、浏览器修复版 `1797508722`、四大模块全栈改造版 `1797579833`、热点修复版 `1797686751` 以及最新全功能版 [`1797776073`](DELIVERY_REPORT.md#优化版-1797776073) 构建签名。`1797776073` 已在小米 6 真机通过免电脑内置「系统更新」全自动保留数据升级（含 F2FS `uncrypt`、常驻 Recovery 验签刷入与首次开机自动同步 Recovery）并完成 10/10 全项验收。不同阶段应整套取用同名标签，并使用同一批 Phase 5 兼容修复。
+设备为 sagit，MSM8998、Adreno 540、6 GB RAM。macOS 检查覆盖源代码与宿主模拟。2026-12-17 至 2026-12-22 在 WSL2 陆续完成 R8 验收、优化版 `v17.0.1 (1797490666)`、`v17.0.2 (1797508722)`、`v17.0.3 (1797579833)`、`v17.0.4 (1797686751)`、`v17.0.5 (1797776073)` 以及最新线上问题根治版 [`v17.0.6 (1797878565)`](DELIVERY_REPORT.md#优化版-v17061797878565) 构建签名。`v17.0.6` 已在小米 6 真机通过免电脑内置「系统更新」全自动保留数据升级（含 F2FS `uncrypt`、常驻 Recovery 验签刷入与首次开机自动同步 Recovery）并完成全项验收。不同阶段应整套取用同名标签，并使用同一批 Phase 5 兼容修复。
 
 | 检查点 | 分支 | 新增内容 |
 | --- | --- | --- |
@@ -74,7 +74,24 @@
 - 可选免打扰默认关闭。开启后抑制普通应用提示音、振动与悬浮横幅，保留来电、闹钟、系统、紧急、全屏与前台服务类通知。保持用户原有全局勿扰设置。Wi-Fi 低延迟由系统请求并归因给游戏 UID，实际效果受驱动与系统策略影响。
 - 识别后台 dexopt、Play 服务和商店的部分更新维护 Job。保留前台服务及更高偏好、用户发起和加急任务。组件名混淆或由其他调度器启动的更新可能不受此规则影响。退出后由原调度器重新评估，不停用 Play 服务或推送通道。
 
-### 优化版 1797776073：GitHub 在线自动 OTA、游戏音频修复、极客套件、多生态耳机弹窗、双摄相机与冻结后台回收
+### 优化版 v17.0.6（1797878565）：侧滑返回手势、PMI8998 游戏旁路反充根治、AirPods 4 BLE 弹窗与双层版本号
+
+控制仓 [91f0395](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/91f039509d87e730d963286b3cd4836c643feede) 在 `v17.0.5 (1797776073)` 基础上新增 7 份专项优化补丁（`0141`–`0147`，合计 **65 份 Phase 5 补丁**：18 份公共 + 47 份优化，`series_sha256` 为 `1eaa65d7673b1c7267b4275a90da07b3ca9f4d43c8052311a16bcf3884cd962b`）：
+
+1. **全面屏侧滑返回手势修复与性能浮窗防冲突（`0141`）**：
+   - 在 `device/xiaomi/sagit` 覆盖层开启 `config_showNavigationBar=true`，令 Android 17 `DisplayPolicy` 与 `NavigationBarControllerImpl` 正常挂接 `EdgeBackGestureHandler` 与 `[Gesture Monitor] edge-swipe`，同时完整保留硬件电容键布局（`synaptics_dsx.kl` / `uinput-goodix.kl`）。
+   - 为 `PerfOverlayService` 性能浮窗注册 `setSystemGestureExclusionRects`，拖动默认左上角浮窗时不与 30 dp 边缘返回手势冲突。
+2. **游戏模式旁路供电拔线卡充电状态与退游自动恢复彻底根治（`0142` / `0143`）**：
+   - **内核层（`0142` `qpnp-smb2` / `smb-lib`）**：引入独立 `chg->bb_lock`（无环锁序 `chg->lock -> bb_lock -> votable_lock`）串行化 Qualcomm 750 ms 瞬态 `BOOST_BACK_VOTER`（`mod_delayed_work` + 5 s 抗抖冷却）；在 AICL 跌至 `<= 25 mA` 且充电禁用/电池放电、Type-C CC 断开但 VBUS 仍高且 `chg_disable_votable > 0`、`SWITCH_POWER_OK` 风暴或 `USER_VOTER 0->1` 恢复时主动打断 PMI8998 反向升压锁存或重跑 AICL；补齐正常 `smblib_usb_plugin_locked()` 与 `hard_reset` 两条拔线路径的 `batt_psy` 通知，并仅在 `USER_VOTER` 实际变化时发 uevent；绝不使用 `input_suspend`、完整保留 `THERMAL_DAEMON_VOTER`。
+   - **守护进程层（`0143` `sagit-thermal`）**：以 `sagit::charging::syncChargingEnabled()` 替代纯内存缓存，常态读回 `/sys/class/power_supply/battery/charging_enabled` 及时自愈外部状态漂移；温控 7 级断充时按 `USER_VOTER` 状态跳变写入避免 1 Hz 重试风暴，降至 6 级以下自动恢复读回校验；配套完整 C++ UBSan 宿主回归测试。
+3. **AirPods 4 开盖弹窗与 WCN3990 BLE 扫描深度适配（`0144`）**：
+   - `AppleAirPodsParser` 要求明文前缀 `0x01`（拦截 AirPods 4 非明文 `0x07` 帧）、将电量 `11..14` 钳位至 100%、按 `0x40`/`0x04`/入耳掩码 `0x0A` 精确门控开盖态（根除双耳佩戴携带缓存盒电量的误弹）、放行可信唤醒帧并区分提示文案、新增 AirPods Pro 3 / AirPods 5 / Beats Solo 4 / Powerbeats Pro 2 / Beats Solo Buds 机型表。
+   - 针对小米 6 WCN3990（实测 `le_local_supported_features=0x05ff` 不支持 LE Coded PHY、`max_filter=16` 扣除预留与 GMS 后仅余 7 槽）：切至 `SCAN_MODE_BALANCED`（25% 占空比）、显式固定 `BluetoothDevice.PHY_LE_1M`、将默认硬件 APCF 过滤收紧至 **5 条**（稳居硬件卸载区，经典蓝牙连接卡继续覆盖全部国产品牌）、8 分钟静默刷新规避 Android 17 10 分钟扫描降级、灵敏度校准为 `-66 / -80 / -88 dBm`（自动迁移旧配置）、开盖→合盖首次边沿锁存 1.5 s 防抖。
+4. **双层版本管理、本地时区与发布时钟偏移门控（`0145` / `0146` / `0147` + 宿主脚本）**：
+   - `0145` + `0146` 允许设备树将 `CUSTOM_PLATFORM_VERSION` 设为 `17.0.6`（保持 `net.pixelos.version=seventeen` 与 10 位 `ro.build.date.utc` 底层兼容不变）；`0147` 在系统更新页统一展示 `v17.0.6 (1797878565)` 并改用本机时区格式化构建日期（保留安全补丁日历日期为 UTC）。
+   - `scripts/wsl_release.py`、`scripts/check_upgrade.py` 与 `scripts/update_ota_feed.py` 强制校验 `post-timestamp` 10 位格式、与 `post-build-incremental` 一致及 `<= now + 300s` 防未来时钟偏移门控，并补全 127 项 Python 单元测试。
+
+### 优化版 v17.0.5（1797776073）：GitHub 在线自动 OTA、游戏音频修复、极客套件、多生态耳机弹窗、双摄相机与冻结后台回收
 
 控制仓 [4d66153](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/4d661535530404e2aabd6ec2a9abd83c9bfa0fdd) 在 `1797686751` 基础上新增 16 份优化补丁并完善内存默认策略（合计 **58 份 Phase 5 补丁**：18 份公共 + 40 份优化，`series_sha256` 为 `c68e2128337999662a9bdeb9cd94e58a475a6788584cdb69860890efe808b6d0`）：
 

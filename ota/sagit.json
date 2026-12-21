@@ -1,18 +1,18 @@
 [
   {
-    "datetime": 1797776073,
+    "datetime": 1797878565,
     "files": [
       {
         "filename": "PixelOS_sagit-17.0-tuned.zip",
         "os_patch_level": "2026-12-01",
         "os_sdk_level": 37,
         "ota_property_files": "metadata:69:327,metadata.pb:464:207                 ",
-        "sha256": "43019771e55a4d23ae99df250e81ea977f169613599cb4367cda45afa30b4a81",
-        "size": 2035804556,
-        "url": "https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797776073/PixelOS_sagit-17.0-tuned.zip"
+        "sha256": "7e22dde0d7799c8d25ad6cfde565c5eed0be4ba9286f419c1c1c06548c804733",
+        "size": 2036155850,
+        "url": "https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797878565/PixelOS_sagit-17.0-tuned.zip"
       }
     ],
     "type": "ci",
-    "version": "17.0 Tuned"
+    "version": "17.0.6 Tuned"
   }
 ]
