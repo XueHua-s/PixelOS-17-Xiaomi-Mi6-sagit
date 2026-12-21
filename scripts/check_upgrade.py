@@ -6,7 +6,10 @@ import hashlib
 from pathlib import Path
 import re
 import sys
+import time
 from zipfile import BadZipFile, ZipFile
+
+MAX_FUTURE_SKEW_SECONDS = 300
 
 from check_partitions import LIMITS
 from flash_sagit import BLOCKED_SIDELOAD, TAGS, ota_name, require, verified_release
@@ -72,10 +75,13 @@ def inspect_ota(ota, info):
     return hashlib.sha256(ota.read(BINARY)).hexdigest()
 
 
-def compare(old, new):
+def compare(old, new, now=None):
     cert = "releasekey.x509.pem"
     require(old["files"][cert] == new["files"][cert], "升级前后 OTA 证书不同")
     before, after = old["metadata"], new["metadata"]
+    ceiling = (int(time.time()) if now is None else int(now)) + MAX_FUTURE_SKEW_SECONDS
+    require(int(after["post-timestamp"]) <= ceiling,
+            f"目标包时间戳超前当前时间（可能 WSL2 时钟偏移）：{after['post-timestamp']} > {ceiling}")
     require(before["post-build"] == after["post-build"] and
             int(before["post-timestamp"]) < int(after["post-timestamp"])
             and before["post-security-patch-level"] <= after["post-security-patch-level"],

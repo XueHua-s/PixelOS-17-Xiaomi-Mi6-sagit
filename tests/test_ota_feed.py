@@ -19,7 +19,7 @@ import update_ota_feed as feed_mod
 def _make_synthetic_ota(
     dest: Path,
     *,
-    timestamp: int = 1798000123,
+    timestamp: int = 1797800123,
     patch_level: str = "2026-12-01",
     sdk_level: int = 37,
     device: str = "sagit",
@@ -95,7 +95,7 @@ class OtaFeedTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             artifact, meta = _make_synthetic_ota(root / feed_mod.DEFAULT_FILENAME)
-            rel_dir = _write_release_dir(root / "releases/1798000123", artifact, meta)
+            rel_dir = _write_release_dir(root / "releases/1797800123", artifact, meta)
             changelog = root / "changelog.md"
             changelog.write_text("# 更新日志\n\n- 新增 GitHub 自动系统更新。\n", encoding="utf-8")
             out_json = root / "ota/sagit.json"
@@ -110,7 +110,7 @@ class OtaFeedTests(unittest.TestCase):
             loaded = json.loads(out_json.read_text(encoding="utf-8"))
             self.assertEqual(len(loaded), 1)
             entry = loaded[0]
-            self.assertEqual(entry["datetime"], 1798000123)
+            self.assertEqual(entry["datetime"], 1797800123)
             self.assertEqual(entry["type"], "ci")
             self.assertEqual(entry["version"], feed_mod.DEFAULT_VERSION)
             file_entry = entry["files"][0]
@@ -122,7 +122,7 @@ class OtaFeedTests(unittest.TestCase):
             self.assertEqual(
                 file_entry["url"],
                 "https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/"
-                "pixelos-17-sagit-1798000123/PixelOS_sagit-17.0-tuned.zip",
+                "pixelos-17-sagit-1797800123/PixelOS_sagit-17.0-tuned.zip",
             )
             self.assertEqual(
                 feed_mod.main([
@@ -141,7 +141,7 @@ class OtaFeedTests(unittest.TestCase):
             artifact, meta = _make_synthetic_ota(
                 root / feed_mod.DEFAULT_FILENAME, corrupt_offset=True
             )
-            rel_dir = _write_release_dir(root / "releases/1798000123", artifact, meta)
+            rel_dir = _write_release_dir(root / "releases/1797800123", artifact, meta)
             with self.assertRaises(feed_mod.ValidationError):
                 feed_mod.generate_feed(artifact=artifact, release_dir=rel_dir)
 
@@ -166,6 +166,7 @@ class OtaFeedTests(unittest.TestCase):
             mutations = [
                 ("empty list", lambda f: f.clear()),
                 ("non-positive datetime", lambda f: f[0].__setitem__("datetime", 0)),
+                ("future clock-skew datetime", lambda f: f[0].__setitem__("datetime", 2500000000)),
                 ("bool datetime", lambda f: f[0].__setitem__("datetime", True)),
                 ("wrong type", lambda f: f[0].__setitem__("type", "tuned")),
                 ("blank version", lambda f: f[0].__setitem__("version", "   ")),
@@ -211,7 +212,7 @@ class OtaFeedTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             artifact, meta = _make_synthetic_ota(root / feed_mod.DEFAULT_FILENAME)
-            rel_dir = _write_release_dir(root / "releases/1798000123", artifact, meta)
+            rel_dir = _write_release_dir(root / "releases/1797800123", artifact, meta)
             feed = feed_mod.generate_feed(artifact=artifact, release_dir=rel_dir)
             (rel_dir / "SHA256SUMS").write_text(f"{'0' * 64}  {artifact.name}\n", encoding="utf-8")
             with self.assertRaises(feed_mod.ValidationError):

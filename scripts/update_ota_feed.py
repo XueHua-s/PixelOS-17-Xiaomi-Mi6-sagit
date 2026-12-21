@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import sys
 from tempfile import NamedTemporaryFile
+import time
 from typing import Any
 from urllib.parse import urlparse
 import zipfile
@@ -46,6 +47,7 @@ MAX_PACKAGE_BYTES = 2 * 1024 * 1024 * 1024  # GitHub Release single-asset 2 GiB 
 MAX_JSON_BYTES = 1024 * 1024
 MAX_METADATA_BYTES = 1024 * 1024
 MAX_CHANGELOG_BYTES = 256 * 1024  # Matches ChangelogRepository.MAX_RESPONSE_BYTES
+MAX_FUTURE_SKEW_SECONDS = 300  # Reject future WSL2 clock skew that would wedge OTA/Recovery
 
 
 class ValidationError(ValueError):
@@ -299,14 +301,18 @@ def validate_feed(
     changelog: Path | None = None,
     allowed_repo: str | None = ALLOWED_REPO,
     expected_device: str = DEFAULT_DEVICE,
+    max_timestamp: int | None = None,
 ) -> None:
     _require(isinstance(data, list) and bool(data), "OTA feed must be a non-empty JSON array")
+    ceiling = int(time.time()) + MAX_FUTURE_SKEW_SECONDS if max_timestamp is None else max_timestamp
     for idx, update in enumerate(data):
         label = f"update[{idx}]"
         _require(isinstance(update, dict), f"{label} must be an object")
         _require_exact_keys(update, OTA_KEYS, OTA_OPTIONAL_KEYS, label=label)
         _require(_is_int(update["datetime"]) and update["datetime"] > 0,
                  f"{label}.datetime must be a positive integer")
+        _require(update["datetime"] <= ceiling,
+                 f"{label}.datetime is in the future ({update['datetime']} > {ceiling}); check build clock")
         _require(update["type"] == "ci", f"{label}.type must be 'ci'")
         _require(isinstance(update["version"], str) and bool(update["version"].strip()),
                  f"{label}.version must not be blank")
@@ -361,6 +367,7 @@ def generate_feed(
     version: str = DEFAULT_VERSION,
     repo: str = ALLOWED_REPO,
     expected_device: str = DEFAULT_DEVICE,
+    max_timestamp: int | None = None,
 ) -> list[dict[str, Any]]:
     _require(bool(version.strip()), "version must not be blank")
     meta = read_ota_metadata(artifact)
@@ -388,7 +395,8 @@ def generate_feed(
         file_entry["ota_property_files"] = meta["ota-property-files"]
     feed = [{"datetime": build_timestamp, "files": [file_entry], "type": "ci", "version": version.strip()}]
     validate_feed(feed, artifact=artifact, release_dir=release_dir,
-                  allowed_repo=repo, expected_device=expected_device)
+                  allowed_repo=repo, expected_device=expected_device,
+                  max_timestamp=max_timestamp)
     return feed
 
 

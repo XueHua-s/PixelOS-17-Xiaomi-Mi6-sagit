@@ -1,0 +1,30 @@
+From 138d4962645421b3354e7e3fd3de5bb5137c5f07 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Mon, 21 Dec 2026 22:30:00 +0800
+Subject: [PATCH] sagit: set human-readable tuned release version to 17.0.6
+
+Expose 17.0.6 in ro.custom.version (PixelOS_sagit-17.0.6-<date>) so
+Settings About Phone and System Updater match the v17.0.6 OTA feed,
+GitHub Release, and release notes without altering ro.build.date.utc,
+ro.build.version.incremental, or BuildFingerprint.
+---
+ lineage_sagit.mk | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/lineage_sagit.mk b/lineage_sagit.mk
+index e2f1318..d7010b1 100644
+--- a/lineage_sagit.mk
++++ b/lineage_sagit.mk
+@@ -70,6 +70,10 @@ $(call inherit-product, $(SRC_TARGET_DIR)/product/full_base_telephony.mk)
+ # Inherit from sagit device
+ $(call inherit-product, device/xiaomi/sagit/device.mk)
+ 
++# Human-readable monotonic tuned release version (shown in About Phone and
++# Updater header); machine OTA ordering stays strictly on ro.build.date.utc.
++CUSTOM_PLATFORM_VERSION := 17.0.6
++
+ # PixelOS includes Lineage's mini phone product, Pixel Launcher and GMS.
+ $(call inherit-product, vendor/custom/config/common_mini_phone.mk)
+ 
+
+base-commit: 393b24467d6f59b09c8c68d30fc84176fb784ddd

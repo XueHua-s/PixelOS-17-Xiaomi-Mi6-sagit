@@ -1,0 +1,27 @@
+From 727acbd380f81598c69f62ac9d90ecca732f51a4 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Mon, 21 Dec 2026 22:30:00 +0800
+Subject: [PATCH] version: allow device makefiles to override
+ CUSTOM_PLATFORM_VERSION
+
+Use ?= so sagit tuned releases can surface a monotonic human-readable
+release label (e.g. 17.0.6) in ro.custom.version / Settings About Phone
+while keeping net.pixelos.version=seventeen and ro.build.date.utc untouched.
+---
+ config/version.mk | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/config/version.mk b/config/version.mk
+index 698ac7e..cf465c5 100644
+--- a/config/version.mk
++++ b/config/version.mk
+@@ -1,6 +1,6 @@
+ CUSTOM_BUILD_DATE := $(shell date -u +%Y%m%d-%H%M)
+ 
+-CUSTOM_PLATFORM_VERSION := 17.0
++CUSTOM_PLATFORM_VERSION ?= 17.0
+ 
+ CUSTOM_VERSION := $(CUSTOM_BUILD)-$(CUSTOM_PLATFORM_VERSION)-$(CUSTOM_BUILD_DATE)
+ CUSTOM_VERSION_PROP := seventeen
+
+base-commit: b33a986edb013073b58e7612bf82f21a9f164fdf

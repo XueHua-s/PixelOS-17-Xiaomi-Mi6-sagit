@@ -33,6 +33,7 @@ POST_140_SAGIT_PATCHES = (
     "0141-sagit-enable-gesture-navigation-bar.patch",
     "0143-sagit-charging-actuator-readback-and-tests.patch",
     PATCH_144,
+    "0146-sagit-release-version-17-0-6.patch",
 )
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 MAX_BUSINESS_LINES = 500

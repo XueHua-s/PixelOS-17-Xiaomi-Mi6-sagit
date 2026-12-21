@@ -1,0 +1,88 @@
+From 1cefe3e6c7371ab651e9d97b269473a8d2bcc200 Mon Sep 17 00:00:00 2001
+From: litlesnow <xuehualjx@gmail.com>
+Date: Mon, 21 Dec 2026 22:30:00 +0800
+Subject: [PATCH] Updater: format build dates in local timezone and show vX.Y.Z
+ build summary
+
+Format Unix build timestamps in ZoneId.systemDefault()/TimeZone.getDefault()
+(keeping calendar security patch dates in UTC) so update cards and dialogs
+no longer shift by a day in UTC+8. Surface human release version alongside
+Build.VERSION.INCREMENTAL (e.g. v17.0.6 (17978xxxxx)) in DeviceInfoText.
+---
+ .../net/pixelos/ota/deviceinfo/DeviceInfoUtils.kt | 15 +++++++++++++++
+ .../java/net/pixelos/ota/ui/SystemUpdateScreen.kt |  4 ++--
+ .../main/java/net/pixelos/ota/util/StringUtil.kt  |  7 ++++---
+ 3 files changed, 21 insertions(+), 5 deletions(-)
+
+diff --git a/app/src/main/java/net/pixelos/ota/deviceinfo/DeviceInfoUtils.kt b/app/src/main/java/net/pixelos/ota/deviceinfo/DeviceInfoUtils.kt
+index fde3819..cda9f5b 100644
+--- a/app/src/main/java/net/pixelos/ota/deviceinfo/DeviceInfoUtils.kt
++++ b/app/src/main/java/net/pixelos/ota/deviceinfo/DeviceInfoUtils.kt
+@@ -37,6 +37,21 @@ object DeviceInfoUtils : SettingsLibDeviceInfoUtils() {
+     @JvmStatic
+     val buildVersion: String = SystemProperties.get(PROP_BUILD_VERSION, "")
+ 
++    private val RELEASE_VERSION_REGEX = Regex("""-(\d+\.\d+\.\d+)(?:-|$)""")
++
++    @JvmStatic
++    fun formatBuildNumber(customVersion: String, incremental: String): String {
++        val release = RELEASE_VERSION_REGEX.find(customVersion)?.groupValues?.getOrNull(1)
++        return when {
++            !release.isNullOrBlank() && incremental.isNotBlank() -> "v$release ($incremental)"
++            !release.isNullOrBlank() -> "v$release"
++            else -> incremental
++        }
++    }
++
++    @JvmStatic
++    val displayBuildNumber: String = formatBuildNumber(buildVersion, buildIncremental)
++
+     @JvmStatic
+     val device: String = SystemProperties.get(PROP_DEVICE)
+ 
+diff --git a/app/src/main/java/net/pixelos/ota/ui/SystemUpdateScreen.kt b/app/src/main/java/net/pixelos/ota/ui/SystemUpdateScreen.kt
+index 9d11bab..f6dbc09 100644
+--- a/app/src/main/java/net/pixelos/ota/ui/SystemUpdateScreen.kt
++++ b/app/src/main/java/net/pixelos/ota/ui/SystemUpdateScreen.kt
+@@ -543,8 +543,8 @@ private fun DeviceInfoText(modifier: Modifier = Modifier) {
+     Column(modifier = modifier) {
+         InfoLine(stringResource(R.string.header_android_version_full, DeviceInfoUtils.androidVersion))
+         InfoLine(stringResource(R.string.header_security_update_full, securityPatch))
+-        if (DeviceInfoUtils.buildIncremental.isNotBlank()) {
+-            InfoLine(stringResource(R.string.header_build_number_full, DeviceInfoUtils.buildIncremental))
++        if (DeviceInfoUtils.displayBuildNumber.isNotBlank()) {
++            InfoLine(stringResource(R.string.header_build_number_full, DeviceInfoUtils.displayBuildNumber))
+         }
+     }
+ }
+diff --git a/app/src/main/java/net/pixelos/ota/util/StringUtil.kt b/app/src/main/java/net/pixelos/ota/util/StringUtil.kt
+index 1997ef4..bb38aaf 100644
+--- a/app/src/main/java/net/pixelos/ota/util/StringUtil.kt
++++ b/app/src/main/java/net/pixelos/ota/util/StringUtil.kt
+@@ -32,20 +32,21 @@ object StringUtil {
+     fun getDateLocalizedUTC(context: Context, style: FormatStyle, unixTimestamp: Long): String =
+         DateTimeFormatter.ofLocalizedDate(style)
+             .localizedBy(getCurrentLocale(context))
+-            .withZone(ZoneOffset.UTC)
++            .withZone(ZoneId.systemDefault())
+             .format(Instant.ofEpochSecond(unixTimestamp))
+ 
+     @JvmStatic
+     fun formatBuildDate(context: Context, unixTimestamp: Long): String {
+         val instant = Instant.ofEpochSecond(unixTimestamp)
+-        val skeleton = if (instant.atZone(ZoneOffset.UTC).year == Year.now(ZoneOffset.UTC).value) {
++        val zone = ZoneId.systemDefault()
++        val skeleton = if (instant.atZone(zone).year == Year.now(zone).value) {
+             "MMMd"
+         } else {
+             "yMMMd"
+         }
+ 
+         return DateFormat.getInstanceForSkeleton(skeleton, getCurrentLocale(context))
+-            .apply { timeZone = TimeZone.getTimeZone("UTC") }
++            .apply { timeZone = TimeZone.getDefault() }
+             .format(Date.from(instant))
+     }
+ 
+
+base-commit: 3a80f17bc041de166895ffd2b8738c2f451fba93

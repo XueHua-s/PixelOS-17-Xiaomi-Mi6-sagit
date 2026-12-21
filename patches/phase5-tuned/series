@@ -43,3 +43,6 @@ device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0141-sagit-enable-g
 kernel/xiaomi/msm8998 dc94467e3d73e8c1a2167da6846936dc5d1a6815 0142-smb2-break-reverse-boost-on-bypass-unplug.patch
 device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0143-sagit-charging-actuator-readback-and-tests.patch
 device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0144-sagit-earbuds-airpods4-ble-fixes.patch
+vendor/custom b33a986edb013073b58e7612bf82f21a9f164fdf 0145-custom-allow-device-platform-version.patch
+device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0146-sagit-release-version-17-0-6.patch
+packages/apps/Updater 3a80f17bc041de166895ffd2b8738c2f451fba93 0147-updater-local-timezone-and-version-display.patch

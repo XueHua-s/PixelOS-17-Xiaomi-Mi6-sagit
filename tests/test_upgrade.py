@@ -68,3 +68,9 @@ class UpgradeTests(unittest.TestCase):
             new[area][field] = "0"
             with self.subTest(field=field), self.assertRaises(ValueError):
                 check.compare(self.release(), new)
+
+    def test_reject_future_clock_skew(self):
+        now = 1797860000
+        check.compare(self.release(), self.release(str(now + check.MAX_FUTURE_SKEW_SECONDS)), now=now)
+        with self.assertRaisesRegex(ValueError, "超前"):
+            check.compare(self.release(), self.release(str(now + check.MAX_FUTURE_SKEW_SECONDS + 1)), now=now)

@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 import zlib
@@ -23,6 +24,7 @@ IMAGES = ("boot.img", "recovery.img", "vendor.img", "system.img")
 TZ = "TZ.BF.4.0.6-00178"
 KERNEL = "4.4.302"
 FCM = "SYSTEM/etc/vintf/compatibility_matrix.5.xml"
+MAX_FUTURE_SKEW_SECONDS = 300
 
 
 def properties(data):
@@ -174,11 +176,16 @@ def boot_payloads(image):
     return image[page:kernel_end], cpio
 
 
-def check_ota(ota, result):
+def check_ota(ota, result, now=None):
     metadata = properties(ota.read("META-INF/com/android/metadata"))
     require(metadata.get("pre-device") == "sagit" and metadata.get("ota-type") == "BLOCK"
             and metadata.get("post-build") and metadata.get("post-build-incremental")
             and metadata.get("ota-wipe") != "yes", "OTA 元数据不符合 sagit 完整包")
+    if "post-timestamp" in metadata:
+        require(re.fullmatch(r"[0-9]{10}", metadata["post-timestamp"]), "OTA 时间戳格式错误")
+        ceiling = (int(time.time()) if now is None else int(now)) + MAX_FUTURE_SKEW_SECONDS
+        require(int(metadata["post-timestamp"]) <= ceiling,
+                f"OTA 时间戳超前当前时间（可能 WSL2 时钟偏移）：{metadata['post-timestamp']} > {ceiling}")
     script = ota.read("META-INF/com/google/android/updater-script").decode()
     require("xiaomi.verify_trustzone" in script and TZ in script, "缺少固件检查")
     require(hashlib.sha256(ota.read("boot.img")).hexdigest() == digest(result / "boot.img"),
