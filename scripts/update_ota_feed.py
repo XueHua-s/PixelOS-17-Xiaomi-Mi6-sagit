@@ -28,7 +28,7 @@ REPO_NAME = "PixelOS-17-Xiaomi-Mi6-sagit"
 ALLOWED_REPO = f"{REPO_OWNER}/{REPO_NAME}"
 DEFAULT_TAG_PREFIX = "pixelos-17-sagit-"
 DEFAULT_FILENAME = "PixelOS_sagit-17.0-tuned.zip"
-DEFAULT_VERSION = "17.0 Tuned"
+DEFAULT_VERSION = "17.0.6 Tuned"
 DEFAULT_DEVICE = "sagit"
 
 OTA_METADATA_PATH = "META-INF/com/android/metadata"

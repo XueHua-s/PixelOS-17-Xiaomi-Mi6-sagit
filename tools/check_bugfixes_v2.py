@@ -35,7 +35,7 @@ C_HARNESS = r"""
 #define BOOST_BACK_COOLDOWN_MS      5000UL
 #define BOOST_BACK_DISCHARGE_UA     50000
 #define USBIN_SUSPEND_STS_BIT       (1U << 6)
-#define USE_DCIN_BIT                (1U << 2)
+#define USE_DCIN_BIT                (1U << 3)
 
 struct mock_chg {
     uint32_t wa_flags;
@@ -95,7 +95,20 @@ static void on_set_charging_enabled(struct mock_chg *c, bool enable) {
                 c->aicl_reruns++;
         }
     }
-    c->batt_psy_notifies++;
+    if (was_disabled == enable) c->batt_psy_notifies++;
+}
+
+static void on_typec_removal(struct mock_chg *c) {
+    c->weak_chg_voted = false;
+    if (!c->usb_present) {
+        c->boost_back_voted = false;
+        c->last_bb_ms = 0;
+        return;
+    }
+    if (chg_disabled_eff(c) &&
+        !(c->power_path & (USBIN_SUSPEND_STS_BIT | USE_DCIN_BIT))) {
+        trigger_bb(c, true);
+    }
 }
 
 static void on_usb_detach(struct mock_chg *c) {
@@ -146,14 +159,31 @@ int main(void) {
     assert(!c.chg_disabled_user && !c.weak_chg_voted && c.bb_triggers == 4 && c.boost_back_voted);
     on_bb_removal_work(&c);
 
-    // 4. Re-enabling charging (0->1) with real charger present (>25mA) re-runs AICL (no suspend).
+    // 4. Re-enabling charging (0->1) with real charger present (>25mA) re-runs AICL (no suspend),
+    //    and redundant no-op writes must not fire batt_psy uevents.
+    int before_notifies = c.batt_psy_notifies;
+    on_set_charging_enabled(&c, true); // already enabled -> no-op
+    assert(c.batt_psy_notifies == before_notifies);
     c.chg_disabled_user = true;
     c.settled_ua = 500000;
     on_set_charging_enabled(&c, true);
-    assert(c.aicl_reruns == 1 && c.bb_triggers == 4);
+    assert(c.aicl_reruns == 1 && c.bb_triggers == 4 && c.batt_psy_notifies == before_notifies + 1);
 
-    // 5. Already suspended or DCIN active must never trigger boost-back.
+    // 5. Type-C CC removal while VBUS is held high by reverse-boost triggers forced boost-back
+    //    and does not cancel an active collapse pulse until USBIN actually detaches.
     c.chg_disabled_user = true;
+    c.usb_present = true;
+    c.now_ms = 26500; // within 5s cooldown
+    on_typec_removal(&c);
+    assert(c.boost_back_voted && c.bb_triggers == 5);
+    on_typec_removal(&c); // second CC event while VBUS still up keeps pulse alive
+    assert(c.boost_back_voted && c.bb_triggers == 5);
+    on_usb_detach(&c);
+    assert(!c.boost_back_voted && c.last_bb_ms == 0);
+
+    // 6. Already suspended or DCIN active must never trigger boost-back.
+    c.chg_disabled_user = true;
+    c.usb_present = true;
     c.settled_ua = 25000;
     c.now_ms = 40000;
     c.power_path = USBIN_SUSPEND_STS_BIT;
@@ -163,9 +193,9 @@ int main(void) {
     c.power_path = 0;
     c.effective_icl = 0;
     on_icl_change_work(&c);
-    assert(c.bb_triggers == 4);
+    assert(c.bb_triggers == 5);
 
-    puts("smb2-reverse-boost: detach, cooldown, bypass 0->1 recovery and guards passed");
+    puts("smb2-reverse-boost: detach, type-c removal, cooldown, bypass 0->1 recovery and guards passed");
     return 0;
 }
 """
@@ -187,13 +217,16 @@ def _check_hygiene(patch_path: Path, expected_base: str, allowed_files: set[str]
 def _check_0141(directory: Path, entries: list[list[str]] | None) -> None:
     p141 = directory / PATCH_141
     cfg_rel = "overlay/frameworks/base/core/res/res/values/config.xml"
-    _check_hygiene(p141, SAGIT_BASE, {cfg_rel})
+    perf_rel = "GameMode/src/org/lineageos/sagit/gamemode/PerfOverlayService.java"
+    _check_hygiene(p141, SAGIT_BASE, {cfg_rel, perf_rel})
     if entries is not None:
         require([r for r in entries if r[-1] == PATCH_141] ==
                 [["device/xiaomi/sagit", SAGIT_BASE, PATCH_141]], "wrong series entry for 0141")
         names = [r[-1] for r in entries]
         require(names.index("0102-sagit-memory-property.patch") < names.index(PATCH_141),
                 "0141 must follow 0102")
+        require(names.index("0137-sagit-geek-suite-ui.patch") < names.index(PATCH_141),
+                "0141 must follow 0137")
 
     sagit_head = base.git(SAGIT, "rev-parse", CHECKPOINT + "^{commit}")
     require(sagit_head == SAGIT_BASE, f"unexpected sagit checkpoint {sagit_head}")
@@ -203,16 +236,25 @@ def _check_0141(directory: Path, entries: list[list[str]] | None) -> None:
             dst = root / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_bytes(subprocess.check_output(["git", "-C", SAGIT, "show", f"{sagit_head}:{rel}"]))
-        stack = (directory / "0102-sagit-memory-property.patch", p141)
-        for p in stack:
-            run("git", "apply", "--whitespace=error-all", p, cwd=root)
+        stack = (
+            (directory / "0102-sagit-memory-property.patch", ()),
+            (directory / "0137-sagit-geek-suite-ui.patch", (f"--include={perf_rel}",)),
+            (p141, ()),
+        )
+        for p, inc in stack:
+            run("git", "apply", "--whitespace=error-all", *inc, p, cwd=root)
         parsed = ET.parse(root / cfg_rel).getroot()
         bools = {el.get("name"): (el.text or "").strip() for el in parsed.findall("bool")}
         ints = {el.get("name"): (el.text or "").strip() for el in parsed.findall("integer")}
         require(bools.get("config_showNavigationBar") == "true", "0141 must set config_showNavigationBar=true")
         require(ints.get("config_extraFreeKbytesAbsolute") == "81920", "0141 must preserve 0102 extra_free_kbytes")
-        for p in reversed(stack):
-            run("git", "apply", "--reverse", p, cwd=root)
+        perf_src = (root / perf_rel).read_text(encoding="utf-8")
+        require("setSystemGestureExclusionRects" in perf_src,
+                "0141 must register gesture exclusion rects on PerfOverlayService HUD")
+        require(len(perf_src.splitlines()) <= 500, "PerfOverlayService exceeds 500 lines")
+        run("java", ROOT / "tools/ParseJava.java", root / perf_rel, timeout=60)
+        for p, inc in reversed(stack):
+            run("git", "apply", "--reverse", *inc, p, cwd=root)
 
 
 def _check_0142(directory: Path, entries: list[list[str]] | None) -> None:
@@ -245,14 +287,22 @@ def _check_0142(directory: Path, entries: list[list[str]] | None) -> None:
         smb_h = (kr / "drivers/power/supply/qcom/smb-lib.h").read_text(encoding="utf-8")
         qpnp = (kr / "drivers/power/supply/qcom/qpnp-smb2.c").read_text(encoding="utf-8")
         for token in (
+            "smblib_cancel_boost_back_wa",
             "smblib_trigger_boost_back_wa",
             "smblib_set_prop_charging_enabled",
             "BOOST_BACK_COOLDOWN_MS",
             "BOOST_BACK_DISCHARGE_THRESH_UA",
-            "chg->last_bb_wa_jiffies = 0;",
+            "mutex_init(&chg->bb_lock);",
+            "mod_delayed_work(system_wq, &chg->bb_removal_work,",
+            "cancel_delayed_work_sync(&chg->bb_removal_work);",
+            "if (was_disabled == enable)",
+            "bool usb_still_present =",
             "smblib_rerun_aicl(chg);",
         ):
             require(token in smb_c, f"missing {token} in patched smb-lib.c")
+        require(smb_c.count("if (!vbus_rising)\n\t\tpower_supply_changed(chg->batt_psy);") == 2,
+                "both smblib_usb_plugin_locked and smblib_usb_plugin_hard_reset_locked must notify batt_psy on detach")
+        require("struct mutex\t\tbb_lock;" in smb_h, "missing bb_lock in smb-lib.h")
         require("unsigned long\t\tlast_bb_wa_jiffies;" in smb_h, "missing last_bb_wa_jiffies in smb-lib.h")
         require("rc = smblib_set_prop_charging_enabled(chg, val);" in qpnp,
                 "qpnp-smb2.c must dispatch CHARGING_ENABLED via smblib_set_prop_charging_enabled")

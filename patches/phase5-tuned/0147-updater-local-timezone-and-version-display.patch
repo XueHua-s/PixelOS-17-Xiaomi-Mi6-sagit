@@ -1,6 +1,6 @@
-From 1cefe3e6c7371ab651e9d97b269473a8d2bcc200 Mon Sep 17 00:00:00 2001
+From 7ebb29fb70144762dd11b17aaf4cb4ab471da561 Mon Sep 17 00:00:00 2001
 From: litlesnow <xuehualjx@gmail.com>
-Date: Mon, 21 Dec 2026 22:30:00 +0800
+Date: Mon, 21 Dec 2026 23:20:00 +0800
 Subject: [PATCH] Updater: format build dates in local timezone and show vX.Y.Z
  build summary
 
@@ -11,8 +11,8 @@ Build.VERSION.INCREMENTAL (e.g. v17.0.6 (17978xxxxx)) in DeviceInfoText.
 ---
  .../net/pixelos/ota/deviceinfo/DeviceInfoUtils.kt | 15 +++++++++++++++
  .../java/net/pixelos/ota/ui/SystemUpdateScreen.kt |  4 ++--
- .../main/java/net/pixelos/ota/util/StringUtil.kt  |  7 ++++---
- 3 files changed, 21 insertions(+), 5 deletions(-)
+ .../main/java/net/pixelos/ota/util/StringUtil.kt  |  8 +++++---
+ 3 files changed, 22 insertions(+), 5 deletions(-)
 
 diff --git a/app/src/main/java/net/pixelos/ota/deviceinfo/DeviceInfoUtils.kt b/app/src/main/java/net/pixelos/ota/deviceinfo/DeviceInfoUtils.kt
 index fde3819..cda9f5b 100644
@@ -56,10 +56,15 @@ index 9d11bab..f6dbc09 100644
      }
  }
 diff --git a/app/src/main/java/net/pixelos/ota/util/StringUtil.kt b/app/src/main/java/net/pixelos/ota/util/StringUtil.kt
-index 1997ef4..bb38aaf 100644
+index 1997ef4..87ffda8 100644
 --- a/app/src/main/java/net/pixelos/ota/util/StringUtil.kt
 +++ b/app/src/main/java/net/pixelos/ota/util/StringUtil.kt
-@@ -32,20 +32,21 @@ object StringUtil {
+@@ -28,24 +28,26 @@ object StringUtil {
+             .withZone(ZoneId.systemDefault())
+             .format(Instant.ofEpochSecond(unixTimestamp))
+ 
++    // Name retained for minimal diff across callers; formats build timestamps in local TZ.
+     @JvmStatic
      fun getDateLocalizedUTC(context: Context, style: FormatStyle, unixTimestamp: Long): String =
          DateTimeFormatter.ofLocalizedDate(style)
              .localizedBy(getCurrentLocale(context))

@@ -105,6 +105,15 @@ public final class EarbudsHostTest {
         // 2) Both pods out of case / in-ear (status=0x2B, case=0xF) must not trigger lid-open popup.
         check(AppleAirPodsParser.parseAdvertisement(
                 hex("07 19 01 19 20 2B 33 8F 11 00 04 59 D4 57 20 0F 1C 13 38 B2 00 74 E9 DD 70 D7 A5"), -62) == null, "ignore ap4 in-ear");
+        // 2b) Both pods in-ear with cached non-0xF case battery must NOT fire phantom lid-open popups.
+        check(AppleAirPodsParser.parseAdvertisement(
+                hex("07 19 01 19 20 2B 33 84 11 00 04 59 D4 57 20 0F 1C 13 38 B2 00 74 E9 DD 70 D7 A5"), -60) == null, "ignore ap4 in-ear cached case");
+        check(AppleAirPodsParser.parseAdvertisement(
+                hex("07 19 01 0E 20 0B 98 94 52 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"), -58) == null, "ignore capod in-ear cached case");
+        // 2c) Empty case with neither pod in-ear (status=0x00, case=50%) still reports lid-open.
+        EarbudsState emptyCase = AppleAirPodsParser.parseAdvertisement(
+                hex("07 19 01 19 20 00 FF 05 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"), -60);
+        check(emptyCase != null && emptyCase.lidOpen && emptyCase.caseBattery == 50, "empty case open");
         // 3) Out-of-case pod broadcasting bit4-only (0x10) has stale lid byte -> must be ignored.
         check(AppleAirPodsParser.parseAdvertisement(
                 hex("07 19 01 19 20 10 99 0F 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"), -62) == null, "ignore stale bit4");
@@ -208,7 +217,10 @@ public final class EarbudsHostTest {
         check(t.evaluate(closed, 8000L, -70, true, true) == PopupDebounceTracker.Decision.DISMISS, "lid close dismiss");
         // Residual open frame with same lidCounter within 1.5s after close must not bounce-reopen.
         check(t.evaluate(strong, 8500L, -70, false, false) == PopupDebounceTracker.Decision.IGNORE, "lid close bounce");
-        // After 1.5s settle window, reopen re-arms cleanly.
+        // Repeated closed-lid frames must NOT push back lastLidCloseMs and delay reopening.
+        check(t.evaluate(closed, 8600L, -70, false, false) == PopupDebounceTracker.Decision.IGNORE, "closed repeat 1");
+        check(t.evaluate(closed, 9400L, -70, false, false) == PopupDebounceTracker.Decision.IGNORE, "closed repeat 2");
+        // After 1.5s from the FIRST open->closed edge (8000ms), reopen at 9600ms fires immediately.
         check(t.evaluate(strong, 9600L, -70, false, false) == PopupDebounceTracker.Decision.SHOW_NEW, "rearmed");
 
         EarbudsState bumped = new EarbudsState(EarbudsState.Ecosystem.APPLE, EarbudsState.Source.BLE_ADVERTISEMENT,
@@ -219,12 +231,23 @@ public final class EarbudsHostTest {
         check(t.evaluate(strong, 10000L, -70, false, false) == PopupDebounceTracker.Decision.SHOW_NEW, "disconnect reset");
     }
 
+    private static void testPrefsMigration() {
+        check(EarbudsPrefs.sanitizeRssi(-62) == EarbudsPrefs.RSSI_NEAR, "legacy near");
+        check(EarbudsPrefs.sanitizeRssi(-70) == EarbudsPrefs.RSSI_NORMAL, "legacy normal");
+        check(EarbudsPrefs.sanitizeRssi(-78) == EarbudsPrefs.RSSI_FAR, "legacy far");
+        check(EarbudsPrefs.sanitizeRssi(-66) == EarbudsPrefs.RSSI_NEAR, "new near");
+        check(EarbudsPrefs.sanitizeRssi(-80) == EarbudsPrefs.RSSI_NORMAL, "new normal");
+        check(EarbudsPrefs.sanitizeRssi(-88) == EarbudsPrefs.RSSI_FAR, "new far");
+        check(EarbudsPrefs.sanitizeRssi(-99) == EarbudsPrefs.RSSI_NORMAL, "invalid fallback");
+    }
+
     public static void main(String[] args) {
         testAppleParser();
         testSamsungParser();
         testGoogleFastPairParser();
         testDomesticParser();
         testDebounceTracker();
+        testPrefsMigration();
     }
 }
 """
@@ -330,11 +353,17 @@ def _check_resources_and_java(app: Path) -> None:
         require(not missing, f"unresolved XML @{kind}/: {sorted(missing)}")
 
     for token in ("APPEARANCE_LIGHT_STATUS_BARS", "APPEARANCE_LIGHT_NAVIGATION_BARS", "ACTION_SCREEN_OFF",
-                  "SCAN_MODE_BALANCED", "MATCH_NUM_MAX_ADVERTISEMENT", "SCAN_REFRESH_INTERVAL_MS",
+                  "SCAN_MODE_BALANCED", "BluetoothDevice.PHY_LE_1M", "SCAN_REFRESH_INTERVAL_MS",
+                  "stopInternal(false)", "STATUS_IN_EAR_MASK", "status_proximity_no_battery",
                   "PROXIMITY_PLAINTEXT_PREFIX", "RSSI_NORMAL = -80", "LEGACY_RSSI_NORMAL = -70",
                   "TYPE_APPLICATION_OVERLAY", "FOREGROUND_SERVICE_TYPE_SPECIAL_USE",
                   "RECEIVER_EXPORTED", "METADATA_UNTETHERED_LEFT_BATTERY"):
         require(token in all_java, f"missing required contract token: {token}")
+    require("PHY_LE_ALL_SUPPORTED" not in all_java,
+            "WCN3990 lacks LE Coded PHY: must pin PHY_LE_1M instead of PHY_LE_ALL_SUPPORTED")
+    scanner_java = (app / "src/org/lineageos/sagit/earbuds/EarbudsBleScanner.java").read_text(encoding="utf-8")
+    require(scanner_java.count("filters.add(") <= 5,
+            "EarbudsBleScanner must install <= 5 hardware APCF filters to fit WCN3990 max_filter=16")
     require("SecurityException | RuntimeException" not in all_java
             and "RuntimeException | SecurityException" not in all_java, "invalid multi-catch")
     run("java", ROOT / "tools/ParseJava.java", *java_files, timeout=60)
@@ -343,12 +372,26 @@ def _check_resources_and_java(app: Path) -> None:
 def _run_host_java_tests(app: Path) -> None:
     src_dir = app / "src/org/lineageos/sagit/earbuds"
     pure = ("EarbudsState.java", "AppleAirPodsParser.java", "SamsungBudsParser.java",
-            "GoogleFastPairParser.java", "DomesticEarbudsParser.java", "PopupDebounceTracker.java")
+            "GoogleFastPairParser.java", "DomesticEarbudsParser.java",
+            "PopupDebounceTracker.java", "EarbudsPrefs.java")
     with tempfile.TemporaryDirectory(prefix="sagit-earbuds-host-test-") as tmp:
         root = Path(tmp)
         pkg = root / "org/lineageos/sagit/earbuds"
         pkg.mkdir(parents=True)
-        paths = []
+        stub_dir = root / "android/content"
+        stub_dir.mkdir(parents=True)
+        (stub_dir / "Context.java").write_text(
+            "package android.content;\npublic interface Context { int MODE_PRIVATE = 0; "
+            "Context getApplicationContext(); SharedPreferences getSharedPreferences(String n, int m); }\n",
+            encoding="utf-8",
+        )
+        (stub_dir / "SharedPreferences.java").write_text(
+            "package android.content;\npublic interface SharedPreferences { "
+            "boolean getBoolean(String k, boolean d); int getInt(String k, int d); Editor edit(); "
+            "interface Editor { Editor putBoolean(String k, boolean v); Editor putInt(String k, int v); void apply(); } }\n",
+            encoding="utf-8",
+        )
+        paths = [stub_dir / "Context.java", stub_dir / "SharedPreferences.java"]
         for name in pure:
             dst = pkg / name
             dst.write_text((src_dir / name).read_text(encoding="utf-8"), encoding="utf-8")
@@ -360,12 +403,18 @@ def _run_host_java_tests(app: Path) -> None:
         run("java", "-cp", root, "org.lineageos.sagit.earbuds.EarbudsHostTest", cwd=root, timeout=15)
 
 
-def check(directory: Path | None = None) -> None:
+def check(directory: Path | None = None, entries: list[list[str]] | None = None) -> None:
     patch_dir = (directory or (ROOT / "patches/phase5-tuned")).resolve()
     p140 = patch_dir / PATCH_140
     p144 = patch_dir / PATCH_144
     _check_patch_hygiene(p140)
     _check_patch_hygiene(p144)
+    if entries is not None:
+        for pname in (PATCH_140, PATCH_144):
+            require([r for r in entries if r[-1] == pname] == [["device/xiaomi/sagit", SAGIT_BASE, pname]],
+                    f"wrong series entry for {pname}")
+        names = [r[-1] for r in entries]
+        require(names.index(PATCH_140) < names.index(PATCH_144), "0144 must follow 0140")
     sagit_head = base.git(SAGIT, "rev-parse", CHECKPOINT + "^{commit}")
     require(sagit_head == SAGIT_BASE, f"unexpected sagit checkpoint {sagit_head}")
     with tempfile.TemporaryDirectory(prefix="sagit-earbuds-apply-") as tmp:
@@ -390,9 +439,9 @@ def check(directory: Path | None = None) -> None:
         for name in reversed((*PRIOR_SAGIT_PATCHES, *POST_133_SAGIT_PATCHES, PATCH_140, *POST_140_SAGIT_PATCHES)):
             run("git", "apply", "--reverse", "--index", patch_dir / name, cwd=repo)
         run("git", "diff", "--quiet", "HEAD", cwd=repo)
-    print("Earbuds Popup (0140+0144): full sagit stack/reverse (0102..0144), Soong/Make syntax, "
+    print("Earbuds Popup (0140+0144): full sagit stack/reverse (0102..0146), Soong/Make syntax, "
           "manifest/privapp/default-permissions, i18n/resources, 500-line cap, ParseJava (14 files), "
-          "and host Java 17 AirPods 4/debounce unit tests passed.")
+          "and host Java 17 AirPods 4/debounce/prefs unit tests passed.")
 
 
 if __name__ == "__main__":

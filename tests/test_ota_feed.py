@@ -255,6 +255,22 @@ class OtaFeedTests(unittest.TestCase):
             with self.assertRaises(feed_mod.ValidationError):
                 feed_mod.write_feed([], link_out)
 
+    def test_clock_skew_boundary_and_future_artifact_rejected(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            artifact, _ = _make_synthetic_ota(root / feed_mod.DEFAULT_FILENAME, timestamp=1797800123)
+            # Exact ceiling passes; ceiling - 1 fails closed on both generate_feed and validate_feed.
+            feed = feed_mod.generate_feed(artifact=artifact, max_timestamp=1797800123)
+            feed_mod.validate_feed(feed, max_timestamp=1797800123)
+            with self.assertRaises(feed_mod.ValidationError):
+                feed_mod.validate_feed(feed, max_timestamp=1797800122)
+            with self.assertRaises(feed_mod.ValidationError):
+                feed_mod.generate_feed(artifact=artifact, max_timestamp=1797800122)
+
+            future_zip, _ = _make_synthetic_ota(root / "future.zip", timestamp=2500000000)
+            with self.assertRaises(feed_mod.ValidationError):
+                feed_mod.generate_feed(artifact=future_zip)
+
     def test_repo_ota_feed_matches_latest_release(self):
         feed_path = REPO / "ota/sagit.json"
         changelog_path = REPO / "ota/changelog.md"

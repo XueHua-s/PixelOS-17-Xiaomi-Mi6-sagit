@@ -429,7 +429,7 @@ def memory_expansion(kernel, env):
     check_geek_ui.check(directory)
     check_audio_mmap.check(directory, entries)
     check_livedisplay_fix.check(directory, entries)
-    check_earbuds_popup.check(directory)
+    check_earbuds_popup.check(directory, entries)
     check_bugfixes_v2.check(directory, entries)
     print("Tuned Phase 5 thermal, charging, camera, audio, scheduling, VM, Geek UI, LiveDisplay, Earbuds, nav/smb2, and SEPolicy overlays passed.")
     check_updater.check(directory, entries)

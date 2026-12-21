@@ -9,11 +9,11 @@ import sys
 import time
 from zipfile import BadZipFile, ZipFile
 
-MAX_FUTURE_SKEW_SECONDS = 300
-
 from check_partitions import LIMITS
 from flash_sagit import BLOCKED_SIDELOAD, TAGS, ota_name, require, verified_release
 from verify_sideload import BLOCK, new_ranges
+
+MAX_FUTURE_SKEW_SECONDS = 300
 
 # Match the complete reviewed Edify program. It invalidates only regenerable
 # PackageManager cache entries on /data. Never accept extra Edify expressions.

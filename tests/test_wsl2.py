@@ -563,15 +563,48 @@ class WslTest(unittest.TestCase):
         for boot in (original, boot_image(compressed=gzip.compress(ramdisk())), b"wrong"):
             with ZipFile(io.BytesIO(), "w") as ota:
                 ota.writestr("META-INF/com/android/metadata",
-                             "ota-type=BLOCK\npre-device=sagit\npost-build=x\npost-build-incremental=123")
+                             "ota-type=BLOCK\npre-device=sagit\npost-build=x\n"
+                             "post-build-incremental=1797776073\npost-timestamp=1797776073")
                 ota.writestr("META-INF/com/google/android/updater-script",
                              "xiaomi.verify_trustzone " + signing.TZ)
                 ota.writestr("boot.img", boot)
                 if boot == original:
-                    signing.check_ota(ota, self.release)
+                    signing.check_ota(ota, self.release, now=1797776073)
                 else:
                     with self.assertRaises(ValueError):
-                        signing.check_ota(ota, self.release)
+                        signing.check_ota(ota, self.release, now=1797776073)
+
+    def test_check_ota_enforces_timestamp_format_match_and_future_skew(self):
+        original = boot_image()
+        (self.release / "boot.img").write_bytes(original)
+        base_now = 1797776073
+
+        def make_ota(meta_text):
+            buf = io.BytesIO()
+            with ZipFile(buf, "w") as ota:
+                ota.writestr("META-INF/com/android/metadata", meta_text)
+                ota.writestr("META-INF/com/google/android/updater-script",
+                             "xiaomi.verify_trustzone " + signing.TZ)
+                ota.writestr("boot.img", original)
+            buf.seek(0)
+            return ZipFile(buf)
+
+        # Boundary: now + 300 passes, now + 301 fails closed.
+        ok_ts = base_now + signing.MAX_FUTURE_SKEW_SECONDS
+        with make_ota(f"ota-type=BLOCK\npre-device=sagit\npost-build=x\n"
+                      f"post-build-incremental={ok_ts}\npost-timestamp={ok_ts}") as ota:
+            signing.check_ota(ota, self.release, now=base_now)
+
+        bad_ts = ok_ts + 1
+        for label, meta_text, err in (
+            ("missing", "ota-type=BLOCK\npre-device=sagit\npost-build=x\npost-build-incremental=1797776073", "时间戳"),
+            ("malformed", "ota-type=BLOCK\npre-device=sagit\npost-build=x\npost-build-incremental=123\npost-timestamp=123", "时间戳"),
+            ("mismatch", "ota-type=BLOCK\npre-device=sagit\npost-build=x\npost-build-incremental=1797776073\npost-timestamp=1797776074", "时间戳"),
+            ("future_skew", f"ota-type=BLOCK\npre-device=sagit\npost-build=x\npost-build-incremental={bad_ts}\npost-timestamp={bad_ts}", "超前"),
+        ):
+            with self.subTest(case=label), make_ota(meta_text) as ota:
+                with self.assertRaisesRegex(ValueError, err):
+                    signing.check_ota(ota, self.release, now=base_now)
 
     @patch.object(signing, "verify_signature")
     @patch.object(signing, "key_plan", return_value=([], set(), {}))
@@ -608,7 +641,8 @@ class WslTest(unittest.TestCase):
                 tf.writestr("SYSTEM/etc/security/otacerts.zip", public.getvalue())
             with ZipFile(result / flash.ota_name("baseline"), "w") as ota:
                 ota.writestr("META-INF/com/android/metadata",
-                             "ota-type=BLOCK\npre-device=sagit\npost-build=x\npost-build-incremental=123")
+                             "ota-type=BLOCK\npre-device=sagit\npost-build=x\n"
+                             "post-build-incremental=1797776073\npost-timestamp=1797776073")
                 ota.writestr("META-INF/com/google/android/updater-script", "xiaomi.verify_trustzone " + signing.TZ)
                 ota.writestr("boot.img", boot)
             args = (self.work, product, self.keys, result, self.work, "baseline",

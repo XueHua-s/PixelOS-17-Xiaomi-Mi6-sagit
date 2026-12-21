@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ FWB_BASE = "1d1b7f8bdd3b157764b41d3ae7f2dd3746ee4189"
 
 
 def check(directory: Path, entries: list[list[str]]) -> None:
+    directory = directory.resolve()
     sagit_head = base.git(SAGIT, "rev-parse", CHECKPOINT + "^{commit}")
     expected_rows = (
         ("device/xiaomi/sagit", sagit_head, "0125-sagit-enable-updater.patch"),
@@ -51,14 +53,16 @@ def check(directory: Path, entries: list[list[str]]) -> None:
             (sr / rel).write_bytes(
                 subprocess.check_output(["git", "-C", SAGIT, "show", f"{sagit_head}:{rel}"])
             )
-        for pname, inc in (
+        sagit_mk_stack = (
             ("0102-sagit-memory-property.patch", "lineage_sagit.mk"),
+            ("0121-sagit-game-plan-b-profiles.patch", "lineage_sagit.mk"),
             ("0125-sagit-enable-updater.patch", "lineage_sagit.mk"),
             ("0129-sagit-gamemode-query-service-games.patch", "GameMode/*"),
             ("0133-sagit-aperture-and-photos.patch", "lineage_sagit.mk"),
             ("0140-sagit-earbuds-popup.patch", "lineage_sagit.mk"),
             ("0146-sagit-release-version-17-0-6.patch", "lineage_sagit.mk"),
-        ):
+        )
+        for pname, inc in sagit_mk_stack:
             run("git", "apply", "--whitespace=error-all", f"--include={inc}",
                 directory / pname, cwd=sr)
         mk = (sr / "lineage_sagit.mk").read_text()
@@ -73,6 +77,8 @@ def check(directory: Path, entries: list[list[str]]) -> None:
                 and "FLAG_UPDATED_SYSTEM_APP" in act
                 and "app.isSystemApp()" not in act,
                 "0129 must delegate game discovery via public SDK flags")
+        for pname, inc in reversed(sagit_mk_stack):
+            run("git", "apply", "--reverse", f"--include={inc}", directory / pname, cwd=sr)
 
     # Verify 0145 cleanly applies/reverses on pinned vendor/custom/config/version.mk.
     with tempfile.TemporaryDirectory() as vtmp:
@@ -88,8 +94,26 @@ def check(directory: Path, entries: list[list[str]]) -> None:
                 "0145 must allow device override without changing net.pixelos.version")
         run("git", "apply", "--reverse", p145, cwd=vr)
 
-    # Verify 0147 local timezone and human build summary patch tokens.
-    p147 = (directory / "0147-updater-local-timezone-and-version-display.patch").read_text()
+    # Verify 0147 hygiene, added-lines-only tokens, and RELEASE_VERSION_REGEX behavior.
+    p147_path = directory / "0147-updater-local-timezone-and-version-display.patch"
+    p147_raw = p147_path.read_bytes()
+    require(re.match(rb"From [0-9a-f]{40} Mon Sep 17 00:00:00 2001\n", p147_raw), "0147 invalid header")
+    require(p147_raw.endswith(b"\n") and not p147_raw.endswith(b"\n\n"), "0147 trailing blank line")
+    require(re.findall(rb"^base-commit: ([0-9a-f]{40})$", p147_raw, re.M) == [UPDATER_BASE.encode()],
+            "0147 base-commit mismatch")
+    p147 = p147_raw.decode("utf-8")
+    p147_files = re.findall(r"^diff --git a/(\S+) b/(\S+)$", p147, re.M)
+    allowed_147 = {
+        "app/src/main/java/net/pixelos/ota/deviceinfo/DeviceInfoUtils.kt",
+        "app/src/main/java/net/pixelos/ota/ui/SystemUpdateScreen.kt",
+        "app/src/main/java/net/pixelos/ota/util/StringUtil.kt",
+    }
+    require({a for a, b in p147_files if a == b} == allowed_147 and len(p147_files) == 3,
+            f"0147 unexpected diff files: {p147_files}")
+    added_147 = "\n".join(line[1:] for line in p147.splitlines()
+                          if line.startswith("+") and not line.startswith("+++ "))
+    removed_147 = "\n".join(line[1:] for line in p147.splitlines()
+                            if line.startswith("-") and not line.startswith("--- "))
     for token in (
         "ZoneId.systemDefault()",
         "TimeZone.getDefault()",
@@ -97,7 +121,14 @@ def check(directory: Path, entries: list[list[str]]) -> None:
         "val displayBuildNumber: String",
         "DeviceInfoUtils.displayBuildNumber",
     ):
-        require(token in p147, f"0147 missing required token: {token}")
+        require(token in added_147, f"0147 added lines missing required token: {token}")
+    require("formatSecurityPatch" not in removed_147, "0147 must keep security patch dates in UTC")
+    rx_match = re.search(r'RELEASE_VERSION_REGEX = Regex\("""([^"]+)"""\)', added_147)
+    require(rx_match is not None, "0147 missing RELEASE_VERSION_REGEX")
+    rx = re.compile(rx_match.group(1))
+    require(rx.search("PixelOS_sagit-17.0.6-20261221-1500").group(1) == "17.0.6", "regex 17.0.6 failed")
+    require(rx.search("PixelOS_sagit-17.0.6").group(1) == "17.0.6", "regex end-of-string failed")
+    require(rx.search("PixelOS_sagit-17.0-20261220") is None, "regex must fall back on 2-part 17.0")
 
     # Verify key safety and hardening invariants inside 0126 and 0127.
     p126 = (directory / "0126-updater-github-ota-and-non-ab-fixes.patch").read_text()
