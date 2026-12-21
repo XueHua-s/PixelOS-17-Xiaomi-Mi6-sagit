@@ -33,6 +33,7 @@ def check(directory: Path, entries: list[list[str]]) -> None:
         ("vendor/custom", CUSTOM_BASE, "0145-custom-allow-device-platform-version.patch"),
         ("device/xiaomi/sagit", sagit_head, "0146-sagit-release-version-17-0-6.patch"),
         ("packages/apps/Updater", UPDATER_BASE, "0147-updater-local-timezone-and-version-display.patch"),
+        ("device/xiaomi/sagit", sagit_head, "0149-sagit-release-version-17-0-7.patch"),
     )
     for project, sha, patch_name in expected_rows:
         require([r for r in entries if r[-1] == patch_name] == [[project, sha, patch_name]],
@@ -42,8 +43,9 @@ def check(directory: Path, entries: list[list[str]]) -> None:
             names.index("0147-updater-local-timezone-and-version-display.patch"),
             "0147 must follow 0126")
     require(names.index("0140-sagit-earbuds-popup.patch") <
-            names.index("0146-sagit-release-version-17-0-6.patch"),
-            "0146 must follow 0140")
+            names.index("0146-sagit-release-version-17-0-6.patch") <
+            names.index("0149-sagit-release-version-17-0-7.patch"),
+            "0146 and 0149 must follow 0140 in order")
 
     # Verify 0125 + 0129 stack cleanly on top of device/xiaomi/sagit checkpoint files.
     with tempfile.TemporaryDirectory() as stmp:
@@ -61,6 +63,7 @@ def check(directory: Path, entries: list[list[str]]) -> None:
             ("0133-sagit-aperture-and-photos.patch", "lineage_sagit.mk"),
             ("0140-sagit-earbuds-popup.patch", "lineage_sagit.mk"),
             ("0146-sagit-release-version-17-0-6.patch", "lineage_sagit.mk"),
+            ("0149-sagit-release-version-17-0-7.patch", "lineage_sagit.mk"),
         )
         for pname, inc in sagit_mk_stack:
             run("git", "apply", "--whitespace=error-all", f"--include={inc}",
@@ -68,10 +71,11 @@ def check(directory: Path, entries: list[list[str]]) -> None:
         mk = (sr / "lineage_sagit.mk").read_text()
         require("Updater" in mk and "net.pixelos.build_type=tuned" in mk,
                 "0125 must enable Updater and net.pixelos.build_type=tuned")
-        require("CUSTOM_PLATFORM_VERSION := 17.0.6" in mk
-                and mk.index("CUSTOM_PLATFORM_VERSION := 17.0.6") <
+        require("CUSTOM_PLATFORM_VERSION := 17.0.7" in mk
+                and "CUSTOM_PLATFORM_VERSION := 17.0.6" not in mk
+                and mk.index("CUSTOM_PLATFORM_VERSION := 17.0.7") <
                 mk.index("vendor/custom/config/common_mini_phone.mk"),
-                "0146 must set CUSTOM_PLATFORM_VERSION before inheriting vendor/custom")
+                "0149 must bump CUSTOM_PLATFORM_VERSION to 17.0.7 before inheriting vendor/custom")
         act = (sr / "GameMode/src/org/lineageos/sagit/gamemode/GameModeActivity.java").read_text()
         require("games.getGameModeInfo(app.packageName)" in act
                 and "FLAG_UPDATED_SYSTEM_APP" in act
@@ -126,6 +130,8 @@ def check(directory: Path, entries: list[list[str]]) -> None:
     rx_match = re.search(r'RELEASE_VERSION_REGEX = Regex\("""([^"]+)"""\)', added_147)
     require(rx_match is not None, "0147 missing RELEASE_VERSION_REGEX")
     rx = re.compile(rx_match.group(1))
+    require(rx.search("PixelOS_sagit-17.0.7-20261222-1200").group(1) == "17.0.7", "regex 17.0.7 failed")
+    require(rx.search("PixelOS_sagit-17.0.7").group(1) == "17.0.7", "regex 17.0.7 end-of-string failed")
     require(rx.search("PixelOS_sagit-17.0.6-20261221-1500").group(1) == "17.0.6", "regex 17.0.6 failed")
     require(rx.search("PixelOS_sagit-17.0.6").group(1) == "17.0.6", "regex end-of-string failed")
     require(rx.search("PixelOS_sagit-17.0-20261220") is None, "regex must fall back on 2-part 17.0")
@@ -168,4 +174,13 @@ def check(directory: Path, entries: list[list[str]]) -> None:
         "--feed", feed_path,
         "--release-dir", ROOT / "releases" / build_id,
         "--changelog", changelog_path)
-    print("Updater patches (0125-0127, 0145-0147), GameMode UI (0129), and static OTA feed gate passed.")
+    print("Updater patches (0125-0127, 0145-0147, 0149), GameMode UI (0129), and static OTA feed gate passed.")
+
+
+if __name__ == "__main__":
+    _dir = ROOT / "patches/phase5-tuned"
+    _entries = [
+        line.split() for line in (_dir / "series").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    check(_dir, _entries)

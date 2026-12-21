@@ -46,3 +46,5 @@ device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0144-sagit-earbuds-
 vendor/custom b33a986edb013073b58e7612bf82f21a9f164fdf 0145-custom-allow-device-platform-version.patch
 device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0146-sagit-release-version-17-0-6.patch
 packages/apps/Updater 3a80f17bc041de166895ffd2b8738c2f451fba93 0147-updater-local-timezone-and-version-display.patch
+device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0148-sagit-earbuds-popup-v2-fixes.patch
+device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0149-sagit-release-version-17-0-7.patch
