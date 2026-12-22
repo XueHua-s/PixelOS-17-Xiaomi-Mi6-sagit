@@ -290,6 +290,10 @@ public final class EarbudsLifecycleHostTest {
             client.destroy();
         }
         check(!client.queryIfEligible(dev, EarbudsState.FormFactor.TWS_BUDS, (a, s) -> {}), "destroy blocks new queries");
+        boolean missingMethodCaught = false;
+        try { AppleAapBatteryClient.invokeCreateL2capSocket(dev, "noSuchL2capMethod", 0x1001); }
+        catch (java.io.IOException expected) { missingMethodCaught = true; }
+        check(missingMethodCaught, "reflective lookup failure wraps cleanly into IOException");
     }
 
     static void testBondResolverConflictsCrossEcoAndCache() {

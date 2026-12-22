@@ -49,3 +49,4 @@ packages/apps/Updater 3a80f17bc041de166895ffd2b8738c2f451fba93 0147-updater-loca
 device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0148-sagit-earbuds-popup-v2-fixes.patch
 device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0149-sagit-release-version-17-0-7.patch
 device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0150-sagit-earbuds-passive-scan-and-aap.patch
+device/xiaomi/sagit 393b24467d6f59b09c8c68d30fc84176fb784ddd 0151-sagit-earbuds-aap-l2cap-reflect.patch

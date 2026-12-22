@@ -1,0 +1,88 @@
+From 92d4d6435d9f1b07a3d76d2e03c50d847e54d5bd Mon Sep 17 00:00:00 2001
+From: PixelOS Sagit <sagit@pixelos.local>
+Date: Tue, 22 Dec 2026 19:59:37 +0800
+Subject: [PATCH] sagit: EarbudsPopup: use reflection for Classic L2CAP
+ createL2capSocket
+
+packages/modules/Bluetooth (framework-bluetooth) is a Mainline APEX whose module compile stubs omit @Hide Classic BR/EDR methods BluetoothDevice.createL2capSocket(int) and createInsecureL2capSocket(int), causing platform_apis javac to fail with cannot find symbol even though runtime BOOTCLASSPATH exposes both methods and platform-signed SagitEarbudsPopup runs with hiddenApiEnforcementPolicy=0 (HIDDEN_API_ENFORCEMENT_DISABLED).
+
+Invoke createL2capSocket / createInsecureL2capSocket via BluetoothDevice.class.getMethod(..., int.class) inside AppleAapBatteryClient.invokeCreateL2capSocket() with proper InvocationTargetException unwrapping and non-null socket validation, preserving cached Soong/Ninja file lists for fast incremental rebuilds.
+---
+ .../sagit/earbuds/AppleAapBatteryClient.java  | 35 ++++++++++++++++---
+ 1 file changed, 31 insertions(+), 4 deletions(-)
+
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/AppleAapBatteryClient.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/AppleAapBatteryClient.java
+index a425593..cba17b9 100644
+--- a/EarbudsPopup/src/org/lineageos/sagit/earbuds/AppleAapBatteryClient.java
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/AppleAapBatteryClient.java
+@@ -11,6 +11,8 @@ import android.util.Log;
+ import java.io.IOException;
+ import java.io.InputStream;
+ import java.io.OutputStream;
++import java.lang.reflect.InvocationTargetException;
++import java.lang.reflect.Method;
+ import java.util.HashMap;
+ import java.util.Map;
+ import java.util.concurrent.ExecutorService;
+@@ -22,7 +24,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
+ 
+ /**
+  * Short-lived, strictly read-only Apple Accessory Protocol (AAP) Classic BR/EDR L2CAP PSM
+- * {@code 0x1001} battery client via {@code BluetoothDevice.createL2capSocket(0x1001)}.
++ * {@code 0x1001} battery client using reflective Classic L2CAP socket creation (required because
++ * {@code framework-bluetooth} is a Mainline APEX whose compile stubs hide {@code @Hide} Classic
++ * L2CAP helpers, while this platform-signed priv-app runs with hidden API enforcement disabled).
+  * Sends only Handshake + Enable Notifications (0x000F), enforces a hard 3.5s watchdog, 15s per-MAC
+  * deduplication, max 1 early-IO retry, and instant teardown on disconnect, BT off, unbond, or destroy.
+  */
+@@ -226,15 +230,18 @@ final class AppleAapBatteryClient {
+ 
+     private BluetoothSocket openL2capSocket(
+             BluetoothDevice device, ActiveQuery query, AtomicBoolean timedOut) throws IOException {
+-        BluetoothSocket secure = bindSocket(query, device.createL2capSocket(AAP_L2CAP_PSM), timedOut);
++        if (timedOut.get() || isCancelled(query)) throw new IOException("cancelled");
++        BluetoothSocket secure = bindSocket(
++                query, invokeCreateL2capSocket(device, "createL2capSocket", AAP_L2CAP_PSM), timedOut);
+         try {
+             secure.connect();
+             return secure;
+         } catch (IOException firstErr) {
+             closeQuietly(secure);
+             if (timedOut.get() || isCancelled(query)) throw firstErr;
+-            BluetoothSocket insecure = bindSocket(
+-                    query, device.createInsecureL2capSocket(AAP_L2CAP_PSM), timedOut);
++            BluetoothSocket insecure = bindSocket(query,
++                    invokeCreateL2capSocket(device, "createInsecureL2capSocket", AAP_L2CAP_PSM),
++                    timedOut);
+             try {
+                 insecure.connect();
+                 return insecure;
+@@ -245,6 +252,26 @@ final class AppleAapBatteryClient {
+         }
+     }
+ 
++    static BluetoothSocket invokeCreateL2capSocket(
++            BluetoothDevice device, String methodName, int psm) throws IOException {
++        try {
++            Method method = BluetoothDevice.class.getMethod(methodName, int.class);
++            Object socket = method.invoke(device, psm);
++            if (!(socket instanceof BluetoothSocket)) {
++                throw new IOException(methodName + " returned null");
++            }
++            return (BluetoothSocket) socket;
++        } catch (InvocationTargetException e) {
++            Throwable cause = e.getCause();
++            if (cause instanceof IOException) throw (IOException) cause;
++            if (cause instanceof RuntimeException) throw (RuntimeException) cause;
++            if (cause instanceof Error) throw (Error) cause;
++            throw new IOException(methodName + " failed", cause);
++        } catch (ReflectiveOperationException e) {
++            throw new IOException(methodName + " unavailable", e);
++        }
++    }
++
+     private BluetoothSocket bindSocket(
+             ActiveQuery query, BluetoothSocket sock, AtomicBoolean timedOut) throws IOException {
+         synchronized (query) {
+
+base-commit: 393b24467d6f59b09c8c68d30fc84176fb784ddd
