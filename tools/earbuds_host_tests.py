@@ -18,6 +18,9 @@ COMPILED_CLASSES = (
     "SamsungBudsParser.java",
     "GoogleFastPairParser.java",
     "DomesticEarbudsParser.java",
+    "EarbudsFilterPlanner.java",
+    "AppleAapPacketParser.java",
+    "AppleAapBatteryClient.java",
     "EarbudsConnectionMatcher.java",
     "EarbudsBondResolver.java",
     "EarbudsBleScanner.java",
@@ -85,8 +88,8 @@ public final class EarbudsHostTest {
         return bos.toByteArray();
     }
 
-    private static boolean a17FilterMatches(List<EarbudsBleScanner.FilterSpec> specs, BleAdRecordWalker w) {
-        for (EarbudsBleScanner.FilterSpec f : specs) {
+    private static boolean a17FilterMatches(List<EarbudsFilterPlanner.FilterSpec> specs, BleAdRecordWalker w) {
+        for (EarbudsFilterPlanner.FilterSpec f : specs) {
             List<byte[]> blocks = f.serviceData ? w.getServiceData16(f.id) : w.getManufacturerData(f.id);
             for (byte[] blk : blocks) {
                 if (blk.length < f.data.length) continue;
@@ -101,15 +104,24 @@ public final class EarbudsHostTest {
     }
 
     private static void testFilterBudgetAndRawWalker() {
+        check(EarbudsBleScanner.MIN_RESTART_INTERVAL_MS >= 16_000L, "2-callback restart throttle >= 16s");
         for (int mask = 0; mask < 16; mask++) {
             boolean a = (mask & 1) != 0, s = (mask & 2) != 0, g = (mask & 4) != 0, d = (mask & 8) != 0;
-            List<EarbudsBleScanner.FilterSpec> plan = EarbudsBleScanner.planHardwareFilters(a, s, g, d);
-            check(plan.size() <= 5, "exceeded 5 APCF slots for mask=" + mask);
-            check(mask == 0 ? plan.isEmpty() : !plan.isEmpty(), "bad empty filter invariant");
+            EarbudsFilterPlanner.DualFilterPlan plan = EarbudsFilterPlanner.planDualHardwareFilters(a, s, g, d);
+            check(plan.totalCount() <= 5, "exceeded 5 APCF slots for mask=" + mask);
+            check(mask == 0 ? plan.totalCount() == 0 : plan.totalCount() > 0, "bad empty filter invariant");
+            if (s) {
+                check(plan.activeSpecs.size() == 1 && plan.passiveSpecs.size() <= 4, "samsung active=1 passive<=4");
+                EarbudsFilterPlanner.FilterSpec sf = plan.activeSpecs.get(0);
+                check(!sf.serviceData && sf.id == 0x0075 && sf.data.length == 0 && sf.mask.length == 0,
+                        "samsung empty data/mask passes ADV_IND+SCAN_RSP");
+            } else {
+                check(plan.activeSpecs.isEmpty() && plan.passiveSpecs.size() <= 5, "no samsung -> passive<=5");
+            }
         }
-        List<EarbudsBleScanner.FilterSpec> domExtra = EarbudsBleScanner.planHardwareFilters(false, false, true, true);
-        String sig = EarbudsBleScanner.buildFilterSignature(domExtra);
-        check(domExtra.size() == 5 && sig.contains("M:79a:0") && sig.contains("M:72f:0"), "dynamic OPPO/OnePlus slots: " + sig);
+        EarbudsFilterPlanner.DualFilterPlan domExtra = EarbudsFilterPlanner.planDualHardwareFilters(false, false, true, true);
+        String sig = EarbudsFilterPlanner.buildFilterSignature(domExtra.passiveSpecs);
+        check(domExtra.totalCount() == 5 && sig.contains("M:79a:0") && sig.contains("M:72f:0"), "dynamic OPPO/OnePlus slots: " + sig);
 
         byte[] samsungAdv = hex("42 09 81 02 14 15 03 21 01 09 AB 0C 01 46 06 3C DD 0A 00 00 00 00 A7 00");
         byte[] samsungRsp = hex("00 C3 A3 D7 B1 17 40 52 64 64 00 01 04");
@@ -119,10 +131,11 @@ public final class EarbudsHostTest {
         BleAdRecordWalker w = BleAdRecordWalker.parse(raw);
         check(w.getManufacturerData(0x0075).size() == 2 && w.hasTxPowerLevel() && w.getTxPowerLevel() == -5, "walker multi-0xFF + tx");
         check("Galaxy Buds2 Pro".equals(w.getLocalName()), "walker local name");
-        List<EarbudsBleScanner.FilterSpec> allOn = EarbudsBleScanner.planHardwareFilters(true, true, true, true);
-        check(allOn.size() == 5 && a17FilterMatches(allOn, w), "A17 per-block 0x42 matches ADV_IND+SCAN_RSP");
+        EarbudsFilterPlanner.DualFilterPlan allOn = EarbudsFilterPlanner.planDualHardwareFilters(true, true, true, true);
+        check(allOn.totalCount() == 5 && a17FilterMatches(allOn.activeSpecs, w), "empty 0x0075 matches ADV_IND+SCAN_RSP");
+        check(a17FilterMatches(allOn.activeSpecs, BleAdRecordWalker.parse(mfgAd(0x0075, samsungRsp))), "empty 0x0075 matches standalone SCAN_RSP");
 
-        EarbudsState buds = EarbudsBleScanner.parseWalker(w, w.getLocalName(), null, -56, true, true, true, true, false);
+        EarbudsState buds = EarbudsFilterPlanner.parseWalker(w, w.getLocalName(), null, -56, true, true, true, true, false);
         check(buds != null && buds.ecosystem == EarbudsState.Ecosystem.SAMSUNG && buds.modelName.equals("Galaxy Buds2 Pro") && buds.lidOpen, "buds2pro");
         check(buds.caseBattery == 64 && buds.leftBattery == 100 && buds.rightBattery == 100, "buds2pro bat");
         // #13 P1-F: Fail closed (false) on unverified SCAN_RSP[7] (0x52) charging bits!
@@ -131,15 +144,81 @@ public final class EarbudsHostTest {
         byte[] appleRaw = concat(mfgAd(0x004C, hex("10 05 01 02 03 04 05")),
                 mfgAd(0x004C, hex("07 19 01 19 20 75 AA B9 31 00 04 67 9A 57 DF BE F6 90 52 B0 04 1F 8D 89 DA F4 9E")));
         BleAdRecordWalker aw = BleAdRecordWalker.parse(appleRaw);
-        check(aw.getManufacturerData(0x004C).size() == 2 && a17FilterMatches(allOn, aw), "dual 0x004C walker+filter");
-        EarbudsState ap4 = EarbudsBleScanner.parseWalker(aw, null, null, -60, true, true, true, true, false);
+        check(aw.getManufacturerData(0x004C).size() == 2 && a17FilterMatches(allOn.passiveSpecs, aw), "dual 0x004C walker+passive filter");
+        EarbudsState ap4 = EarbudsFilterPlanner.parseWalker(aw, null, null, -60, true, true, true, true, false);
         check(ap4 != null && ap4.modelName.equals("AirPods 4") && ap4.leftBattery == 100 && ap4.caseBattery == 90, "dual 0x004C parse");
 
         byte[] gfpsRaw = concat(svc16Ad(0xFE2C, hex("00 40 11 22 33 44 33 5E DC CE")));
         BleAdRecordWalker gw = BleAdRecordWalker.parse(gfpsRaw);
-        check(a17FilterMatches(allOn, gw), "0xFE2C filter match");
-        EarbudsState gs = EarbudsBleScanner.parseWalker(gw, "Pixel Buds Pro 2", null, -55, true, true, true, true, false);
+        check(a17FilterMatches(allOn.passiveSpecs, gw), "0xFE2C passive filter match");
+        EarbudsState gs = EarbudsFilterPlanner.parseWalker(gw, "Pixel Buds Pro 2", null, -55, true, true, true, true, false);
         check(gs != null && gs.leftBattery == 94 && gs.rightBattery == 92 && gs.caseBattery == 78, "gfps walker");
+
+        // Redacted diagnostics: <=10B hex cap, AKF redacted, Samsung reassembly count.
+        check(EarbudsFilterPlanner.formatHexPrefix(samsungAdv, 0, 20).length() == 20, "hex prefix capped at 10B");
+        String fpDiag = EarbudsFilterPlanner.formatFastPairSummary(hex("00 40 11 22 33 44 33 5E DC CE"));
+        check(fpDiag.contains("ltv=40,33") && !fpDiag.contains("11223344"), "GFPS AKF redacted: " + fpDiag);
+        String samDiag = EarbudsFilterPlanner.formatSamsungSummary(w.getManufacturerData(0x0075));
+        check(samDiag.startsWith("blks=2 4209"), "Samsung diag block count: " + samDiag);
+    }
+
+    private static void testAapPacketsAndExactMerge() {
+        byte[] ack = hex("01 00 04 00 00 00 02 00 00 00 00 00 00 00");
+        check(AppleAapPacketParser.isHandshakeAck(ack, ack.length), "AAP handshake ACK");
+        check(!AppleAapPacketParser.isHandshakeAck(AppleAapPacketParser.PKT_HANDSHAKE, 16), "non-ACK rejected");
+
+        // Vector 1: AirPods 4 3-item (R, L, Case order) -> L=87(false), R=91(false), Case=68(true).
+        byte[] v1 = hex("04 00 04 00 04 00 03 02 01 5B 02 01 04 01 57 02 01 08 01 44 01 01");
+        AppleAapPacketParser.BatterySnapshot s1 = AppleAapBatteryClient.parseBatteryPacket(v1, v1.length, EarbudsState.FormFactor.TWS_BUDS);
+        check(s1 != null && s1.leftBattery == 87 && !s1.leftCharging && s1.rightBattery == 91 && !s1.rightCharging
+                && s1.caseBattery == 68 && s1.caseCharging && s1.singleBattery == -1, "AAP vector 1 R,L,C");
+
+        // Vector 2: Closed-case 0x04 Disconnected + 0xFF Loading -> L=80, R=-1, Case=-1 (NEVER 0%!), caseDisconnected=true.
+        byte[] v2 = hex("04 00 04 00 04 00 03 04 01 50 02 01 02 01 FF 00 01 08 01 00 04 01");
+        AppleAapPacketParser.BatterySnapshot s2 = AppleAapBatteryClient.parseBatteryPacket(v2, v2.length, EarbudsState.FormFactor.TWS_BUDS);
+        check(s2 != null && s2.leftBattery == 80 && !s2.leftCharging && s2.rightBattery == -1
+                && s2.caseBattery == -1 && !s2.caseCharging && s2.caseDisconnected,
+                "AAP vector 2 0x04 disconnected != 0% and sets caseDisconnected");
+        // Case 0xFF loading sentinel (status != 0x04) must NOT set caseDisconnected so 250ms settle still waits!
+        byte[] v2Load = hex("04 00 04 00 04 00 02 04 01 50 02 01 08 01 FF 00 01");
+        AppleAapPacketParser.BatterySnapshot s2Load = AppleAapBatteryClient.parseBatteryPacket(v2Load, v2Load.length, EarbudsState.FormFactor.TWS_BUDS);
+        check(s2Load != null && s2Load.leftBattery == 80 && s2Load.caseBattery == -1 && !s2Load.caseDisconnected,
+                "AAP case 0xFF loading keeps caseDisconnected=false");
+
+        // Vector 3: Partial 1-item Case Delta -> L=-1, R=-1, Case=69(true) + mergeWith(s2) clears caseDisconnected.
+        byte[] v3 = hex("04 00 04 00 04 00 01 08 01 45 01 01");
+        AppleAapPacketParser.BatterySnapshot s3 = AppleAapBatteryClient.parseBatteryPacket(v3, v3.length, EarbudsState.FormFactor.TWS_BUDS);
+        check(s3 != null && s3.leftBattery == -1 && s3.rightBattery == -1 && s3.caseBattery == 69 && s3.caseCharging && !s3.caseDisconnected, "AAP vector 3 case delta");
+        AppleAapPacketParser.BatterySnapshot m23 = s2.mergeWith(s3);
+        check(m23.leftBattery == 80 && m23.rightBattery == -1 && m23.caseBattery == 69 && m23.caseCharging && !m23.caseDisconnected, "AAP partial merge");
+
+        // Vector 4: AirPods Max Single 0x01 -> Single=78(true) + HEADPHONES 0x02 fold + coalesced SDU + malformed.
+        byte[] v4 = hex("04 00 04 00 04 00 01 01 01 4E 01 01");
+        AppleAapPacketParser.BatterySnapshot s4 = AppleAapBatteryClient.parseBatteryPacket(v4, v4.length, EarbudsState.FormFactor.HEADPHONES);
+        check(s4 != null && s4.singleBattery == 78 && s4.singleCharging && s4.leftBattery == -1, "AAP vector 4 Max single");
+        byte[] beatsFold = hex("04 00 04 00 04 00 01 04 01 40 02 01");
+        AppleAapPacketParser.BatterySnapshot sFold = AppleAapBatteryClient.parseBatteryPacket(beatsFold, beatsFold.length, EarbudsState.FormFactor.HEADPHONES);
+        check(sFold != null && sFold.singleBattery == 64 && sFold.leftBattery == -1, "HEADPHONES 1-item fold");
+        byte[] coalesced = concat(hex("04 00 04 00 09 00 01 02"), v3);
+        AppleAapPacketParser.BatterySnapshot sCoal = AppleAapBatteryClient.parseBatteryPacket(coalesced, coalesced.length, EarbudsState.FormFactor.TWS_BUDS);
+        check(sCoal != null && sCoal.caseBattery == 69, "coalesced SDU scan");
+        check(AppleAapBatteryClient.parseBatteryPacket(hex("04 00 04 00 04 00 00 01 01 50 02 01"), 12, EarbudsState.FormFactor.TWS_BUDS) == null, "count=0 reject");
+        check(AppleAapBatteryClient.parseBatteryPacket(hex("04 00 04 00 04 00 02 04 01 50 02 01"), 12, EarbudsState.FormFactor.TWS_BUDS) == null, "truncated reject");
+
+        // EarbudsState.mergeWith: protect 1% BT/AAP slots from 10% BLE overwrite while filling unknown case=-1!
+        EarbudsState btExact = new EarbudsState(EarbudsState.Ecosystem.APPLE, EarbudsState.Source.BLUETOOTH_CONNECTION,
+                EarbudsState.FormFactor.TWS_BUDS, "bond:40:B3:FA:F0:B3:99", "Snow的AirPods",
+                87, 91, -1, -1, false, false, false, false, true, -1, 0, false, "40:B3:FA:F0:B3:99", true);
+        EarbudsState ble10 = new EarbudsState(EarbudsState.Ecosystem.APPLE, EarbudsState.Source.BLE_ADVERTISEMENT,
+                EarbudsState.FormFactor.TWS_BUDS, "bond:40:B3:FA:F0:B3:99", "Snow的AirPods",
+                90, 90, 70, -1, true, false, true, false, true, 1, -54, false, "40:B3:FA:F0:B3:99", true);
+        EarbudsState mergedBtBle = btExact.mergeWith(ble10);
+        check(mergedBtBle.leftBattery == 87 && !mergedBtBle.leftCharging && mergedBtBle.rightBattery == 91
+                && mergedBtBle.caseBattery == 70 && mergedBtBle.caseCharging, "1% BT/AAP preserved over 10% BLE while case=-1 filled");
+        EarbudsState mergedBleBt = ble10.mergeWith(btExact);
+        check(mergedBleBt.leftBattery == 87 && mergedBleBt.rightBattery == 91 && mergedBleBt.caseBattery == 70
+                && !mergedBleBt.sameBatteryDisplay(ble10), "1% AAP upgrades 10% BLE with !sameBatteryDisplay");
+        check(mergedBleBt.sameBatteryDisplay(mergedBtBle), "sameBatteryDisplay equality");
     }
 
     private static void testAppleParser() {
@@ -274,8 +353,9 @@ public final class EarbudsHostTest {
         check(EarbudsPrefs.sanitizeRssi(-78) == EarbudsPrefs.RSSI_FAR && EarbudsPrefs.sanitizeRssi(-80) == EarbudsPrefs.RSSI_NORMAL, "new rssi");
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         testFilterBudgetAndRawWalker();
+        testAapPacketsAndExactMerge();
         testAppleParser();
         testSamsungFastPairDomestic();
         testConnectionMatcherAndCta();
@@ -287,7 +367,7 @@ public final class EarbudsHostTest {
 
 
 def run_host_java_tests(app: Path) -> None:
-    """Compile and run 11 EarbudsPopup production classes + integration tests on host Java 17."""
+    """Compile and run 14 EarbudsPopup production classes + integration tests on host Java 17."""
     src_dir = app / "src/org/lineageos/sagit/earbuds"
     with tempfile.TemporaryDirectory(prefix="sagit-earbuds-host-test-") as tmp:
         root = Path(tmp)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Offline Stage A verifier and host Java 17 test suite for SagitEarbudsPopup (0140+0144+0148+0149)."""
+"""Offline Stage A verifier and host Java 17 test suite for SagitEarbudsPopup (0140..0150)."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ PATCH_140 = "0140-sagit-earbuds-popup.patch"
 PATCH_144 = "0144-sagit-earbuds-airpods4-ble-fixes.patch"
 PATCH_148 = "0148-sagit-earbuds-popup-v2-fixes.patch"
 PATCH_149 = "0149-sagit-release-version-17-0-7.patch"
+PATCH_150 = "0150-sagit-earbuds-passive-scan-and-aap.patch"
 PRIOR_SAGIT_PATCHES = (
     "0102-sagit-memory-property.patch", "0107-game-boost-expiry.patch",
     "0112-sagit-game-no-replay.patch", "0117-sagit-thermal-near-unthrottled.patch",
@@ -39,6 +40,7 @@ POST_140_SAGIT_PATCHES = (
     "0146-sagit-release-version-17-0-6.patch",
     PATCH_148,
     PATCH_149,
+    PATCH_150,
 )
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 MAX_BUSINESS_LINES = 500
@@ -140,7 +142,7 @@ def _check_bp_and_manifests(app: Path, mk_path: Path) -> None:
 
 def _check_resources_and_java(app: Path) -> None:
     xml_files, java_files = sorted(app.rglob("*.xml")), sorted(app.rglob("*.java"))
-    require(len(java_files) == 16, f"expected 16 Java files, got {len(java_files)}")
+    require(len(java_files) == 19, f"expected 19 Java files, got {len(java_files)}")
     for path in [*java_files, *xml_files, app / "Android.bp"]:
         lines = len(path.read_text(encoding="utf-8").splitlines())
         require(lines <= MAX_BUSINESS_LINES, f"{path.relative_to(app)} exceeds {MAX_BUSINESS_LINES} lines ({lines})")
@@ -183,7 +185,11 @@ def _check_resources_and_java(app: Path) -> None:
     for token in (
         "APPEARANCE_LIGHT_STATUS_BARS", "APPEARANCE_LIGHT_NAVIGATION_BARS", "ACTION_SCREEN_OFF",
         "SCAN_MODE_BALANCED", "BluetoothDevice.PHY_LE_1M", "setLegacy(false)",
-        "MIN_RESTART_INTERVAL_MS = 8_500L", "SCAN_REFRESH_INTERVAL_MS",
+        "SCAN_TYPE_PASSIVE", "SCAN_TYPE_ACTIVE", "setScanType(",
+        "MIN_RESTART_INTERVAL_MS = 16_000L", "SCAN_REFRESH_INTERVAL_MS",
+        "planDualHardwareFilters", "lookupBondedNameByAddress",
+        "AAP_L2CAP_PSM = 0x1001", "createL2capSocket(", "createInsecureL2capSocket(",
+        "parseBatteryPacket", "sameBatteryDisplay", "AAP_PRE_SHOW_GRACE_MS = 450L",
         "isKeyguardLocked()", "BleAdRecordWalker", "BluetoothStatusCodes.SUCCESS",
         "setSystemApplicationOverlay(true)", "createWindowContext(", "WindowInsets.Type.ime()",
         "FOREGROUND_SERVICE_TYPE_SPECIAL_USE", "RECEIVER_EXPORTED", "METADATA_UNTETHERED_LEFT_BATTERY",
@@ -201,6 +207,10 @@ def _check_resources_and_java(app: Path) -> None:
         ("FLAG_WATCH_OUTSIDE_TOUCH", "EarbudsPopupOverlay", overlay_java),
         ("ACTION_OUTSIDE", "EarbudsPopupOverlay", overlay_java),
         ("BluetoothHeadset.connect", "all Java", all_java),
+        ("createL2capChannel", "all Java", all_java),
+        ("createInsecureL2capChannel", "all Java", all_java),
+        ("0x4D, 0x00", "all Java", all_java),
+        ("4D 00 FF", "all Java", all_java),
         ("0x0666", "all Java", all_java),
         ("SecurityException | RuntimeException", "all Java", all_java),
         ("RuntimeException | SecurityException", "all Java", all_java),
@@ -218,15 +228,17 @@ def _check_resources_and_java(app: Path) -> None:
 
 def check(directory: Path | None = None, entries: list[list[str]] | None = None) -> None:
     patch_dir = (directory or (ROOT / "patches/phase5-tuned")).resolve()
-    for pname in (PATCH_140, PATCH_144, PATCH_148, PATCH_149):
+    for pname in (PATCH_140, PATCH_144, PATCH_148, PATCH_149, PATCH_150):
         _check_patch_hygiene(patch_dir / pname)
     if entries is not None:
-        for pname in (PATCH_140, PATCH_144, PATCH_148, PATCH_149):
+        for pname in (PATCH_140, PATCH_144, PATCH_148, PATCH_149, PATCH_150):
             require([r for r in entries if r[-1] == pname] == [["device/xiaomi/sagit", SAGIT_BASE, pname]],
                     f"wrong series entry for {pname}")
         names = [r[-1] for r in entries]
-        require(names.index(PATCH_140) < names.index(PATCH_144) < names.index(PATCH_148) < names.index(PATCH_149),
-                "patch ordering must be 0140 < 0144 < 0148 < 0149")
+        require(
+            names.index(PATCH_140) < names.index(PATCH_144) < names.index(PATCH_148)
+            < names.index(PATCH_149) < names.index(PATCH_150),
+            "patch ordering must be 0140 < 0144 < 0148 < 0149 < 0150")
     sagit_head = base.git(SAGIT, "rev-parse", CHECKPOINT + "^{commit}")
     require(sagit_head == SAGIT_BASE, f"unexpected sagit checkpoint {sagit_head}")
     with tempfile.TemporaryDirectory(prefix="sagit-earbuds-apply-") as tmp:
@@ -251,9 +263,9 @@ def check(directory: Path | None = None, entries: list[list[str]] | None = None)
         for name in reversed((*PRIOR_SAGIT_PATCHES, *POST_133_SAGIT_PATCHES, PATCH_140, *POST_140_SAGIT_PATCHES)):
             run("git", "apply", "--reverse", "--index", patch_dir / name, cwd=repo)
         run("git", "diff", "--quiet", "HEAD", cwd=repo)
-    print("Earbuds Popup (0140+0144+0148+0149): full sagit stack/reverse (0102..0149), Soong/Make syntax, "
-          "manifest/privapp/default-permissions/queries, i18n/resources, 500-line cap, ParseJava (16 files), "
-          "and host Java 17 end-to-end walker/filter/brand/bond/CTA/debounce tests passed.")
+    print("Earbuds Popup (0140+0144+0148+0149+0150): full sagit stack/reverse (0102..0150), Soong/Make syntax, "
+          "manifest/privapp/default-permissions/queries, i18n/resources, 500-line cap, ParseJava (19 files), "
+          "and host Java 17 dual-scan/AAP/walker/brand/bond/CTA/debounce tests passed.")
 
 
 if __name__ == "__main__":

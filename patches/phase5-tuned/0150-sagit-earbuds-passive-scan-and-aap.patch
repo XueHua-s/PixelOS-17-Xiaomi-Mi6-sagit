@@ -1,0 +1,2078 @@
+From 44fefa74bb899d0fa068c0b59c3be9ffc4b27185 Mon Sep 17 00:00:00 2001
+From: PixelOS Sagit <sagit@pixelos.local>
+Date: Tue, 22 Dec 2026 18:45:32 +0800
+Subject: [PATCH] sagit: EarbudsPopup: dual passive/active BLE scan and
+ read-only Apple AAP L2CAP battery
+
+Split WCN3990 BLE scanning into Callback A (SCAN_TYPE_PASSIVE, <=4 or 5 APCF slots) for Apple/Fast Pair/Xiaomi/OPPO/OnePlus and Callback B (SCAN_TYPE_ACTIVE, 1 empty-data 0x0075 APCF slot) for Samsung ADV_IND+SCAN_RSP reassembly, avoiding Android 17 ScanController dropping scannable ADV_IND frames while keeping total APCF filters <= 5 and per-slot restart throttle >= 16s (<5 starts/30s per UID).
+
+Add short-lived read-only Apple AAP Classic BR/EDR L2CAP PSM 0x1001 battery client (Handshake + 0x000F only, 3.5s watchdog armed before connect(), 15s per-MAC dedup, max 1 early-IO retry, instant cancel on disconnect/BT off/unbond/destroy, immediate closed-case 0x04 exit) with 450ms pre-show grace wait on cold Apple BT connections, 1% AAP display bypass over 5% threshold, and BLE 10% overwrite protection in EarbudsState.mergeWith().
+---
+ .../sagit/earbuds/AppleAapBatteryClient.java  | 300 +++++++++
+ .../sagit/earbuds/AppleAapPacketParser.java   | 155 +++++
+ .../sagit/earbuds/EarbudsBleScanner.java      | 569 +++++++++---------
+ .../sagit/earbuds/EarbudsBondResolver.java    |  69 ++-
+ .../sagit/earbuds/EarbudsFilterPlanner.java   | 219 +++++++
+ .../sagit/earbuds/EarbudsMonitorService.java  | 265 ++++----
+ .../lineageos/sagit/earbuds/EarbudsState.java |  38 +-
+ 7 files changed, 1189 insertions(+), 426 deletions(-)
+ create mode 100644 EarbudsPopup/src/org/lineageos/sagit/earbuds/AppleAapBatteryClient.java
+ create mode 100644 EarbudsPopup/src/org/lineageos/sagit/earbuds/AppleAapPacketParser.java
+ create mode 100644 EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsFilterPlanner.java
+
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/AppleAapBatteryClient.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/AppleAapBatteryClient.java
+new file mode 100644
+index 0000000..a425593
+--- /dev/null
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/AppleAapBatteryClient.java
+@@ -0,0 +1,300 @@
++// SPDX-License-Identifier: Apache-2.0
++package org.lineageos.sagit.earbuds;
++
++import android.bluetooth.BluetoothDevice;
++import android.bluetooth.BluetoothSocket;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.SystemClock;
++import android.util.Log;
++
++import java.io.IOException;
++import java.io.InputStream;
++import java.io.OutputStream;
++import java.util.HashMap;
++import java.util.Map;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++import java.util.concurrent.ScheduledExecutorService;
++import java.util.concurrent.ScheduledFuture;
++import java.util.concurrent.TimeUnit;
++import java.util.concurrent.atomic.AtomicBoolean;
++
++/**
++ * Short-lived, strictly read-only Apple Accessory Protocol (AAP) Classic BR/EDR L2CAP PSM
++ * {@code 0x1001} battery client via {@code BluetoothDevice.createL2capSocket(0x1001)}.
++ * Sends only Handshake + Enable Notifications (0x000F), enforces a hard 3.5s watchdog, 15s per-MAC
++ * deduplication, max 1 early-IO retry, and instant teardown on disconnect, BT off, unbond, or destroy.
++ */
++final class AppleAapBatteryClient {
++    private static final String TAG = "SagitEarbudsAap";
++    public static final int AAP_L2CAP_PSM = 0x1001;
++    static final long INITIAL_SETTLE_DELAY_MS = 200L;
++    static final long HANDSHAKE_ACK_WAIT_MS = 250L;
++    static final long CASE_SETTLE_WAIT_MS = 250L;
++    static final long HARD_WATCHDOG_MS = 3_500L;
++    static final long PER_MAC_COOLDOWN_MS = 15_000L;
++    static final long RETRY_BACKOFF_MS = 300L;
++    static final int MAX_IO_RETRIES = 1;
++
++    interface Callback {
++        void onAapBatteryResult(String address, AppleAapPacketParser.BatterySnapshot snapshot);
++    }
++
++    private static final class ActiveQuery {
++        boolean cancelled;
++        ScheduledFuture<?> pendingStart;
++        BluetoothSocket socket;
++    }
++
++    private final Handler mainHandler = new Handler(Looper.getMainLooper());
++    private final ExecutorService worker = Executors.newSingleThreadExecutor();
++    private final ScheduledExecutorService watchdog = Executors.newSingleThreadScheduledExecutor();
++    private final Map<String, ActiveQuery> inFlight = new HashMap<>();
++    private final Map<String, Long> lastQueryAtMs = new HashMap<>();
++    private final long settleDelayMs;
++    private final long ackWaitMs;
++    private final long caseWaitMs;
++    private final long hardWatchdogMs;
++    private final long retryBackoffMs;
++    private volatile boolean destroyed;
++
++    AppleAapBatteryClient() {
++        this(INITIAL_SETTLE_DELAY_MS, HANDSHAKE_ACK_WAIT_MS, CASE_SETTLE_WAIT_MS,
++                HARD_WATCHDOG_MS, RETRY_BACKOFF_MS);
++    }
++
++    AppleAapBatteryClient(long settleDelayMs, long ackWaitMs, long caseWaitMs,
++            long hardWatchdogMs, long retryBackoffMs) {
++        this.settleDelayMs = settleDelayMs;
++        this.ackWaitMs = ackWaitMs;
++        this.caseWaitMs = caseWaitMs;
++        this.hardWatchdogMs = hardWatchdogMs;
++        this.retryBackoffMs = retryBackoffMs;
++    }
++
++    static AppleAapPacketParser.BatterySnapshot parseBatteryPacket(
++            byte[] pkt, int len, EarbudsState.FormFactor formFactor) {
++        return AppleAapPacketParser.parseBatteryPacket(pkt, len, formFactor);
++    }
++
++    synchronized boolean queryIfEligible(
++            BluetoothDevice device, EarbudsState.FormFactor formFactor, Callback callback) {
++        if (destroyed || device == null || callback == null) return false;
++        String addr = EarbudsState.normalizeAddress(device.getAddress());
++        if (addr == null || inFlight.containsKey(addr)) return false;
++        long now = SystemClock.elapsedRealtime();
++        Long prev = lastQueryAtMs.get(addr);
++        if (prev != null && (now - prev) < PER_MAC_COOLDOWN_MS) return false;
++
++        ActiveQuery query = new ActiveQuery();
++        inFlight.put(addr, query);
++        lastQueryAtMs.put(addr, now);
++        query.pendingStart = watchdog.schedule(
++                () -> submitQuery(addr, device, formFactor, callback, query),
++                settleDelayMs, TimeUnit.MILLISECONDS);
++        return true;
++    }
++
++    synchronized void cancelDevice(String address) {
++        String addr = EarbudsState.normalizeAddress(address);
++        if (addr == null) return;
++        lastQueryAtMs.remove(addr);
++        ActiveQuery q = inFlight.remove(addr);
++        if (q != null) abortQuery(q);
++    }
++
++    synchronized void cancelAll() {
++        lastQueryAtMs.clear();
++        for (ActiveQuery q : inFlight.values()) abortQuery(q);
++        inFlight.clear();
++    }
++
++    synchronized void destroy() {
++        destroyed = true;
++        cancelAll();
++        worker.shutdownNow();
++        watchdog.shutdownNow();
++    }
++
++    private void submitQuery(String addr, BluetoothDevice device,
++            EarbudsState.FormFactor formFactor, Callback callback, ActiveQuery query) {
++        if (isCancelled(query)) return;
++        try {
++            worker.execute(() -> runQuery(addr, device, formFactor, callback, query));
++        } catch (RuntimeException ignored) {
++            finishQuery(addr, query);
++        }
++    }
++
++    private void runQuery(String addr, BluetoothDevice device,
++            EarbudsState.FormFactor formFactor, Callback callback, ActiveQuery query) {
++        AppleAapPacketParser.BatterySnapshot result = null;
++        try {
++            for (int attempt = 0; attempt <= MAX_IO_RETRIES && !isCancelled(query); attempt++) {
++                AtomicBoolean timedOut = new AtomicBoolean(false);
++                try {
++                    result = executeSingleSession(device, formFactor, query, timedOut);
++                    break;
++                } catch (IOException e) {
++                    Log.w(TAG, "AAP IO error attempt=" + attempt + ": " + e.getMessage());
++                    if (timedOut.get() || attempt >= MAX_IO_RETRIES || isCancelled(query)) break;
++                    sleepQuietly(retryBackoffMs);
++                } catch (RuntimeException e) {
++                    Log.w(TAG, "AAP query failed", e);
++                    break;
++                }
++            }
++        } finally {
++            finishQuery(addr, query);
++        }
++        if (result != null && result.hasAny() && !isCancelled(query)) {
++            AppleAapPacketParser.BatterySnapshot finalResult = result;
++            mainHandler.post(() -> {
++                if (!isCancelled(query)) callback.onAapBatteryResult(addr, finalResult);
++            });
++        }
++    }
++
++    private AppleAapPacketParser.BatterySnapshot executeSingleSession(BluetoothDevice device,
++            EarbudsState.FormFactor formFactor, ActiveQuery query, AtomicBoolean timedOut)
++            throws IOException {
++        BluetoothSocket sock = null;
++        ScheduledFuture<?> hardTimer = null, notifFallback = null, caseTimer = null;
++        try {
++            // Arm hard watchdog BEFORE blocking L2CAP connect() so stalled PSM 0x1001 handshakes
++            // are interrupted within 3.5s with zero fallback and zero retry.
++            hardTimer = watchdog.schedule(() -> {
++                BluetoothSocket active;
++                synchronized (query) {
++                    timedOut.set(true);
++                    active = query.socket;
++                }
++                closeQuietly(active);
++            }, hardWatchdogMs, TimeUnit.MILLISECONDS);
++            sock = openL2capSocket(device, query, timedOut);
++            BluetoothSocket connectedSock = sock;
++            OutputStream out = connectedSock.getOutputStream();
++            InputStream in = connectedSock.getInputStream();
++            AtomicBoolean notifSent = new AtomicBoolean(false);
++            Object writeLock = new Object();
++
++            synchronized (writeLock) {
++                out.write(AppleAapPacketParser.PKT_HANDSHAKE);
++                out.flush();
++            }
++            notifFallback = watchdog.schedule(
++                    () -> sendNotificationsOnce(out, writeLock, notifSent, query),
++                    ackWaitMs, TimeUnit.MILLISECONDS);
++
++            byte[] buf = new byte[Math.max(1024, connectedSock.getMaxReceivePacketSize())];
++            AppleAapPacketParser.BatterySnapshot acc = null;
++            while (!isCancelled(query)) {
++                int n;
++                try { n = in.read(buf); }
++                catch (IOException e) { if (acc != null && acc.hasAny()) return acc; throw e; }
++                if (n <= 0) break;
++                if (AppleAapPacketParser.isHandshakeAck(buf, n)) {
++                    cancelFuture(notifFallback);
++                    sendNotificationsOnce(out, writeLock, notifSent, query);
++                    continue;
++                }
++                AppleAapPacketParser.BatterySnapshot parsed =
++                        AppleAapPacketParser.parseBatteryPacket(buf, n, formFactor);
++                if (parsed == null) continue;
++                acc = (acc == null) ? parsed : acc.mergeWith(parsed);
++                if (acc.hasAny()) {
++                    if (acc.hasCase() || acc.caseDisconnected
++                            || formFactor == EarbudsState.FormFactor.HEADPHONES) {
++                        return acc;
++                    }
++                    if (caseTimer == null) {
++                        caseTimer = watchdog.schedule(() -> closeQuietly(connectedSock),
++                                caseWaitMs, TimeUnit.MILLISECONDS);
++                    }
++                }
++            }
++            return acc;
++        } finally {
++            cancelFuture(hardTimer); cancelFuture(notifFallback); cancelFuture(caseTimer);
++            BluetoothSocket toClose;
++            synchronized (query) { toClose = query.socket != null ? query.socket : sock; query.socket = null; }
++            closeQuietly(toClose);
++            if (sock != null && sock != toClose) closeQuietly(sock);
++        }
++    }
++
++    private BluetoothSocket openL2capSocket(
++            BluetoothDevice device, ActiveQuery query, AtomicBoolean timedOut) throws IOException {
++        BluetoothSocket secure = bindSocket(query, device.createL2capSocket(AAP_L2CAP_PSM), timedOut);
++        try {
++            secure.connect();
++            return secure;
++        } catch (IOException firstErr) {
++            closeQuietly(secure);
++            if (timedOut.get() || isCancelled(query)) throw firstErr;
++            BluetoothSocket insecure = bindSocket(
++                    query, device.createInsecureL2capSocket(AAP_L2CAP_PSM), timedOut);
++            try {
++                insecure.connect();
++                return insecure;
++            } catch (IOException secondErr) {
++                closeQuietly(insecure);
++                throw secondErr;
++            }
++        }
++    }
++
++    private BluetoothSocket bindSocket(
++            ActiveQuery query, BluetoothSocket sock, AtomicBoolean timedOut) throws IOException {
++        synchronized (query) {
++            if (destroyed || query.cancelled || timedOut.get()) {
++                closeQuietly(sock);
++                throw new IOException("cancelled");
++            }
++            query.socket = sock;
++            return sock;
++        }
++    }
++
++    private void sendNotificationsOnce(
++            OutputStream out, Object writeLock, AtomicBoolean sent, ActiveQuery query) {
++        if (isCancelled(query) || !sent.compareAndSet(false, true)) return;
++        try {
++            synchronized (writeLock) {
++                out.write(AppleAapPacketParser.PKT_ENABLE_NOTIFICATIONS);
++                out.flush();
++            }
++        } catch (IOException ignored) { /* Socket closed or watchdog fired. */ }
++    }
++
++    private boolean isCancelled(ActiveQuery q) {
++        synchronized (q) { return destroyed || q.cancelled; }
++    }
++
++    private synchronized void finishQuery(String addr, ActiveQuery query) {
++        if (inFlight.get(addr) == query) inFlight.remove(addr);
++    }
++
++    private static void abortQuery(ActiveQuery q) {
++        synchronized (q) {
++            q.cancelled = true;
++            cancelFuture(q.pendingStart);
++            closeQuietly(q.socket);
++        }
++    }
++
++    private static void cancelFuture(ScheduledFuture<?> f) {
++        if (f != null) f.cancel(false);
++    }
++
++    private static void closeQuietly(BluetoothSocket s) {
++        if (s != null) {
++            try { s.close(); } catch (IOException | RuntimeException ignored) {}
++        }
++    }
++
++    private static void sleepQuietly(long ms) {
++        try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
++    }
++}
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/AppleAapPacketParser.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/AppleAapPacketParser.java
+new file mode 100644
+index 0000000..0db5e48
+--- /dev/null
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/AppleAapPacketParser.java
+@@ -0,0 +1,155 @@
++// SPDX-License-Identifier: Apache-2.0
++package org.lineageos.sagit.earbuds;
++
++/**
++ * Pure Java Apple Accessory Protocol (AAP) L2CAP PSM {@code 0x1001} binary packet codec.
++ * Strictly read-only: exposes only Handshake and Enable Notifications (0x000F) frames plus
++ * incoming Handshake ACK (01 00 04 00) and Battery Status (04 00 04 00 04 00) parsing.
++ */
++final class AppleAapPacketParser {
++    static final byte[] PKT_HANDSHAKE = {
++        0x00, 0x00, 0x04, 0x00, 0x01, 0x00, 0x02, 0x00,
++        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
++    };
++    static final byte[] PKT_ENABLE_NOTIFICATIONS = {
++        0x04, 0x00, 0x04, 0x00, 0x0F, 0x00, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF
++    };
++
++    static final class BatterySnapshot {
++        final int leftBattery;
++        final int rightBattery;
++        final int caseBattery;
++        final int singleBattery;
++        final boolean leftCharging;
++        final boolean rightCharging;
++        final boolean caseCharging;
++        final boolean singleCharging;
++        final boolean singleFromAap;
++        final boolean caseDisconnected;
++
++        BatterySnapshot(int left, int right, int caseBat, int single,
++                boolean leftChg, boolean rightChg, boolean caseChg, boolean singleChg) {
++            this(left, right, caseBat, single, leftChg, rightChg, caseChg, singleChg, true, false);
++        }
++
++        BatterySnapshot(int left, int right, int caseBat, int single, boolean leftChg,
++                boolean rightChg, boolean caseChg, boolean singleChg, boolean fromAap) {
++            this(left, right, caseBat, single, leftChg, rightChg, caseChg, singleChg, fromAap, false);
++        }
++
++        BatterySnapshot(int left, int right, int caseBat, int single, boolean leftChg,
++                boolean rightChg, boolean caseChg, boolean singleChg, boolean fromAap,
++                boolean caseDisconnected) {
++            this.leftBattery = EarbudsState.sanitizeBattery(left);
++            this.rightBattery = EarbudsState.sanitizeBattery(right);
++            this.caseBattery = EarbudsState.sanitizeBattery(caseBat);
++            this.singleBattery = EarbudsState.sanitizeBattery(single);
++            this.leftCharging = this.leftBattery >= 0 && leftChg;
++            this.rightCharging = this.rightBattery >= 0 && rightChg;
++            this.caseCharging = this.caseBattery >= 0 && caseChg;
++            this.singleCharging = this.singleBattery >= 0 && singleChg;
++            this.singleFromAap = this.singleBattery >= 0 && fromAap;
++            this.caseDisconnected = this.caseBattery < 0 && caseDisconnected;
++        }
++
++        boolean hasAny() {
++            return leftBattery >= 0 || rightBattery >= 0 || caseBattery >= 0 || singleBattery >= 0;
++        }
++
++        boolean hasCase() {
++            return caseBattery >= 0;
++        }
++
++        BatterySnapshot mergeWith(BatterySnapshot newer) {
++            if (newer == null) return this;
++            int mergedCase = newer.caseBattery >= 0 ? newer.caseBattery : caseBattery;
++            return new BatterySnapshot(
++                    newer.leftBattery >= 0 ? newer.leftBattery : leftBattery,
++                    newer.rightBattery >= 0 ? newer.rightBattery : rightBattery,
++                    mergedCase,
++                    newer.singleBattery >= 0 ? newer.singleBattery : singleBattery,
++                    newer.leftBattery >= 0 ? newer.leftCharging : leftCharging,
++                    newer.rightBattery >= 0 ? newer.rightCharging : rightCharging,
++                    newer.caseBattery >= 0 ? newer.caseCharging : caseCharging,
++                    newer.singleBattery >= 0 ? newer.singleCharging : singleCharging,
++                    newer.singleBattery >= 0 ? newer.singleFromAap : singleFromAap,
++                    mergedCase < 0 && (caseDisconnected || newer.caseDisconnected));
++        }
++    }
++
++    private AppleAapPacketParser() {}
++
++    static boolean isHandshakeAck(byte[] pkt, int len) {
++        return pkt != null && len >= 4
++                && pkt[0] == 0x01 && pkt[1] == 0x00 && pkt[2] == 0x04 && pkt[3] == 0x00;
++    }
++
++    /**
++     * Parses AAP Battery Status packet ({@code 04 00 04 00 04 00 <count> [5B entries]}).
++     * Keys strictly by componentId: 0x01=Single, 0x02=RIGHT, 0x04=LEFT, 0x08=CASE.
++     * Status 0x04 (disconnected) and level > 100 decode as BATTERY_UNKNOWN (-1), never 0%.
++     */
++    static BatterySnapshot parseBatteryPacket(
++            byte[] pkt, int len, EarbudsState.FormFactor formFactor) {
++        int hdr = (pkt != null && len >= 12) ? findBatteryHeader(pkt, len) : -1;
++        if (hdr < 0) return null;
++        int count = pkt[hdr + 6] & 0xFF;
++
++        int left = EarbudsState.BATTERY_UNKNOWN;
++        int right = EarbudsState.BATTERY_UNKNOWN;
++        int caseBat = EarbudsState.BATTERY_UNKNOWN;
++        int single = EarbudsState.BATTERY_UNKNOWN;
++        boolean leftChg = false, rightChg = false, caseChg = false, singleChg = false;
++        boolean caseDisconnected = false;
++
++        for (int i = 0; i < count; i++) {
++            int base = hdr + 7 + i * 5;
++            int compId = pkt[base] & 0xFF;
++            int rawLevel = pkt[base + 2] & 0xFF;
++            int status = pkt[base + 3] & 0xFF;
++            int level = (status == 0x04 || rawLevel > 100)
++                    ? EarbudsState.BATTERY_UNKNOWN : rawLevel;
++            boolean charging = level >= 0 && status == 0x01;
++            switch (compId) {
++                case 0x01: single = level; singleChg = charging; break;
++                case 0x02: right = level; rightChg = charging; break;
++                case 0x04: left = level; leftChg = charging; break;
++                case 0x08:
++                    caseBat = level; caseChg = charging;
++                    caseDisconnected = (status == 0x04);
++                    break;
++                default: break;
++            }
++        }
++        if (formFactor == EarbudsState.FormFactor.HEADPHONES && count == 1 && single < 0) {
++            if (left >= 0 && right < 0 && caseBat < 0) {
++                single = left; singleChg = leftChg;
++                left = EarbudsState.BATTERY_UNKNOWN; leftChg = false;
++            } else if (right >= 0 && left < 0 && caseBat < 0) {
++                single = right; singleChg = rightChg;
++                right = EarbudsState.BATTERY_UNKNOWN; rightChg = false;
++            }
++        }
++        return new BatterySnapshot(left, right, caseBat, single,
++                leftChg, rightChg, caseChg, singleChg, true, caseDisconnected);
++    }
++
++    private static int findBatteryHeader(byte[] pkt, int len) {
++        if (matchesValidBatteryFrame(pkt, 0, len)) return 0;
++        if (pkt[0] == 0x04 && pkt[1] == 0x00 && pkt[2] == 0x04 && pkt[3] == 0x00) {
++            for (int pos = 6; pos <= len - 12; pos++) {
++                if (matchesValidBatteryFrame(pkt, pos, len)) return pos;
++            }
++        }
++        return -1;
++    }
++
++    private static boolean matchesValidBatteryFrame(byte[] p, int o, int len) {
++        if (o + 12 > len || p[o] != 0x04 || p[o + 1] != 0x00 || p[o + 2] != 0x04
++                || p[o + 3] != 0x00 || p[o + 4] != 0x04 || p[o + 5] != 0x00) {
++            return false;
++        }
++        int count = p[o + 6] & 0xFF;
++        return count >= 1 && count <= 8 && o + 7 + count * 5 <= len;
++    }
++}
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsBleScanner.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsBleScanner.java
+index a86ee6a..5a21620 100644
+--- a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsBleScanner.java
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsBleScanner.java
+@@ -15,436 +15,429 @@ import android.content.pm.ApplicationInfo;
+ import android.content.pm.PackageManager;
+ import android.os.Handler;
+ import android.os.Looper;
+-import android.os.ParcelUuid;
+ import android.os.PowerManager;
+ import android.os.SystemClock;
+ import android.util.Log;
+ 
+-import java.util.ArrayList;
+-import java.util.Collections;
++import java.util.HashMap;
+ import java.util.List;
+ import java.util.Locale;
++import java.util.Map;
+ 
+ /**
+- * Hardware-filtered BLE proximity scanner calibrated for Xiaomi Mi 6 WCN3990:
+- * pins {@code PHY_LE_1M} + {@code setLegacy(false)} unconditionally, allocates strictly {@code <= 5}
+- * APCF hardware filters across enabled ecosystems, scans only while interactive & unlocked, walks
+- * raw {@code ScanRecord.getBytes()} via {@link BleAdRecordWalker}, diffs filter signatures before
+- * restarting, throttles restarts to >= 8.5s, retries {@code onScanFailed} with bounded backoff
+- * (10s -> 30s -> 30s -> stop), and prevents zombie scans after {@link #destroy()}.
++ * Dual-callback BLE proximity scanner calibrated for Xiaomi Mi 6 WCN3990 + Android 17 ScanController:
++ * - Callback A ({@code SCAN_TYPE_PASSIVE}, <= 4 APCF slots or 5 when Samsung is OFF): delivers
++ *   scannable ADV_IND frames for Apple, Fast Pair, Xiaomi, and OPPO/OnePlus immediately.
++ * - Callback B ({@code SCAN_TYPE_ACTIVE}, 1 APCF slot when Samsung is ON): empty-data {@code 0x0075}
++ *   passes both ADV_IND and SCAN_RSP through WCN3990 APCF for reassembled Samsung Buds telemetry.
++ * - Independent A/B filter-signature diffing, 16s per-slot restart throttle (stays < 5 starts/30s
++ *   per UID across 2 callbacks), independent bounded retry (10s -> 30s -> 30s -> stop), cached-MAC
++ *   bonded name fallback for Xiaomi PASSIVE frames, and rate-limited redacted INFO hex diagnostics.
+  */
+ final class EarbudsBleScanner {
+     private static final String TAG = "SagitEarbudsBle";
+     private static final String GMS_PACKAGE = "com.google.android.gms";
+-    private static final int MAX_HARDWARE_FILTERS = 5;
+     private static final long START_DEBOUNCE_MS = 600L;
+-    static final long MIN_RESTART_INTERVAL_MS = 8_500L;
++    static final long MIN_RESTART_INTERVAL_MS = 16_000L;
+     private static final long SCAN_REFRESH_INTERVAL_MS = 8 * 60_000L;
+-    private static final long DIAG_LOG_INTERVAL_MS = 2_000L;
++    private static final long DIAG_LOG_INTERVAL_MS = 10_000L;
+     static final long[] RETRY_DELAYS_MS = { 10_000L, 30_000L, 30_000L };
+ 
+-    static final class FilterSpec {
+-        final boolean serviceData;
+-        final int id;
+-        final byte[] data;
+-        final byte[] mask;
+-
+-        FilterSpec(boolean serviceData, int id, byte[] data, byte[] mask) {
+-            this.serviceData = serviceData;
+-            this.id = id;
+-            this.data = data;
+-            this.mask = mask;
+-        }
+-
+-        String signatureToken() {
+-            return (serviceData ? "S:" : "M:") + Integer.toHexString(id) + ":" + data.length
+-                    + (data.length > 0 ? ":" + (data[0] & 0xFF) : "");
+-        }
+-    }
+-
+     interface Listener {
+         void onEarbudsAdvertisement(EarbudsState state, String bleAddress);
+         void onScanningChanged(boolean scanning);
+     }
+ 
++    interface BondedNameLookup {
++        String lookupBondedNameByAddress(String address);
++    }
++
++    private final class Slot {
++        final int scanType;
++        final String label;
++        final ScanCallback callback;
++        final Runnable deferredStart;
++        boolean scanning;
++        String activeFilterSignature = "";
++        int retryAttempts;
++        long lastScheduledRetryDelayMs;
++        long lastStartElapsedMs;
++
++        Slot(int scanType, String label) {
++            this.scanType = scanType;
++            this.label = label;
++            this.deferredStart = () -> startSlotNow(this);
++            this.callback = new ScanCallback() {
++                @Override
++                public void onScanResult(int callbackType, ScanResult result) {
++                    if (result != null && !destroyed) {
++                        handler.post(() -> handleSlotScanResult(Slot.this, result));
++                    }
++                }
++
++                @Override
++                public void onScanFailed(int errorCode) {
++                    if (!destroyed) {
++                        handler.post(() -> handleSlotScanFailed(Slot.this, errorCode));
++                    }
++                }
++            };
++        }
++    }
++
+     private final Context context;
+     private final EarbudsPrefs prefs;
+     private final PowerManager powerManager;
+     private final KeyguardManager keyguardManager;
+     private final BluetoothAdapter bluetoothAdapter;
+     private final Listener listener;
++    private final BondedNameLookup bondedNameLookup;
+     private final Handler handler = new Handler(Looper.getMainLooper());
+-    private final Runnable deferredStart = this::startNow;
+-    private final Runnable periodicRefresh = this::refreshActiveScan;
++    private final Slot passiveSlot = new Slot(ScanSettings.SCAN_TYPE_PASSIVE, "passive");
++    private final Slot activeSlot = new Slot(ScanSettings.SCAN_TYPE_ACTIVE, "active");
++    private final Runnable periodicRefresh = this::refreshActiveScans;
++    private final Map<String, Long> diagLogTimestamps = new HashMap<>();
+ 
+-    private boolean scanning;
+     private boolean notifiedScanning;
+     private boolean destroyed;
+-    private String activeFilterSignature = "";
+-    private int retryAttempts;
+-    private long lastScheduledRetryDelayMs;
+     private boolean gmsEnabledCached = true;
+-    private long lastStartElapsedMs;
+-    private long lastParsedDiagElapsedMs;
+-    private long lastFilteredDiagElapsedMs;
+-
+-    private final ScanCallback scanCallback = new ScanCallback() {
+-        @Override
+-        public void onScanResult(int callbackType, ScanResult result) {
+-            if (result != null && !destroyed) handler.post(() -> handleScanResult(result));
+-        }
+-
+-        @Override
+-        public void onScanFailed(int errorCode) {
+-            if (!destroyed) handler.post(() -> handleScanFailed(errorCode));
+-        }
+-    };
+ 
+     EarbudsBleScanner(Context context, EarbudsPrefs prefs, PowerManager powerManager,
+             KeyguardManager keyguardManager, BluetoothAdapter bluetoothAdapter, Listener listener) {
++        this(context, prefs, powerManager, keyguardManager, bluetoothAdapter, listener, null);
++    }
++
++    EarbudsBleScanner(Context context, EarbudsPrefs prefs, PowerManager powerManager,
++            KeyguardManager keyguardManager, BluetoothAdapter bluetoothAdapter,
++            Listener listener, BondedNameLookup bondedNameLookup) {
+         this.context = context.getApplicationContext();
+         this.prefs = prefs;
+         this.powerManager = powerManager;
+         this.keyguardManager = keyguardManager;
+         this.bluetoothAdapter = bluetoothAdapter;
+         this.listener = listener;
++        this.bondedNameLookup = bondedNameLookup;
+     }
+ 
+-    /** Reconciles running scan against current prefs without restarting if filters are unchanged. */
++    /** Reconciles Callback A (PASSIVE) and Callback B (ACTIVE) independently without needless restarts. */
+     void syncConfiguration() {
+         if (destroyed) return;
+         if (!canScanNow()) {
+             stop();
+             return;
+         }
+-        String desired = buildFilterSignature(planHardwareFilters(
+-                prefs.isAppleEnabled(), prefs.isSamsungEnabled(),
+-                prefs.isGoogleEnabled(), prefs.isDomesticEnabled()));
+-        if (scanning && desired.equals(activeFilterSignature)) return;
+-        retryAttempts = 0;
+-        if (scanning) stopInternal(false);
+-        scheduleStartWithThrottle();
++        EarbudsFilterPlanner.DualFilterPlan plan = currentPlan();
++        if (plan.passiveSpecs.isEmpty() && plan.activeSpecs.isEmpty()) {
++            stop();
++            return;
++        }
++        reconcileSlot(passiveSlot, plan.passiveSpecs);
++        reconcileSlot(activeSlot, plan.activeSpecs);
+     }
+ 
+     void scheduleRefresh() {
+         if (destroyed) return;
+-        handler.removeCallbacks(deferredStart);
+         if (!canScanNow()) {
+             stop();
+             return;
+         }
+-        if (scanning) return;
+-        retryAttempts = 0;
+-        scheduleStartWithThrottle();
++        EarbudsFilterPlanner.DualFilterPlan plan = currentPlan();
++        scheduleSlotIfNeeded(passiveSlot, plan.passiveSpecs);
++        scheduleSlotIfNeeded(activeSlot, plan.activeSpecs);
+     }
+ 
+     void stop() {
+-        retryAttempts = 0;
+-        stopInternal(true);
++        passiveSlot.retryAttempts = 0;
++        activeSlot.retryAttempts = 0;
++        handler.removeCallbacks(periodicRefresh);
++        stopSlotInternal(passiveSlot);
++        stopSlotInternal(activeSlot);
++        if (notifiedScanning) {
++            notifiedScanning = false;
++            if (!destroyed) listener.onScanningChanged(false);
++        }
+     }
+ 
+-    /** Permanently tears down the scanner so queued Binder callbacks cannot start a zombie scan. */
++    /** Permanently tears down both callbacks so queued Binder callbacks cannot leak zombie scans. */
+     void destroy() {
+         destroyed = true;
+-        retryAttempts = 0;
+-        stopInternal(false);
++        passiveSlot.retryAttempts = 0;
++        activeSlot.retryAttempts = 0;
++        handler.removeCallbacks(periodicRefresh);
++        stopSlotInternal(passiveSlot);
++        stopSlotInternal(activeSlot);
++        notifiedScanning = false;
+         handler.removeCallbacksAndMessages(null);
+     }
+ 
+-    boolean isScanning() {
+-        return scanning;
++    boolean isScanning() { return passiveSlot.scanning || activeSlot.scanning; }
++    boolean isPassiveScanning() { return passiveSlot.scanning; }
++    boolean isActiveScanning() { return activeSlot.scanning; }
++    boolean isDestroyed() { return destroyed; }
++    int getRetryAttempts() { return passiveSlot.retryAttempts; }
++    long getLastScheduledRetryDelayMs() { return passiveSlot.lastScheduledRetryDelayMs; }
++    int getActiveRetryAttempts() { return activeSlot.retryAttempts; }
++    long getLastActiveScheduledRetryDelayMs() { return activeSlot.lastScheduledRetryDelayMs; }
++
++    boolean canScanNow() {
++        return !destroyed
++                && prefs.isMasterEnabled()
++                && prefs.anyEcosystemEnabled()
++                && powerManager != null && powerManager.isInteractive()
++                && (keyguardManager == null || !keyguardManager.isKeyguardLocked())
++                && bluetoothAdapter != null && bluetoothAdapter.isEnabled()
++                && EarbudsUiHelper.hasBluetoothScan(context);
+     }
+ 
+-    boolean isDestroyed() {
+-        return destroyed;
++    void startNow() {
++        if (destroyed) return;
++        startSlotNow(passiveSlot);
++        startSlotNow(activeSlot);
+     }
+ 
+-    int getRetryAttempts() {
+-        return retryAttempts;
++    void handleScanFailed(int errorCode) { handleSlotScanFailed(passiveSlot, errorCode); }
++    void handleActiveScanFailed(int errorCode) { handleSlotScanFailed(activeSlot, errorCode); }
++    void handleScanResult(ScanResult result) { handleSlotScanResult(passiveSlot, result); }
++
++    private EarbudsFilterPlanner.DualFilterPlan currentPlan() {
++        return EarbudsFilterPlanner.planDualHardwareFilters(
++                prefs.isAppleEnabled(), prefs.isSamsungEnabled(),
++                prefs.isGoogleEnabled(), prefs.isDomesticEnabled());
+     }
+ 
+-    long getLastScheduledRetryDelayMs() {
+-        return lastScheduledRetryDelayMs;
++    private List<EarbudsFilterPlanner.FilterSpec> desiredSpecsFor(Slot slot) {
++        EarbudsFilterPlanner.DualFilterPlan plan = currentPlan();
++        return slot == passiveSlot ? plan.passiveSpecs : plan.activeSpecs;
+     }
+ 
+-    private void scheduleStartWithThrottle() {
++    private void reconcileSlot(Slot slot, List<EarbudsFilterPlanner.FilterSpec> specs) {
++        if (specs.isEmpty()) {
++            slot.retryAttempts = 0;
++            stopSlotInternal(slot);
++            return;
++        }
++        String desired = EarbudsFilterPlanner.buildFilterSignature(specs);
++        if (slot.scanning && desired.equals(slot.activeFilterSignature)) return;
++        slot.retryAttempts = 0;
++        if (slot.scanning) stopSlotInternal(slot);
++        scheduleSlotStartWithThrottle(slot);
++    }
++
++    private void scheduleSlotIfNeeded(Slot slot, List<EarbudsFilterPlanner.FilterSpec> specs) {
++        handler.removeCallbacks(slot.deferredStart);
++        if (specs.isEmpty()) {
++            stopSlotInternal(slot);
++            return;
++        }
++        if (slot.scanning) return;
++        slot.retryAttempts = 0;
++        scheduleSlotStartWithThrottle(slot);
++    }
++
++    private void scheduleSlotStartWithThrottle(Slot slot) {
+         if (destroyed) return;
+-        handler.removeCallbacks(deferredStart);
+-        long elapsed = lastStartElapsedMs == 0L
++        handler.removeCallbacks(slot.deferredStart);
++        long elapsed = slot.lastStartElapsedMs == 0L
+                 ? MIN_RESTART_INTERVAL_MS
+-                : (SystemClock.elapsedRealtime() - lastStartElapsedMs);
++                : (SystemClock.elapsedRealtime() - slot.lastStartElapsedMs);
+         long wait = elapsed < MIN_RESTART_INTERVAL_MS ? (MIN_RESTART_INTERVAL_MS - elapsed) : 0L;
+-        handler.postDelayed(deferredStart, Math.max(START_DEBOUNCE_MS, wait));
++        handler.postDelayed(slot.deferredStart, Math.max(START_DEBOUNCE_MS, wait));
+     }
+ 
+-    private void stopInternal(boolean notifyIdle) {
+-        handler.removeCallbacks(deferredStart);
+-        handler.removeCallbacks(periodicRefresh);
+-        if (scanning) {
+-            scanning = false;
+-            activeFilterSignature = "";
+-            stopScanQuietly();
+-        }
+-        if (notifyIdle && notifiedScanning) {
+-            notifiedScanning = false;
+-            if (!destroyed) listener.onScanningChanged(false);
++    private void stopSlotInternal(Slot slot) {
++        handler.removeCallbacks(slot.deferredStart);
++        if (slot.scanning) {
++            slot.scanning = false;
++            slot.activeFilterSignature = "";
++            stopScanQuietly(slot);
+         }
+     }
+ 
+-    private void stopScanQuietly() {
++    private void stopScanQuietly(Slot slot) {
+         try {
+             BluetoothLeScanner scanner = bluetoothAdapter != null
+                     ? bluetoothAdapter.getBluetoothLeScanner() : null;
+             if (scanner != null && EarbudsUiHelper.hasBluetoothScan(context)) {
+-                scanner.stopScan(scanCallback);
++                scanner.stopScan(slot.callback);
+             }
+         } catch (RuntimeException ignored) { /* Adapter may already be shutting down. */ }
+     }
+ 
+-    boolean canScanNow() {
+-        return !destroyed
+-                && prefs.isMasterEnabled()
+-                && prefs.anyEcosystemEnabled()
+-                && powerManager != null && powerManager.isInteractive()
+-                && (keyguardManager == null || !keyguardManager.isKeyguardLocked())
+-                && bluetoothAdapter != null && bluetoothAdapter.isEnabled()
+-                && EarbudsUiHelper.hasBluetoothScan(context);
+-    }
+-
+-    void startNow() {
+-        if (destroyed || scanning) return;
+-        if (!canScanNow()) {
+-            notifyIdleIfNeeded();
+-            return;
+-        }
++    private void startSlotNow(Slot slot) {
++        if (destroyed || slot.scanning) return;
++        if (!canScanNow()) { reconcileScanningNotification(); return; }
++        List<EarbudsFilterPlanner.FilterSpec> specs = desiredSpecsFor(slot);
++        if (specs.isEmpty()) { reconcileScanningNotification(); return; }
+         BluetoothLeScanner scanner = bluetoothAdapter.getBluetoothLeScanner();
+-        if (scanner == null) {
+-            notifyIdleIfNeeded();
+-            return;
+-        }
+-        List<FilterSpec> plan = planHardwareFilters(
+-                prefs.isAppleEnabled(), prefs.isSamsungEnabled(),
+-                prefs.isGoogleEnabled(), prefs.isDomesticEnabled());
+-        List<ScanFilter> filters = buildAndroidFilters(plan);
+-        if (filters.isEmpty()) {
+-            notifyIdleIfNeeded();
+-            return;
+-        }
++        if (scanner == null) { reconcileScanningNotification(); return; }
++        List<ScanFilter> filters = EarbudsFilterPlanner.buildAndroidFilters(specs);
++        if (filters.isEmpty()) { reconcileScanningNotification(); return; }
++
+         gmsEnabledCached = isGmsEnabled(context);
+-        // Pin LE 1M PHY + setLegacy(false) unconditionally on WCN3990 (lacks LE Coded PHY).
+         ScanSettings settings = new ScanSettings.Builder()
+                 .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
+                 .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+                 .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
+                 .setLegacy(false)
+                 .setPhy(BluetoothDevice.PHY_LE_1M)
++                .setScanType(slot.scanType)
+                 .build();
+         try {
+-            scanner.startScan(filters, settings, scanCallback);
+-            scanning = true;
+-            activeFilterSignature = buildFilterSignature(plan);
+-            lastStartElapsedMs = SystemClock.elapsedRealtime();
++            scanner.startScan(filters, settings, slot.callback);
++            slot.scanning = true;
++            slot.activeFilterSignature = EarbudsFilterPlanner.buildFilterSignature(specs);
++            slot.lastStartElapsedMs = SystemClock.elapsedRealtime();
+             handler.removeCallbacks(periodicRefresh);
+             handler.postDelayed(periodicRefresh, SCAN_REFRESH_INTERVAL_MS);
+-            notifiedScanning = true;
+-            listener.onScanningChanged(true);
++            reconcileScanningNotification();
+         } catch (RuntimeException e) {
+-            Log.w(TAG, "Unable to start BLE scan", e);
+-            scanning = false;
+-            activeFilterSignature = "";
+-            notifyIdleIfNeeded();
++            Log.w(TAG, "Unable to start " + slot.label + " BLE scan", e);
++            slot.scanning = false;
++            slot.activeFilterSignature = "";
++            reconcileScanningNotification();
+         }
+     }
+ 
+-    private void notifyIdleIfNeeded() {
+-        if (notifiedScanning) {
++    private void reconcileScanningNotification() {
++        if (destroyed) return;
++        boolean anyScanning = isScanning();
++        if (anyScanning && !notifiedScanning) {
++            notifiedScanning = true;
++            listener.onScanningChanged(true);
++        } else if (!anyScanning && notifiedScanning) {
+             notifiedScanning = false;
+-            if (!destroyed) listener.onScanningChanged(false);
++            listener.onScanningChanged(false);
+         }
+     }
+ 
+-    void handleScanFailed(int errorCode) {
++    private void handleSlotScanFailed(Slot slot, int errorCode) {
+         if (destroyed) return;
+-        Log.w(TAG, "BLE scan failed with code=" + errorCode + " attempt=" + retryAttempts);
+-        scanning = false;
+-        activeFilterSignature = "";
+-        handler.removeCallbacks(periodicRefresh);
+-        if (errorCode == ScanCallback.SCAN_FAILED_ALREADY_STARTED) {
+-            stopScanQuietly();
+-        }
+-        notifyIdleIfNeeded();
+-        if (!canScanNow() || retryAttempts >= RETRY_DELAYS_MS.length) {
+-            lastScheduledRetryDelayMs = -1L;
++        Log.w(TAG, "BLE " + slot.label + " scan failed code=" + errorCode
++                + " attempt=" + slot.retryAttempts);
++        slot.scanning = false;
++        slot.activeFilterSignature = "";
++        if (errorCode == ScanCallback.SCAN_FAILED_ALREADY_STARTED) stopScanQuietly(slot);
++        reconcileScanningNotification();
++        if (!canScanNow() || desiredSpecsFor(slot).isEmpty()
++                || slot.retryAttempts >= RETRY_DELAYS_MS.length) {
++            slot.lastScheduledRetryDelayMs = -1L;
+             return;
+         }
+-        long delay = RETRY_DELAYS_MS[retryAttempts++];
+-        lastScheduledRetryDelayMs = delay;
+-        handler.removeCallbacks(deferredStart);
+-        handler.postDelayed(deferredStart, delay);
++        long delay = RETRY_DELAYS_MS[slot.retryAttempts++];
++        slot.lastScheduledRetryDelayMs = delay;
++        handler.removeCallbacks(slot.deferredStart);
++        handler.postDelayed(slot.deferredStart, delay);
+     }
+ 
+-    /** Allocates strictly <= 5 WCN3990 APCF hardware filters across enabled ecosystems. */
+-    static List<FilterSpec> planHardwareFilters(
+-            boolean apple, boolean samsung, boolean google, boolean domestic) {
+-        List<FilterSpec> specs = new ArrayList<>(MAX_HARDWARE_FILTERS);
+-        byte[] mask1 = new byte[] { (byte) 0xFF };
+-        byte[] empty = new byte[0];
+-        if (apple) {
+-            specs.add(new FilterSpec(false, AppleAirPodsParser.MANUFACTURER_ID,
+-                    new byte[] { AppleAirPodsParser.CONTINUITY_TYPE_PROXIMITY_PAIRING }, mask1));
+-        }
+-        if (samsung) {
+-            specs.add(new FilterSpec(false, SamsungBudsParser.MANUFACTURER_ID,
+-                    new byte[] { SamsungBudsParser.CONTINUITY_PREFIX }, mask1));
++    private void refreshActiveScans() {
++        if (destroyed || !canScanNow()) return;
++        EarbudsFilterPlanner.DualFilterPlan plan = currentPlan();
++        if (passiveSlot.scanning) {
++            passiveSlot.retryAttempts = 0;
++            stopSlotInternal(passiveSlot);
++            if (!plan.passiveSpecs.isEmpty()) scheduleSlotStartWithThrottle(passiveSlot);
+         }
+-        if (google) {
+-            specs.add(new FilterSpec(true, GoogleFastPairParser.SERVICE_UUID_16, empty, empty));
++        if (activeSlot.scanning) {
++            activeSlot.retryAttempts = 0;
++            stopSlotInternal(activeSlot);
++            if (!plan.activeSpecs.isEmpty()) scheduleSlotStartWithThrottle(activeSlot);
+         }
+-        if (domestic) {
+-            if (specs.size() < MAX_HARDWARE_FILTERS) {
+-                specs.add(new FilterSpec(
+-                        true, DomesticEarbudsParser.XIAOMI_FAST_CONNECT_UUID_16, empty, empty));
+-            }
+-            if (specs.size() < MAX_HARDWARE_FILTERS) {
+-                specs.add(new FilterSpec(
+-                        false, DomesticEarbudsParser.XIAOMI_MANUFACTURER_ID, empty, empty));
+-            }
+-            if (specs.size() < MAX_HARDWARE_FILTERS) {
+-                specs.add(new FilterSpec(
+-                        false, DomesticEarbudsParser.OPPO_MANUFACTURER_ID, empty, empty));
+-            }
+-            if (specs.size() < MAX_HARDWARE_FILTERS) {
+-                specs.add(new FilterSpec(
+-                        false, DomesticEarbudsParser.ONEPLUS_MANUFACTURER_ID, empty, empty));
+-            }
+-        }
+-        return specs;
+-    }
+-
+-    static String buildFilterSignature(List<FilterSpec> specs) {
+-        StringBuilder sb = new StringBuilder();
+-        for (int i = 0; i < specs.size(); i++) {
+-            if (i > 0) sb.append('|');
+-            sb.append(specs.get(i).signatureToken());
+-        }
+-        return sb.toString();
+-    }
+-
+-    private static List<ScanFilter> buildAndroidFilters(List<FilterSpec> specs) {
+-        List<ScanFilter> filters = new ArrayList<>(specs.size());
+-        for (FilterSpec spec : specs) {
+-            ScanFilter.Builder b = new ScanFilter.Builder();
+-            if (spec.serviceData) {
+-                String uuid = String.format(Locale.US,
+-                        "0000%04X-0000-1000-8000-00805F9B34FB", spec.id);
+-                b.setServiceData(ParcelUuid.fromString(uuid), spec.data, spec.mask);
+-            } else {
+-                b.setManufacturerData(spec.id, spec.data, spec.mask);
+-            }
+-            filters.add(b.build());
+-        }
+-        return filters;
+-    }
+-
+-    private void refreshActiveScan() {
+-        if (destroyed || !scanning || !canScanNow()) return;
+-        retryAttempts = 0;
+-        stopInternal(false);
+-        scheduleStartWithThrottle();
+     }
+ 
+-    void handleScanResult(ScanResult result) {
+-        if (destroyed || !scanning || !canScanNow()) return;
+-        retryAttempts = 0;
++    private void handleSlotScanResult(Slot slot, ScanResult result) {
++        if (destroyed || !slot.scanning || !canScanNow()) return;
++        slot.retryAttempts = 0;
+         ScanRecord record = result.getScanRecord();
+         if (record == null) return;
+         int rssi = result.getRssi();
+         int threshold = prefs.getRssiThreshold();
+         BleAdRecordWalker walker = BleAdRecordWalker.parse(record.getBytes());
+-        List<byte[]> appleBlocks = prefs.isAppleEnabled()
+-                ? walker.getManufacturerData(AppleAirPodsParser.MANUFACTURER_ID)
+-                : Collections.emptyList();
+         if (rssi < threshold) {
+-            logAppleBlocks(appleBlocks, rssi, threshold, null, "below_rssi");
++            logRateLimitedDiag(walker, rssi, threshold, null, "below_rssi");
+             return;
+         }
+         String bleName = walker.getLocalName() != null
+                 ? walker.getLocalName() : record.getDeviceName();
+         String addr = result.getDevice() != null ? result.getDevice().getAddress() : null;
+-        EarbudsState parsed = parseWalker(walker, bleName, addr, rssi,
++        // PASSIVE scan omits SCAN_RSP names: recover name for bonded Xiaomi MACs (0 Binder IPC).
++        if ((bleName == null || bleName.trim().isEmpty())
++                && addr != null && bondedNameLookup != null && prefs.isDomesticEnabled()
++                && hasXiaomiPayload(walker)) {
++            bleName = bondedNameLookup.lookupBondedNameByAddress(addr);
++        }
++        EarbudsState parsed = EarbudsFilterPlanner.parseWalker(walker, bleName, addr, rssi,
+                 prefs.isAppleEnabled(), prefs.isSamsungEnabled(),
+                 prefs.isGoogleEnabled(), prefs.isDomesticEnabled(), !gmsEnabledCached);
+-        if (!appleBlocks.isEmpty()) {
+-            logAppleBlocks(appleBlocks, rssi, threshold, parsed,
+-                    parsed != null ? "parsed" : "filtered");
+-        }
++        logRateLimitedDiag(walker, rssi, threshold, parsed, parsed != null ? "parsed" : "filtered");
+         if (parsed != null) listener.onEarbudsAdvertisement(parsed, addr);
+     }
+ 
+-    static EarbudsState parseWalker(BleAdRecordWalker walker, String bleName, String addr,
+-            int rssi, boolean appleEnabled, boolean samsungEnabled,
+-            boolean googleEnabled, boolean domesticEnabled, boolean includeFastPairDiscoverable) {
+-        if (appleEnabled) {
+-            EarbudsState apple = AppleAirPodsParser.parseAdvertisements(
+-                    walker.getManufacturerData(AppleAirPodsParser.MANUFACTURER_ID), rssi);
+-            if (apple != null) return apple;
++    private static boolean hasXiaomiPayload(BleAdRecordWalker w) {
++        return !w.getManufacturerData(DomesticEarbudsParser.XIAOMI_MANUFACTURER_ID).isEmpty()
++                || !w.getServiceData16(DomesticEarbudsParser.XIAOMI_FAST_CONNECT_UUID_16).isEmpty();
++    }
++
++    private void logRateLimitedDiag(
++            BleAdRecordWalker walker, int rssi, int threshold, EarbudsState parsed, String outcome) {
++        if (prefs.isAppleEnabled()) {
++            for (byte[] block : walker.getManufacturerData(AppleAirPodsParser.MANUFACTURER_ID)) {
++                int base = AppleAirPodsParser.findProximityTlvOffset(block);
++                if (base >= 0) {
++                    emitDiag("apple07", outcome, rssi, threshold,
++                            EarbudsFilterPlanner.formatHexPrefix(block, base, 9), parsed);
++                    return;
++                }
++            }
+         }
+-        if (samsungEnabled) {
+-            EarbudsState samsung = SamsungBudsParser.parseAdvertisements(
+-                    walker.getManufacturerData(SamsungBudsParser.MANUFACTURER_ID), bleName, rssi);
+-            if (samsung != null) return samsung;
++        if (prefs.isSamsungEnabled()) {
++            List<byte[]> sBlocks = walker.getManufacturerData(SamsungBudsParser.MANUFACTURER_ID);
++            if (!sBlocks.isEmpty()) {
++                emitDiag("samsung75", outcome, rssi, threshold,
++                        EarbudsFilterPlanner.formatSamsungSummary(sBlocks), parsed);
++                return;
++            }
+         }
+-        if (googleEnabled) {
+-            EarbudsState google = GoogleFastPairParser.parseAdvertisements(
+-                    walker.getServiceData16(GoogleFastPairParser.SERVICE_UUID_16),
+-                    bleName, addr, rssi, includeFastPairDiscoverable);
+-            if (google != null) return google;
++        if (prefs.isGoogleEnabled()) {
++            List<byte[]> gBlocks = walker.getServiceData16(GoogleFastPairParser.SERVICE_UUID_16);
++            if (!gBlocks.isEmpty()) {
++                emitDiag("gfps", outcome, rssi, threshold,
++                        EarbudsFilterPlanner.formatFastPairSummary(gBlocks.get(0)), parsed);
++                return;
++            }
+         }
+-        if (domesticEnabled) {
+-            EarbudsState state = DomesticEarbudsParser.parseXiaomiManufacturer(
+-                    walker.getManufacturerData(DomesticEarbudsParser.XIAOMI_MANUFACTURER_ID),
+-                    bleName, rssi);
+-            if (state != null) return state;
+-            state = DomesticEarbudsParser.parseXiaomiFastConnect(
+-                    walker.getServiceData16(DomesticEarbudsParser.XIAOMI_FAST_CONNECT_UUID_16),
+-                    bleName, rssi);
+-            if (state != null) return state;
+-            state = DomesticEarbudsParser.parseOppoOnePlusManufacturer(
+-                    DomesticEarbudsParser.OPPO_MANUFACTURER_ID,
+-                    walker.getManufacturerData(DomesticEarbudsParser.OPPO_MANUFACTURER_ID),
+-                    bleName, rssi);
+-            if (state != null) return state;
+-            return DomesticEarbudsParser.parseOppoOnePlusManufacturer(
+-                    DomesticEarbudsParser.ONEPLUS_MANUFACTURER_ID,
+-                    walker.getManufacturerData(DomesticEarbudsParser.ONEPLUS_MANUFACTURER_ID),
+-                    bleName, rssi);
++        if (prefs.isDomesticEnabled()) {
++            byte[] dom = firstDomesticPayload(walker);
++            if (dom != null) {
++                emitDiag("domestic", outcome, rssi, threshold,
++                        EarbudsFilterPlanner.formatHexPrefix(dom, 0, 6), parsed);
++            }
+         }
+-        return null;
+     }
+ 
+-    private void logAppleBlocks(
+-            List<byte[]> blocks, int rssi, int threshold, EarbudsState parsed, String outcome) {
+-        for (byte[] data : blocks) {
+-            int base = AppleAirPodsParser.findProximityTlvOffset(data);
+-            if (base < 0) continue;
+-            long now = SystemClock.elapsedRealtime();
+-            if (parsed != null) {
+-                if (now - lastParsedDiagElapsedMs < DIAG_LOG_INTERVAL_MS) return;
+-                lastParsedDiagElapsedMs = now;
+-            } else {
+-                if (now - lastFilteredDiagElapsedMs < DIAG_LOG_INTERVAL_MS) return;
+-                lastFilteredDiagElapsedMs = now;
+-            }
+-            int model = ((data[base + 3] & 0xFF) << 8) | (data[base + 4] & 0xFF);
+-            Log.i(TAG, String.format(Locale.US,
+-                    "apple07 outcome=%s model=0x%04X pre=0x%02X st=0x%02X lid=0x%02X "
+-                            + "rssi=%d thr=%d open=%s pair=%s",
+-                    outcome, model, data[base + 2] & 0xFF, data[base + 5] & 0xFF,
+-                    data[base + 8] & 0xFF, rssi, threshold,
+-                    parsed != null ? String.valueOf(parsed.lidOpen) : "n/a",
+-                    parsed != null ? String.valueOf(parsed.pairingMode) : "n/a"));
+-            return;
+-        }
++    private static byte[] firstDomesticPayload(BleAdRecordWalker w) {
++        List<byte[]> b = w.getServiceData16(DomesticEarbudsParser.XIAOMI_FAST_CONNECT_UUID_16);
++        if (!b.isEmpty()) return b.get(0);
++        b = w.getManufacturerData(DomesticEarbudsParser.XIAOMI_MANUFACTURER_ID);
++        if (!b.isEmpty()) return b.get(0);
++        b = w.getManufacturerData(DomesticEarbudsParser.OPPO_MANUFACTURER_ID);
++        if (!b.isEmpty()) return b.get(0);
++        b = w.getManufacturerData(DomesticEarbudsParser.ONEPLUS_MANUFACTURER_ID);
++        return b.isEmpty() ? null : b.get(0);
++    }
++
++    private void emitDiag(String eco, String outcome, int rssi, int threshold,
++            String payloadSummary, EarbudsState parsed) {
++        String key = eco + ":" + outcome;
++        long now = SystemClock.elapsedRealtime();
++        Long last = diagLogTimestamps.get(key);
++        if (last != null && (now - last) < DIAG_LOG_INTERVAL_MS) return;
++        diagLogTimestamps.put(key, now);
++        Log.i(TAG, String.format(Locale.US,
++                "%s outcome=%s rssi=%d thr=%d open=%s pair=%s hex=%s",
++                eco, outcome, rssi, threshold,
++                parsed != null ? String.valueOf(parsed.lidOpen) : "n/a",
++                parsed != null ? String.valueOf(parsed.pairingMode) : "n/a",
++                payloadSummary));
+     }
+ 
+     static boolean isGmsEnabled(Context context) {
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsBondResolver.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsBondResolver.java
+index 113ef81..41e3beb 100644
+--- a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsBondResolver.java
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsBondResolver.java
+@@ -24,14 +24,14 @@ import org.lineageos.sagit.earbuds.EarbudsConnectionMatcher.BondedDeviceInfo;
+  * custom aliases, tracks live A2DP/HFP connections, caches per-MAC HFP battery, enforces CAPod
+  * #603 / cross-model conflict guards, and performs direct privileged {@code BluetoothDevice.connect()}.
+  */
+-final class EarbudsBondResolver {
++final class EarbudsBondResolver implements EarbudsBleScanner.BondedNameLookup {
+     private static final String TAG = "SagitEarbudsBond";
+     static final long BONDED_CACHE_TTL_MS = 3_000L;
+ 
+     private final Context context;
+     private final BluetoothAdapter bluetoothAdapter;
+     private final Set<String> connectedA2dp = new HashSet<>(), connectedHfp = new HashSet<>();
+-    private final Map<String, Integer> hfpBatteryCache = new HashMap<>();
++    private final Map<String, AppleAapPacketParser.BatterySnapshot> batteryCache = new HashMap<>();
+     private List<BondedDeviceInfo> cachedBonded;
+     private long cachedBondedAtMs;
+     private BluetoothProfile a2dpProxy, hfpProxy;
+@@ -85,19 +85,26 @@ final class EarbudsBondResolver {
+         if (norm == null) return;
+         Set<String> target = (profile == BluetoothProfile.A2DP) ? connectedA2dp : connectedHfp;
+         if (state == BluetoothProfile.STATE_CONNECTED) target.add(norm);
+-        else if (state == BluetoothProfile.STATE_DISCONNECTED) target.remove(norm);
++        else if (state == BluetoothProfile.STATE_DISCONNECTED) {
++            target.remove(norm);
++            if (!isProfileConnected(norm)) batteryCache.remove(norm);
++        }
+         invalidateBondedCache();
+     }
+ 
+     synchronized void onAclDisconnected(String address) {
+         String norm = EarbudsState.normalizeAddress(address);
+         if (norm == null) return;
+-        connectedA2dp.remove(norm); connectedHfp.remove(norm); hfpBatteryCache.remove(norm);
++        connectedA2dp.remove(norm); connectedHfp.remove(norm); batteryCache.remove(norm);
+         invalidateBondedCache();
+     }
+ 
++    synchronized void onUnbonded(String address) {
++        onAclDisconnected(address);
++    }
++
+     synchronized void onBluetoothOff() {
+-        connectedA2dp.clear(); connectedHfp.clear(); hfpBatteryCache.clear();
++        connectedA2dp.clear(); connectedHfp.clear(); batteryCache.clear();
+         invalidateBondedCache();
+     }
+ 
+@@ -109,13 +116,59 @@ final class EarbudsBondResolver {
+     synchronized void cacheBattery(String address, int level) {
+         String norm = EarbudsState.normalizeAddress(address);
+         int sanitized = EarbudsState.sanitizeBattery(level);
+-        if (norm != null && sanitized >= 0) hfpBatteryCache.put(norm, sanitized);
++        if (norm == null || sanitized < 0) return;
++        AppleAapPacketParser.BatterySnapshot delta = new AppleAapPacketParser.BatterySnapshot(
++                EarbudsState.BATTERY_UNKNOWN, EarbudsState.BATTERY_UNKNOWN,
++                EarbudsState.BATTERY_UNKNOWN, sanitized, false, false, false, false, false);
++        AppleAapPacketParser.BatterySnapshot prev = batteryCache.get(norm);
++        batteryCache.put(norm, prev != null ? prev.mergeWith(delta) : delta);
++    }
++
++    synchronized void cacheDetailedBattery(
++            String address, AppleAapPacketParser.BatterySnapshot snapshot) {
++        String norm = EarbudsState.normalizeAddress(address);
++        if (norm == null || snapshot == null || !snapshot.hasAny()) return;
++        AppleAapPacketParser.BatterySnapshot prev = batteryCache.get(norm);
++        batteryCache.put(norm, prev != null ? prev.mergeWith(snapshot) : snapshot);
+     }
+ 
+     synchronized int getCachedBattery(String address) {
+         String norm = EarbudsState.normalizeAddress(address);
+-        Integer cached = norm != null ? hfpBatteryCache.get(norm) : null;
+-        return cached != null ? cached : EarbudsState.BATTERY_UNKNOWN;
++        AppleAapPacketParser.BatterySnapshot cached = norm != null ? batteryCache.get(norm) : null;
++        return cached != null ? cached.singleBattery : EarbudsState.BATTERY_UNKNOWN;
++    }
++
++    synchronized EarbudsState applyCachedBattery(EarbudsState state) {
++        if (state == null || state.bondedAddress == null) return state;
++        AppleAapPacketParser.BatterySnapshot snap = batteryCache.get(state.bondedAddress);
++        if (snap == null || !snap.hasAny()) return state;
++        int single = (snap.singleBattery >= 0 && (state.singleBattery < 0 || snap.singleFromAap))
++                ? snap.singleBattery : EarbudsState.BATTERY_UNKNOWN;
++        boolean singleChg = single >= 0 && snap.singleCharging;
++        EarbudsState overlay = new EarbudsState(
++                state.ecosystem, EarbudsState.Source.BLUETOOTH_CONNECTION, state.formFactor,
++                state.deviceKey, state.modelName,
++                snap.leftBattery, snap.rightBattery, snap.caseBattery, single,
++                snap.leftCharging, snap.rightCharging, snap.caseCharging, singleChg,
++                state.lidOpen, state.lidCounter, state.rssi,
++                false, state.bondedAddress, state.profileConnected);
++        return state.mergeWith(overlay);
++    }
++
++    @Override
++    public String lookupBondedNameByAddress(String address) {
++        String norm = EarbudsState.normalizeAddress(address);
++        if (norm == null) return null;
++        for (BondedDeviceInfo info : getBondedSnapshot()) {
++            if (norm.equals(info.address)) {
++                if (!info.remoteName.isEmpty()
++                        && DomesticEarbudsParser.isDomesticEarbudsName(info.remoteName)) {
++                    return info.remoteName;
++                }
++                return !info.name.isEmpty() ? info.name : info.remoteName;
++            }
++        }
++        return null;
+     }
+ 
+     List<BondedDeviceInfo> getBondedSnapshot() {
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsFilterPlanner.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsFilterPlanner.java
+new file mode 100644
+index 0000000..78699f7
+--- /dev/null
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsFilterPlanner.java
+@@ -0,0 +1,219 @@
++// SPDX-License-Identifier: Apache-2.0
++package org.lineageos.sagit.earbuds;
++
++import android.bluetooth.le.ScanFilter;
++import android.os.ParcelUuid;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++import java.util.Locale;
++
++/**
++ * Pure dual-callback WCN3990 APCF hardware filter planner and AD-record dispatcher.
++ * Splits hardware filters cleanly between:
++ * - Callback A ({@code SCAN_TYPE_PASSIVE}, up to 4 slots or 5 when Samsung is disabled):
++ *   Apple {@code 0x004C:{0x07}}, Fast Pair {@code 0xFE2C}, Xiaomi {@code 0xFD2D}/{@code 0x038F},
++ *   and freed-slot OPPO {@code 0x079A} / OnePlus {@code 0x072F}.
++ * - Callback B ({@code SCAN_TYPE_ACTIVE}, 1 slot when Samsung is enabled):
++ *   Samsung {@code 0x0075} empty data/mask so WCN3990 APCF delivers both ADV_IND and SCAN_RSP.
++ * Guarantees {@code passiveSpecs.size() + activeSpecs.size() <= 5} across all 16 combinations.
++ */
++final class EarbudsFilterPlanner {
++    static final int MAX_TOTAL_HARDWARE_FILTERS = 5;
++    static final int MAX_DIAG_HEX_BYTES = 10;
++
++    static final class FilterSpec {
++        final boolean serviceData;
++        final int id;
++        final byte[] data;
++        final byte[] mask;
++
++        FilterSpec(boolean serviceData, int id, byte[] data, byte[] mask) {
++            this.serviceData = serviceData;
++            this.id = id;
++            this.data = data;
++            this.mask = mask;
++        }
++
++        String signatureToken() {
++            return (serviceData ? "S:" : "M:") + Integer.toHexString(id) + ":" + data.length
++                    + (data.length > 0 ? ":" + (data[0] & 0xFF) : "");
++        }
++    }
++
++    static final class DualFilterPlan {
++        final List<FilterSpec> passiveSpecs;
++        final List<FilterSpec> activeSpecs;
++
++        DualFilterPlan(List<FilterSpec> passiveSpecs, List<FilterSpec> activeSpecs) {
++            this.passiveSpecs = Collections.unmodifiableList(passiveSpecs);
++            this.activeSpecs = Collections.unmodifiableList(activeSpecs);
++        }
++
++        int totalCount() {
++            return passiveSpecs.size() + activeSpecs.size();
++        }
++    }
++
++    private EarbudsFilterPlanner() {}
++
++    /** Plans dual-callback APCF filters totaling strictly <= 5 across all 16 ecosystem states. */
++    static DualFilterPlan planDualHardwareFilters(
++            boolean apple, boolean samsung, boolean google, boolean domestic) {
++        byte[] mask1 = new byte[] { (byte) 0xFF };
++        byte[] empty = new byte[0];
++
++        List<FilterSpec> active = new ArrayList<>(1);
++        if (samsung) {
++            // Empty data/mask matches both ADV_IND (42 09...) and SCAN_RSP (00 C3...) in WCN3990
++            // APCF so Android 17 LeScanningReassembler delivers reassembled ADV_IND + SCAN_RSP.
++            active.add(new FilterSpec(false, SamsungBudsParser.MANUFACTURER_ID, empty, empty));
++        }
++
++        int passiveBudget = MAX_TOTAL_HARDWARE_FILTERS - active.size();
++        List<FilterSpec> passive = new ArrayList<>(passiveBudget);
++        if (apple && passive.size() < passiveBudget) {
++            passive.add(new FilterSpec(false, AppleAirPodsParser.MANUFACTURER_ID,
++                    new byte[] { AppleAirPodsParser.CONTINUITY_TYPE_PROXIMITY_PAIRING }, mask1));
++        }
++        if (google && passive.size() < passiveBudget) {
++            passive.add(new FilterSpec(true, GoogleFastPairParser.SERVICE_UUID_16, empty, empty));
++        }
++        if (domestic) {
++            if (passive.size() < passiveBudget) {
++                passive.add(new FilterSpec(
++                        true, DomesticEarbudsParser.XIAOMI_FAST_CONNECT_UUID_16, empty, empty));
++            }
++            if (passive.size() < passiveBudget) {
++                passive.add(new FilterSpec(
++                        false, DomesticEarbudsParser.XIAOMI_MANUFACTURER_ID, empty, empty));
++            }
++            if (passive.size() < passiveBudget) {
++                passive.add(new FilterSpec(
++                        false, DomesticEarbudsParser.OPPO_MANUFACTURER_ID, empty, empty));
++            }
++            if (passive.size() < passiveBudget) {
++                passive.add(new FilterSpec(
++                        false, DomesticEarbudsParser.ONEPLUS_MANUFACTURER_ID, empty, empty));
++            }
++        }
++        return new DualFilterPlan(passive, active);
++    }
++
++    static String buildFilterSignature(List<FilterSpec> specs) {
++        StringBuilder sb = new StringBuilder();
++        for (int i = 0; i < specs.size(); i++) {
++            if (i > 0) sb.append('|');
++            sb.append(specs.get(i).signatureToken());
++        }
++        return sb.toString();
++    }
++
++    static List<ScanFilter> buildAndroidFilters(List<FilterSpec> specs) {
++        List<ScanFilter> filters = new ArrayList<>(specs.size());
++        for (FilterSpec spec : specs) {
++            ScanFilter.Builder b = new ScanFilter.Builder();
++            if (spec.serviceData) {
++                String uuid = String.format(Locale.US,
++                        "0000%04X-0000-1000-8000-00805F9B34FB", spec.id);
++                b.setServiceData(ParcelUuid.fromString(uuid), spec.data, spec.mask);
++            } else {
++                b.setManufacturerData(spec.id, spec.data, spec.mask);
++            }
++            filters.add(b.build());
++        }
++        return filters;
++    }
++
++    /** Pure AD-walker dispatch shared between runtime scanner and host integration tests. */
++    static EarbudsState parseWalker(BleAdRecordWalker walker, String bleName, String addr,
++            int rssi, boolean appleEnabled, boolean samsungEnabled,
++            boolean googleEnabled, boolean domesticEnabled, boolean includeFastPairDiscoverable) {
++        if (appleEnabled) {
++            EarbudsState apple = AppleAirPodsParser.parseAdvertisements(
++                    walker.getManufacturerData(AppleAirPodsParser.MANUFACTURER_ID), rssi);
++            if (apple != null) return apple;
++        }
++        if (samsungEnabled) {
++            EarbudsState samsung = SamsungBudsParser.parseAdvertisements(
++                    walker.getManufacturerData(SamsungBudsParser.MANUFACTURER_ID), bleName, rssi);
++            if (samsung != null) return samsung;
++        }
++        if (googleEnabled) {
++            EarbudsState google = GoogleFastPairParser.parseAdvertisements(
++                    walker.getServiceData16(GoogleFastPairParser.SERVICE_UUID_16),
++                    bleName, addr, rssi, includeFastPairDiscoverable);
++            if (google != null) return google;
++        }
++        if (domesticEnabled) {
++            EarbudsState state = DomesticEarbudsParser.parseXiaomiManufacturer(
++                    walker.getManufacturerData(DomesticEarbudsParser.XIAOMI_MANUFACTURER_ID),
++                    bleName, rssi);
++            if (state != null) return state;
++            state = DomesticEarbudsParser.parseXiaomiFastConnect(
++                    walker.getServiceData16(DomesticEarbudsParser.XIAOMI_FAST_CONNECT_UUID_16),
++                    bleName, rssi);
++            if (state != null) return state;
++            state = DomesticEarbudsParser.parseOppoOnePlusManufacturer(
++                    DomesticEarbudsParser.OPPO_MANUFACTURER_ID,
++                    walker.getManufacturerData(DomesticEarbudsParser.OPPO_MANUFACTURER_ID),
++                    bleName, rssi);
++            if (state != null) return state;
++            return DomesticEarbudsParser.parseOppoOnePlusManufacturer(
++                    DomesticEarbudsParser.ONEPLUS_MANUFACTURER_ID,
++                    walker.getManufacturerData(DomesticEarbudsParser.ONEPLUS_MANUFACTURER_ID),
++                    bleName, rssi);
++        }
++        return null;
++    }
++
++    /** Formats at most {@code maxBytes} payload bytes in uppercase hex (redacting tails/MACs). */
++    static String formatHexPrefix(byte[] data, int offset, int maxBytes) {
++        if (data == null || offset < 0 || offset >= data.length || maxBytes <= 0) return "";
++        int count = Math.min(Math.min(maxBytes, MAX_DIAG_HEX_BYTES), data.length - offset);
++        StringBuilder sb = new StringBuilder(count * 2);
++        for (int i = 0; i < count; i++) {
++            int v = data[offset + i] & 0xFF;
++            sb.append(Character.forDigit((v >>> 4) & 0x0F, 16));
++            sb.append(Character.forDigit(v & 0x0F, 16));
++        }
++        return sb.toString().toUpperCase(Locale.ROOT);
++    }
++
++    /** Redacts Fast Pair Account Key Filter bytes, keeping only flags byte + LTV header bytes. */
++    static String formatFastPairSummary(byte[] data) {
++        if (data == null || data.length == 0) return "";
++        if (data.length == 3) return "disc=" + formatHexPrefix(data, 0, 3);
++        StringBuilder sb = new StringBuilder();
++        sb.append(String.format(Locale.US, "len=%d b0=%02X ltv=", data.length, data[0] & 0xFF));
++        int pos = 1;
++        int shown = 0;
++        while (pos < data.length && shown < 4) {
++            int hdr = data[pos++] & 0xFF;
++            int len = (hdr >>> 4) & 0x0F;
++            if (shown > 0) sb.append(',');
++            sb.append(String.format(Locale.US, "%02X", hdr));
++            shown++;
++            if (pos + len > data.length) break;
++            pos += len;
++        }
++        return sb.toString();
++    }
++
++    /** Summarizes Samsung 0x0075 blocks with reassembly block count while redacting device hashes. */
++    static String formatSamsungSummary(List<byte[]> blocks) {
++        if (blocks == null || blocks.isEmpty()) return "";
++        byte[] adv = null;
++        for (byte[] b : blocks) {
++            if (b != null && b.length >= 2 && b[0] == 0x42 && b[1] == 0x09) {
++                adv = b;
++                break;
++            }
++        }
++        String prefix = adv != null
++                ? formatHexPrefix(adv, 0, 10)
++                : formatHexPrefix(blocks.get(0), 0, 2);
++        return "blks=" + blocks.size() + " " + prefix;
++    }
++}
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsMonitorService.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsMonitorService.java
+index c4105b7..abdd522 100644
+--- a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsMonitorService.java
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsMonitorService.java
+@@ -18,46 +18,50 @@ import android.content.Context;
+ import android.content.Intent;
+ import android.content.IntentFilter;
+ import android.content.pm.ServiceInfo;
++import android.os.Handler;
+ import android.os.IBinder;
++import android.os.Looper;
+ import android.os.PowerManager;
+ import android.os.SystemClock;
+ import android.util.Log;
+ 
+ /**
+- * Zero-standby-drain foreground service ({@code specialUse}) coordinating unlocked-screen BLE
+- * proximity scanning, bonded A2DP/HFP connection popups, HFP battery caching, session-based
+- * debounce, and the single active system overlay card.
++ * Zero-standby-drain foreground service ({@code specialUse}) coordinating unlocked-screen dual-mode
++ * BLE proximity scanning, bonded A2DP/HFP connection popups, short-lived Apple AAP L2CAP battery
++ * queries with 450ms pre-show grace wait, session-based debounce, and the single active overlay.
+  */
+ public final class EarbudsMonitorService extends Service
+         implements EarbudsBleScanner.Listener, EarbudsPopupOverlay.ActionListener {
+     private static final String TAG = "SagitEarbudsMonitor";
+     private static final String CHANNEL_ID = "sagit_earbuds_monitor";
+     private static final int NOTIFICATION_ID = 4201;
+-
++    static final long AAP_PRE_SHOW_GRACE_MS = 450L;
+     public static final String ACTION_SYNC = "org.lineageos.sagit.earbuds.ACTION_SYNC";
+ 
+     private static volatile boolean running;
+ 
+     private final PopupDebounceTracker debounceTracker = new PopupDebounceTracker();
+-
++    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+     private EarbudsPrefs prefs;
+     private EarbudsPopupOverlay overlay;
+     private PowerManager powerManager;
+     private KeyguardManager keyguardManager;
+     private EarbudsBondResolver bondResolver;
+     private EarbudsBleScanner bleScanner;
+-    private boolean receiverRegistered;
+-    private boolean serviceDestroyed;
++    private AppleAapBatteryClient aapClient;
++    private String pendingGraceAddress;
++    private EarbudsState pendingGraceState;
++    private Runnable pendingGraceRunnable;
++    private boolean receiverRegistered, serviceDestroyed;
+ 
+     private final BroadcastReceiver systemReceiver = new BroadcastReceiver() {
+         @Override
+         public void onReceive(Context context, Intent intent) {
+-            if (serviceDestroyed || intent == null || intent.getAction() == null) {
+-                return;
+-            }
++            if (serviceDestroyed || intent == null || intent.getAction() == null) return;
+             String action = intent.getAction();
+             switch (action) {
+                 case Intent.ACTION_SCREEN_OFF:
++                    cancelAllPendingGrace();
+                     bleScanner.stop();
+                     dismissActiveIfNotPreview();
+                     break;
+@@ -81,37 +85,29 @@ public final class EarbudsMonitorService extends Service
+                     handleBatteryChanged(intent);
+                     break;
+                 case BluetoothDevice.ACTION_BOND_STATE_CHANGED:
++                    handleBondStateChanged(intent);
++                    break;
+                 case BluetoothDevice.ACTION_ALIAS_CHANGED:
+                     if (bondResolver != null) bondResolver.invalidateBondedCache();
+                     break;
+-                default:
+-                    break;
++                default: break;
+             }
+         }
+     };
+ 
+-    public static boolean isRunning() {
+-        return running;
+-    }
++    public static boolean isRunning() { return running; }
+ 
+     public static void startOrSync(Context context) {
+         EarbudsPrefs prefs = new EarbudsPrefs(context);
+         Intent intent = new Intent(context, EarbudsMonitorService.class).setAction(ACTION_SYNC);
+-        if (!prefs.isMasterEnabled()) {
+-            context.stopService(intent);
+-            return;
+-        }
+-        try {
+-            context.startForegroundService(intent);
+-        } catch (IllegalStateException | SecurityException e) {
++        if (!prefs.isMasterEnabled()) { context.stopService(intent); return; }
++        try { context.startForegroundService(intent); }
++        catch (IllegalStateException | SecurityException e) {
+             Log.w(TAG, "Unable to start EarbudsMonitorService", e);
+         }
+     }
+ 
+-    @Override
+-    public IBinder onBind(Intent intent) {
+-        return null;
+-    }
++    @Override public IBinder onBind(Intent intent) { return null; }
+ 
+     @Override
+     public void onCreate() {
+@@ -127,18 +123,20 @@ public final class EarbudsMonitorService extends Service
+         BluetoothAdapter adapter = btMgr != null ? btMgr.getAdapter() : null;
+         bondResolver = new EarbudsBondResolver(this, adapter);
+         bleScanner = new EarbudsBleScanner(
+-                this, prefs, powerManager, keyguardManager, adapter, this);
++                this, prefs, powerManager, keyguardManager, adapter, this, bondResolver);
++        aapClient = new AppleAapBatteryClient();
+         registerSystemReceiver();
+     }
+ 
+     @Override
+     public int onStartCommand(Intent intent, int flags, int startId) {
+-        startForeground(
+-                NOTIFICATION_ID,
++        startForeground(NOTIFICATION_ID,
+                 buildNotification(bleScanner != null && bleScanner.isScanning()),
+                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+         if (!prefs.isMasterEnabled()) {
+             serviceDestroyed = true;
++            cancelAllPendingGrace();
++            if (aapClient != null) aapClient.cancelAll();
+             bleScanner.stop();
+             dismissActiveIfNotPreview();
+             stopForeground(STOP_FOREGROUND_REMOVE);
+@@ -156,24 +154,15 @@ public final class EarbudsMonitorService extends Service
+     public void onDestroy() {
+         serviceDestroyed = true;
+         running = false;
+-        if (bleScanner != null) {
+-            bleScanner.destroy();
+-        }
+-        if (bondResolver != null) {
+-            bondResolver.close();
+-        }
++        cancelAllPendingGrace();
++        if (bleScanner != null) bleScanner.destroy();
++        if (aapClient != null) aapClient.destroy();
++        if (bondResolver != null) bondResolver.close();
+         if (receiverRegistered) {
+-            try {
+-                unregisterReceiver(systemReceiver);
+-            } catch (IllegalArgumentException ignored) {
+-                // Receiver already unregistered.
+-            }
++            try { unregisterReceiver(systemReceiver); } catch (IllegalArgumentException ignored) {}
+             receiverRegistered = false;
+         }
+-        if (overlay != null) {
+-            overlay.setActionListener(null);
+-            dismissActiveIfNotPreview();
+-        }
++        if (overlay != null) { overlay.setActionListener(null); dismissActiveIfNotPreview(); }
+         cancelNotification();
+         super.onDestroy();
+     }
+@@ -181,22 +170,16 @@ public final class EarbudsMonitorService extends Service
+     @Override
+     public void onEarbudsAdvertisement(EarbudsState rawState, String bleAddress) {
+         if (serviceDestroyed || rawState == null || !prefs.isMasterEnabled()
+-                || !isScreenReadyForUi() || !prefs.isEcosystemEnabled(rawState.ecosystem)) {
+-            return;
+-        }
++                || !isScreenReadyForUi() || !prefs.isEcosystemEnabled(rawState.ecosystem)) return;
+         EarbudsState resolved = bondResolver.resolveBle(rawState, bleAddress);
+         boolean sameDevice = overlay.isShowingDevice(resolved.deviceKey);
+-        if (bondResolver.shouldSuppressBleForActive(resolved, sameDevice)) {
+-            return;
+-        }
++        if (bondResolver.shouldSuppressBleForActive(resolved, sameDevice)) return;
+         dispatchState(resolved, false, bleAddress);
+     }
+ 
+     @Override
+     public void onScanningChanged(boolean scanning) {
+-        if (serviceDestroyed || !prefs.isMasterEnabled()) {
+-            return;
+-        }
++        if (serviceDestroyed || !prefs.isMasterEnabled()) return;
+         NotificationManager nm = getSystemService(NotificationManager.class);
+         if (nm != null && EarbudsUiHelper.hasPostNotifications(this)) {
+             nm.notify(NOTIFICATION_ID, buildNotification(scanning));
+@@ -214,9 +197,7 @@ public final class EarbudsMonitorService extends Service
+     }
+ 
+     private void registerSystemReceiver() {
+-        if (receiverRegistered) {
+-            return;
+-        }
++        if (receiverRegistered) return;
+         IntentFilter filter = new IntentFilter();
+         filter.addAction(Intent.ACTION_SCREEN_ON);
+         filter.addAction(Intent.ACTION_SCREEN_OFF);
+@@ -233,8 +214,7 @@ public final class EarbudsMonitorService extends Service
+     }
+ 
+     private boolean isScreenReadyForUi() {
+-        return powerManager != null
+-                && powerManager.isInteractive()
++        return powerManager != null && powerManager.isInteractive()
+                 && (keyguardManager == null || !keyguardManager.isKeyguardLocked());
+     }
+ 
+@@ -243,6 +223,8 @@ public final class EarbudsMonitorService extends Service
+             bondResolver.startProfileProxies();
+             bleScanner.scheduleRefresh();
+         } else {
++            cancelAllPendingGrace();
++            if (aapClient != null) aapClient.cancelAll();
+             bleScanner.stop();
+             bondResolver.onBluetoothOff();
+             debounceTracker.reset();
+@@ -250,20 +232,31 @@ public final class EarbudsMonitorService extends Service
+         }
+     }
+ 
++    private void handleBondStateChanged(Intent intent) {
++        if (bondResolver == null) return;
++        bondResolver.invalidateBondedCache();
++        if (intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
++                == BluetoothDevice.BOND_NONE) {
++            String addr = safeAddress(intent.getParcelableExtra(
++                    BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class));
++            if (addr != null) {
++                cancelPendingGrace(addr);
++                if (aapClient != null) aapClient.cancelDevice(addr);
++                bondResolver.onUnbonded(addr);
++            }
++        }
++    }
++
+     private void handleProfileStateChange(String action, Intent intent) {
+         BluetoothDevice dev = intent.getParcelableExtra(
+                 BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class);
+-        if (dev == null || !EarbudsUiHelper.hasBluetoothConnect(this)) {
+-            return;
+-        }
++        if (dev == null || !EarbudsUiHelper.hasBluetoothConnect(this)) return;
+         int profile = BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED.equals(action)
+                 ? BluetoothProfile.A2DP : BluetoothProfile.HEADSET;
+         int profState = intent.getIntExtra(
+                 BluetoothProfile.EXTRA_STATE, BluetoothProfile.STATE_DISCONNECTED);
+         String addr = safeAddress(dev);
+-        if (addr != null) {
+-            bondResolver.onProfileConnectionStateChanged(addr, profile, profState);
+-        }
++        if (addr != null) bondResolver.onProfileConnectionStateChanged(addr, profile, profState);
+         if (profState == BluetoothProfile.STATE_CONNECTED) {
+             handleConnectedDevice(dev, false);
+         } else if (profState == BluetoothProfile.STATE_DISCONNECTED
+@@ -275,6 +268,8 @@ public final class EarbudsMonitorService extends Service
+     private void handleAclDisconnected(BluetoothDevice dev) {
+         String addr = safeAddress(dev);
+         if (addr != null) {
++            cancelPendingGrace(addr);
++            if (aapClient != null) aapClient.cancelDevice(addr);
+             bondResolver.onAclDisconnected(addr);
+             handleDisconnectedAddress(addr);
+         }
+@@ -283,64 +278,106 @@ public final class EarbudsMonitorService extends Service
+     private void handleBatteryChanged(Intent intent) {
+         BluetoothDevice dev = intent.getParcelableExtra(
+                 BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class);
+-        if (dev == null || !EarbudsUiHelper.hasBluetoothConnect(this)) {
+-            return;
+-        }
++        if (dev == null || !EarbudsUiHelper.hasBluetoothConnect(this)) return;
+         String addr = safeAddress(dev);
+         int level = intent.getIntExtra(
+                 BluetoothDevice.EXTRA_BATTERY_LEVEL, EarbudsState.BATTERY_UNKNOWN);
+         if (level < 0) {
+-            try {
+-                level = dev.getBatteryLevel();
+-            } catch (RuntimeException ignored) {
+-                level = EarbudsState.BATTERY_UNKNOWN;
+-            }
+-        }
+-        if (addr != null && level >= 0) {
+-            bondResolver.cacheBattery(addr, level);
++            try { level = dev.getBatteryLevel(); }
++            catch (RuntimeException ignored) { level = EarbudsState.BATTERY_UNKNOWN; }
+         }
++        if (addr != null && level >= 0) bondResolver.cacheBattery(addr, level);
+         handleConnectedDevice(dev, true);
+     }
+ 
+     private void handleConnectedDevice(BluetoothDevice device, boolean batteryUpdateOnly) {
+         if (serviceDestroyed || device == null || !prefs.isMasterEnabled()
+-                || !EarbudsUiHelper.hasBluetoothConnect(this) || !isScreenReadyForUi()) {
+-            return;
+-        }
+-        try {
+-            if (device.getBondState() != BluetoothDevice.BOND_BONDED) {
+-                return;
++                || !isScreenReadyForUi() || !EarbudsUiHelper.hasBluetoothConnect(this)) return;
++        try { if (device.getBondState() != BluetoothDevice.BOND_BONDED) return; }
++        catch (RuntimeException e) { return; }
++        String addr = safeAddress(device);
++        int cached = addr != null ? bondResolver.getCachedBattery(addr) : EarbudsState.BATTERY_UNKNOWN;
++        EarbudsState state = EarbudsConnectionMatcher.fromConnectedDevice(device, cached);
++        if (state == null || !prefs.isEcosystemEnabled(state.ecosystem)) return;
++        state = bondResolver.applyCachedBattery(state);
++
++        boolean aapStarted = !batteryUpdateOnly
++                && state.ecosystem == EarbudsState.Ecosystem.APPLE
++                && aapClient != null
++                && aapClient.queryIfEligible(device, state.formFactor, this::onAapBatteryReceived);
++
++        // 450ms pre-show grace wait on cold Apple BT connect with no battery yet so the card
++        // opens populated with 1% AAP telemetry instead of flashing "battery unavailable".
++        if (!batteryUpdateOnly && state.ecosystem == EarbudsState.Ecosystem.APPLE
++                && !state.hasAnyBattery() && addr != null
++                && !overlay.isShowingDevice(state.deviceKey)
++                && !overlay.isShowingEcosystem(state.ecosystem)) {
++            if (addr.equals(pendingGraceAddress)) return;
++            if (aapStarted) { schedulePendingGrace(addr, state); return; }
++        }
++        dispatchState(state, batteryUpdateOnly, null);
++    }
++
++    private void schedulePendingGrace(String addr, EarbudsState state) {
++        cancelAllPendingGrace();
++        pendingGraceAddress = addr;
++        pendingGraceState = state;
++        pendingGraceRunnable = () -> {
++            EarbudsState fallback = pendingGraceState;
++            pendingGraceAddress = null; pendingGraceState = null; pendingGraceRunnable = null;
++            if (!serviceDestroyed && fallback != null && prefs.isMasterEnabled()
++                    && isScreenReadyForUi() && prefs.isEcosystemEnabled(fallback.ecosystem)) {
++                dispatchState(bondResolver.applyCachedBattery(fallback), false, null);
+             }
+-        } catch (RuntimeException e) {
++        };
++        mainHandler.postDelayed(pendingGraceRunnable, AAP_PRE_SHOW_GRACE_MS);
++    }
++
++    private void onAapBatteryReceived(String addr, AppleAapPacketParser.BatterySnapshot snap) {
++        if (serviceDestroyed || addr == null || snap == null || !snap.hasAny()) return;
++        bondResolver.cacheDetailedBattery(addr, snap);
++        if (!prefs.isMasterEnabled() || !isScreenReadyForUi()) return;
++        if (addr.equals(pendingGraceAddress) && pendingGraceState != null) {
++            EarbudsState enriched = bondResolver.applyCachedBattery(pendingGraceState);
++            cancelAllPendingGrace();
++            if (prefs.isEcosystemEnabled(enriched.ecosystem)) dispatchState(enriched, false, null);
+             return;
+         }
+-        String addr = safeAddress(device);
+-        int cachedBattery = addr != null
+-                ? bondResolver.getCachedBattery(addr) : EarbudsState.BATTERY_UNKNOWN;
+-        EarbudsState state = EarbudsConnectionMatcher.fromConnectedDevice(device, cachedBattery);
+-        if (state != null && prefs.isEcosystemEnabled(state.ecosystem)) {
+-            dispatchState(state, batteryUpdateOnly, null);
++        String bondKey = EarbudsBondResolver.canonicalKey(addr);
++        EarbudsState current = overlay.getCurrentState();
++        if (current != null && overlay.isShowingDevice(bondKey)) {
++            EarbudsState enriched = bondResolver.applyCachedBattery(current);
++            // Bypass 5% threshold for exact 1% AAP telemetry (e.g. 90% BLE -> 87% AAP).
++            if (!enriched.sameBatteryDisplay(current)) {
++                overlay.showOrUpdate(enriched);
++                debounceTracker.syncDisplayedState(enriched);
++            }
+         }
+     }
+ 
++    private void cancelPendingGrace(String addr) {
++        if (addr != null && addr.equals(pendingGraceAddress)) cancelAllPendingGrace();
++    }
++
++    private void cancelAllPendingGrace() {
++        if (pendingGraceRunnable != null) mainHandler.removeCallbacks(pendingGraceRunnable);
++        pendingGraceAddress = null; pendingGraceState = null; pendingGraceRunnable = null;
++    }
++
+     private void handleDisconnectedAddress(String addr) {
+-        if (addr == null || addr.isEmpty()) {
+-            return;
+-        }
++        if (addr == null || addr.isEmpty()) return;
++        cancelPendingGrace(addr);
++        if (aapClient != null) aapClient.cancelDevice(addr);
+         String bondKey = EarbudsBondResolver.canonicalKey(addr);
+         debounceTracker.onDisconnected(bondKey);
+-        if (overlay.isShowingDevice(bondKey)) {
+-            overlay.dismiss();
+-        }
++        if (overlay.isShowingDevice(bondKey)) overlay.dismiss();
+     }
+ 
+     private void dispatchState(EarbudsState state, boolean batteryUpdateOnly, String bleAddress) {
+         EarbudsState current = overlay.getCurrentState();
+         if (batteryUpdateOnly) {
+-            boolean canMergeEco = current != null
+-                    && current.source != EarbudsState.Source.PREVIEW
+-                    && current.bondedAddress == null
+-                    && overlay.isShowingEcosystem(state.ecosystem);
++            boolean canMergeEco = current != null && current.source != EarbudsState.Source.PREVIEW
++                    && current.bondedAddress == null && overlay.isShowingEcosystem(state.ecosystem);
+             if (current != null && (overlay.isShowingDevice(state.deviceKey) || canMergeEco)) {
+                 EarbudsState merged = current.mergeWith(state);
+                 if (merged.isSignificantBatteryChange(current)) {
+@@ -377,41 +414,28 @@ public final class EarbudsMonitorService extends Service
+     }
+ 
+     private void dismissIfEcosystemDisabled() {
+-        if (overlay == null) {
+-            return;
+-        }
++        if (overlay == null) return;
+         EarbudsState current = overlay.getCurrentState();
+-        if (current != null
+-                && current.source != EarbudsState.Source.PREVIEW
+-                && !prefs.isEcosystemEnabled(current.ecosystem)) {
+-            overlay.dismiss();
+-        }
++        if (current != null && current.source != EarbudsState.Source.PREVIEW
++                && !prefs.isEcosystemEnabled(current.ecosystem)) overlay.dismiss();
+     }
+ 
+     private void cancelNotification() {
+         NotificationManager nm = getSystemService(NotificationManager.class);
+-        if (nm != null) {
+-            nm.cancel(NOTIFICATION_ID);
+-        }
++        if (nm != null) nm.cancel(NOTIFICATION_ID);
+     }
+ 
+     private String safeAddress(BluetoothDevice dev) {
+-        if (dev == null) {
+-            return null;
+-        }
+-        try {
+-            return EarbudsState.normalizeAddress(dev.getAddress());
+-        } catch (RuntimeException ignored) {
+-            return null;
+-        }
++        if (dev == null) return null;
++        try { return EarbudsState.normalizeAddress(dev.getAddress()); }
++        catch (RuntimeException ignored) { return null; }
+     }
+ 
+     private Notification buildNotification(boolean isScanning) {
+         NotificationManager nm = getSystemService(NotificationManager.class);
+         if (nm != null) {
+             NotificationChannel ch = new NotificationChannel(
+-                    CHANNEL_ID,
+-                    getString(R.string.notif_channel_name),
++                    CHANNEL_ID, getString(R.string.notif_channel_name),
+                     NotificationManager.IMPORTANCE_MIN);
+             ch.setDescription(getString(R.string.notif_channel_desc));
+             ch.setShowBadge(false);
+@@ -419,8 +443,7 @@ public final class EarbudsMonitorService extends Service
+         }
+         Intent open = new Intent(this, EarbudsSettingsActivity.class)
+                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+-        PendingIntent pi = PendingIntent.getActivity(
+-                this, 0, open, PendingIntent.FLAG_IMMUTABLE);
++        PendingIntent pi = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE);
+         return new Notification.Builder(this, CHANNEL_ID)
+                 .setSmallIcon(R.drawable.ic_earbuds)
+                 .setContentTitle(getString(R.string.notif_title))
+diff --git a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsState.java b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsState.java
+index acc8b3f..cf34873 100644
+--- a/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsState.java
++++ b/EarbudsPopup/src/org/lineageos/sagit/earbuds/EarbudsState.java
+@@ -173,6 +173,18 @@ public final class EarbudsState {
+                 lidOpen, lidCounter, rssi, pairingMode, bondedAddress, profileConnected);
+     }
+ 
++    public boolean sameBatteryDisplay(EarbudsState other) {
++        return other != null
++                && leftBattery == other.leftBattery
++                && rightBattery == other.rightBattery
++                && caseBattery == other.caseBattery
++                && singleBattery == other.singleBattery
++                && leftCharging == other.leftCharging
++                && rightCharging == other.rightCharging
++                && caseCharging == other.caseCharging
++                && singleCharging == other.singleCharging;
++    }
++
+     public boolean isSignificantBatteryChange(EarbudsState previous) {
+         if (previous == null) {
+             return true;
+@@ -227,15 +239,23 @@ public final class EarbudsState {
+         } else {
+             mergedName = !incoming.modelName.isEmpty() ? incoming.modelName : modelName;
+         }
+-        int mergedLeft = incoming.leftBattery >= 0 ? incoming.leftBattery : leftBattery;
+-        int mergedRight = incoming.rightBattery >= 0 ? incoming.rightBattery : rightBattery;
+-        int mergedCase = incoming.caseBattery >= 0 ? incoming.caseBattery : caseBattery;
+-        int mergedSingle = incoming.singleBattery >= 0 ? incoming.singleBattery : singleBattery;
+-        boolean mergedLeftChg = incoming.leftBattery >= 0 ? incoming.leftCharging : leftCharging;
+-        boolean mergedRightChg = incoming.rightBattery >= 0 ? incoming.rightCharging : rightCharging;
+-        boolean mergedCaseChg = incoming.caseBattery >= 0 ? incoming.caseCharging : caseCharging;
+-        boolean mergedSingleChg = incoming.singleBattery >= 0
+-                ? incoming.singleCharging : singleCharging;
++        // Protect 1%-granularity Classic BT / AAP battery slots from 10%-step BLE overwrites:
++        // when merging BLE into BLUETOOTH_CONNECTION, only fill < 0 (unknown) slots from BLE.
++        boolean protectExactSlots = (source == Source.BLUETOOTH_CONNECTION
++                && incoming.source == Source.BLE_ADVERTISEMENT);
++        boolean takeLeft = incoming.leftBattery >= 0 && (!protectExactSlots || leftBattery < 0);
++        boolean takeRight = incoming.rightBattery >= 0 && (!protectExactSlots || rightBattery < 0);
++        boolean takeCase = incoming.caseBattery >= 0 && (!protectExactSlots || caseBattery < 0);
++        boolean takeSingle = incoming.singleBattery >= 0
++                && (!protectExactSlots || singleBattery < 0);
++        int mergedLeft = takeLeft ? incoming.leftBattery : leftBattery;
++        int mergedRight = takeRight ? incoming.rightBattery : rightBattery;
++        int mergedCase = takeCase ? incoming.caseBattery : caseBattery;
++        int mergedSingle = takeSingle ? incoming.singleBattery : singleBattery;
++        boolean mergedLeftChg = takeLeft ? incoming.leftCharging : leftCharging;
++        boolean mergedRightChg = takeRight ? incoming.rightCharging : rightCharging;
++        boolean mergedCaseChg = takeCase ? incoming.caseCharging : caseCharging;
++        boolean mergedSingleChg = takeSingle ? incoming.singleCharging : singleCharging;
+         FormFactor mergedForm = (mergedLeft >= 0 || mergedRight >= 0 || mergedCase >= 0)
+                 ? FormFactor.TWS_BUDS : incoming.formFactor;
+         boolean mergedLidOpen = incoming.source == Source.BLE_ADVERTISEMENT
+
+base-commit: 393b24467d6f59b09c8c68d30fc84176fb784ddd
