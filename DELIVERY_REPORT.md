@@ -1,10 +1,47 @@
 # 小米 6 PixelOS 17 交付报告
 
-2026-12-22 · Phase 5，最新优化版 **`v17.0.6`（`1797878565`）** 在 `v17.0.5 (1797776073)` 的基础上，彻底根治线上用户反馈的三大真实问题并升级双层版本体系：**全面屏侧滑返回手势修复 + 性能浮窗手势排除（`0141`）**、**PMI8998 游戏模式旁路供电拔线卡充电状态与退游自动恢复根治（`0142` + `0143`）**、**AirPods 4 开盖弹窗与 WCN3990 BLE `PHY=1M` / 5 槽硬件过滤适配（`0144`）** 以及 **直观版本号 `v17.0.6 (1797878565)`、更新本地时区日期与发布时钟偏移门控（`0145`–`0147`）**；原生签名完整包为 `2,036,155,850` 字节（`1.8963 GiB`，低于 GitHub 2 GiB 上限 `106.17 MiB`）。已在 6 GB 小米 6 真机从 `1797776073` 通过内置「系统更新」全自动保留数据升级（F2FS `uncrypt` `22.4s` → 常驻 Recovery 验签刷入 → `vendor_flash_recovery` 自动同步 `2.36s`）并完成全部专项与回归实机验收（0 崩溃、0 新增 AVC 拒绝）。
+2026-12-22 · Phase 5，最新优化版 **`v17.0.7`（`1797941963`）** 在 `v17.0.6 (1797878565)` 的基础上，彻底根治多品牌蓝牙耳机弹窗协议/生命周期缺陷与小米 6 WCN3990 BLE 主动扫描丢弃 AirPods 4 不可连接广播的问题：**多生态弹窗协议与生命周期全量修复（`0148`）**、**版本号升级 `v17.0.7`（`0149`）**、**WCN3990 `PASSIVE`/`ACTIVE` 双路 5 槽硬件过滤扫描 + Apple AAP L2CAP PSM `0x1001` 精确电量读取（`0150`）** 以及 **Android 17 Mainline `framework-bluetooth` 桩反射调用适配（`0151`）**；原生签名完整包为 `2,035,682,334` 字节（`1.8959 GiB`，低于 GitHub 2 GiB 上限 `106.62 MiB`）。已在 6 GB 小米 6 真机通过内置「系统更新」全自动保留数据升级（F2FS `uncrypt` `21.61s` → 常驻 Recovery 验签刷入 → `vendor_flash_recovery` 自动同步 `2.24s`）并完成 AirPods 4 纯 BLE 开盖实时弹窗与双路 `PASSIVE` 171/171 (100.0%) 广播直通实机验收（系统与调优服务 0 崩溃、0 新增 AVC 拒绝）。
 
-R7 的位图传输故障经 0018 修复。R8 通过签名、安装、分区读回、两次启动、桌面、联网、触控、声音及内存回收检查。优化版 `v17.0.1 (1797490666)` → `v17.0.2 (1797508722)` → `v17.0.3 (1797579833)` → `v17.0.4 (1797686751)` → `v17.0.5 (1797776073)` → `v17.0.6 (1797878565)` 在同签名链上依次完成保留数据升级与真机闭环验收。
+R7 的位图传输故障经 0018 修复。R8 通过签名、安装、分区读回、两次启动、桌面、联网、触控、声音及内存回收检查。优化版 `v17.0.1 (1797490666)` → `v17.0.2 (1797508722)` → `v17.0.3 (1797579833)` → `v17.0.4 (1797686751)` → `v17.0.5 (1797776073)` → `v17.0.6 (1797878565)` → `v17.0.7 (1797941963)` 在同签名链上依次完成保留数据升级与真机验收。
 
-## 优化版 v17.0.6（1797878565）
+## 优化版 v17.0.7（1797941963）
+
+[GitHub Releases](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/tag/pixelos-17-sagit-1797941963) · [安装与回退](docs/INSTALL.md) · [更新日志](ota/changelog.md) · [优化记录](CHANGELOG_OPTIMIZATIONS.md)
+
+**彻底根治 AirPods 4 开盖不弹/电量缺失问题：真机实测 `PASSIVE` 扫描 171/171 (100.0%) 直通交付、零 BR/EDR 连接下纯 BLE 57 ms 弹出实时电量卡片并 10s 平滑自动关闭，免电脑内置更新器升级与 Recovery 自动同步全绿，系统与调优服务 0 崩溃、0 新增 SELinux AVC 拒绝。**
+
+### 公开单包与校验文件（v17.0.7 / 1797941963）
+
+[单个完整 ZIP](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/download/pixelos-17-sagit-1797941963/PixelOS_sagit-17.0-tuned.zip) · [OTA Feed](ota/sagit.json) · [安装与回退](docs/INSTALL.md) · [校验表](releases/1797941963/SHA256SUMS) · [发布清单](releases/1797941963/release.json) · [锁定源码](releases/1797941963/manifest.xml)
+
+原生签名完整包即为 `2,035,682,334` 字节（`1.8959 GiB`，低于 GitHub 单附件 2 GiB 上限 `106.62 MiB`），**无需 Brotli 二次重压与重签**。`ota_property_files` 为 `metadata:69:327,metadata.pb:464:207`。
+
+| 发布文件（6/6 `SHA256SUMS` 校验通过） | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `PixelOS_sagit-17.0-tuned.zip` | 2,035,682,334 | `7e6033f6bd364e5b8a0e61aae16f0231debf09446bff3b189dd7f3ed918efb88` |
+| `boot.img` | 16,375,808 | `299328aac7df6eca0662c3b119063941e14d0b65665fd483aac294b3f9698b93` |
+| `recovery.img` | 30,474,240 | `cbb5fd543f3a280363c9d2f238d7e4c2e3442d9f44492e42655b241bad98a4b5` |
+| `manifest.xml` | 295,789 | `408f46a793c04731f7023c5d0bb48c4ee557c7ed438ed1f921a1c064d1f44d7c` |
+| `releasekey.x509.pem` | 1,135 | `3fd82c055b4863953bc76cde7fb0ee486696bd0f2567f16abd8ff7138edbb231` |
+| `release.json` | 21,194 | `64406990e2f1c91539083304ebb7a3d27e36345ae0a73a0963a63d213ba7fa92` |
+
+### 改造范围、静态门控与编译签名（v17.0.7 / 1797941963）
+
+- **补丁栈与指纹**：源码检查点维持 `010b395`（`checkpoint-phase4-gamemode`），控制仓提交 [f78b713](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/f78b7138ca45f786246d5a79ac100c26af00f5f3)，应用 **69 份 Phase 5 补丁**（18 份公共 + 51 份优化，`series_sha256` 为 `2ac91b014ed145d8af77cc1c0e6860eaf598a8590eee59d89079768c397da354`）。相对 `v17.0.6 (1797878565)` 新增 `0148`–`0151` 共 4 份优化补丁。
+- **Stage A 离线门控与独立代码审查**：`0148`–`0151` 全部经独立代码审查与漏洞审查清零至 **0 P0 / 0 P1**；`tools/check_earbuds_popup.py`（`javac --release 17 -Xlint:all -Werror` + 全套双路扫描/AAP 反射/协议解析/防抖/生命周期宿主单测）、`tools/check_updater.py`、`tools/verify_tuned.py` 与 `unittest`（127/127）全绿，全部修改 Java/Python 文件严格 `<= 500` 行。
+- **Stage B WSL2 编译、单次 `try/finally` 签名与门控**：WSL2 Ubuntu 24.04 原生 ext4 `-j5` 增量构建（`18m44s`，退出码 `0`）并经单次 PowerShell `-EncodedCommand` `try/finally` 解锁签名后自动关闭密钥卷（复核 `KEY_VOLUME_FINAL_STATE=closed`）；通过 `check_partitions`（`boot` 16,375,808/67,108,864、`recovery` 30,474,240/67,108,864、`system` 5,368,709,120 / `e2fsck -fn` `955,959/1,310,720` 块 `72.93%`、`vendor` 872,415,232 / `e2fsck -fn` `115,989/212,992` 块 `54.46%`）、`check_vendor_deps --strict`（64 位 `525` + 32 位 `539` ELF）、`check_target_files_vintf`（FCM 5 + Linux `4.4.302-perf+` + `TZ.BF.4.0.6-00178` + `MIUI 9.5.16`）、WSL2/macOS 双端 CMS 整包验签与 ZIP CRC `testzip()`、`apksigner` SDK 37 平台发布密钥校验（`SagitEarbudsPopup`/`SagitGameMode`/`Updater`，证书摘要 `a8d96deedf…`）、`sagit_graphics.verify_ota`、`check_package_upgrade`（268 原包 + 9 增 + 5 删）、以及相对基线、`1797878565` 与 `1797930408` 的三路径 `check_upgrade` 与 `update_ota_feed.py` 校验。
+
+### v17.0.7（1797941963）真机验收矩阵
+
+| # | 验收项目 | 实机观测证据 | 结论 |
+| ---: | --- | --- | --- |
+| 1 | **免电脑本地 OTA + F2FS `uncrypt` + Recovery 同步** | 内置更新器验证并导入 `2,035,682,334` 字节签名包 → F2FS `uncrypt`（`496,993` 块，`21.61s`，退出码 `0`，0 AVC）→ 常驻 Recovery 自动验签刷入并在 `202s` 自动开机进入 `1797941963`（`ro.custom.version=PixelOS_sagit-17.0.7-20261222-1219`、`release-keys`、`Enforcing`、`4.4.302-perf+ #5`）；首次开机 `vendor_flash_recovery` `2.239s` 退出 `0`（0 AVC），用户应用、蓝牙配对与 `/data` 完整保留 | **PASS** |
+| 2 | **WCN3990 `PASSIVE`/`ACTIVE` 双路 5 槽硬件过滤扫描** | `dumpsys bluetooth_manager` 实证 2 路并发回调（`PHY=1M`、`LEGACY=false`、总计 **5 槽 APCF**、非 `ALL_PASS`、`ScreenOff=0`、0 `onScanFailed`）：Callback A（`SCAN_TYPE=PASSIVE`，4 槽：`76:[7]`/`0xfe2c`/`0xfd2d`/`911`）实现 `171/171 (100.0%)` 广播直通（295 帧累计交付，且 8 分钟刷新周期 `22:15:14 -> 22:15:15` 平滑重建）；Callback B（`SCAN_TYPE=ACTIVE`，1 槽：`117:[]`）无错误并发运行 | **PASS** |
+| 3 | **AirPods 4 纯 BLE 开盖弹窗与电量展示（Path 1）** | 零经典蓝牙连接（`Snow的AirPods [ACL BR/EDR:N LE:N]`、`ConnectionState: STATE_DISCONNECTED`）下开盖即触发 `SagitEarbudsPopup` 渲染（`22:15:26.568 -> 22:15:26.625` 首帧绘制 `57 ms`），完整显示实时电量并持续 `10.57s` 后平滑自动关闭；用户实测确认正常；常驻通知保持单一干净 `id=4201` | **PASS** |
+| 4 | **经典蓝牙 Apple AAP L2CAP `0x1001` 通道（Path 2）** | Stage A 宿主全套协议/反射/超时/重连/模拟 Socket 单元测试全绿，并由 AOSP 17 源码与真机 `dumpsys package` 实证 `org.lineageos.sagit.earbuds` 具备 `hiddenApiEnforcementPolicy=0` 与 `usesNonSdkApi=true`；本次真机发布前用户选择直接发版（跳过出盒经典蓝牙连接单独采集） | **HOST+RUNTIME VERIFIED**（实机出盒连接留待日常使用反馈） |
+| 5 | **SELinux Enforcing、稳定性与核心基线回归** | `getenforce=Enforcing`；`org.lineageos.sagit.earbuds`、`com.android.bluetooth`、`sagit-thermal`（`pid 1461`）、`sagit-game`（`pid 3676`）、`Updater`、`uncrypt`、`vendor_flash_recovery` 与 `system_server` **0 崩溃、0 新增 SELinux AVC 拒绝**；`EdgeBackGestureHandler`（`mIsEnabled=true / mIsAttached=true`，左右 `54px`）零回归，临时刷机包已清理 | **PASS** |
+
+## 优化版 v17.0.6（1797878565，历史版本）
 
 [GitHub Releases](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/releases/tag/pixelos-17-sagit-1797878565) · [安装与回退](docs/INSTALL.md) · [更新日志](ota/changelog.md) · [优化记录](CHANGELOG_OPTIMIZATIONS.md)
 

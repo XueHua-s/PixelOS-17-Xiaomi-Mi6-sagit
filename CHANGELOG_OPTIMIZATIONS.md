@@ -1,6 +1,6 @@
 # PixelOS 17 · 小米 6 优化记录
 
-设备为 sagit，MSM8998、Adreno 540、6 GB RAM。macOS 检查覆盖源代码与宿主模拟。2026-12-17 至 2026-12-22 在 WSL2 陆续完成 R8 验收、优化版 `v17.0.1 (1797490666)`、`v17.0.2 (1797508722)`、`v17.0.3 (1797579833)`、`v17.0.4 (1797686751)`、`v17.0.5 (1797776073)` 以及最新线上问题根治版 [`v17.0.6 (1797878565)`](DELIVERY_REPORT.md#优化版-v17061797878565) 构建签名。`v17.0.6` 已在小米 6 真机通过免电脑内置「系统更新」全自动保留数据升级（含 F2FS `uncrypt`、常驻 Recovery 验签刷入与首次开机自动同步 Recovery）并完成全项验收。不同阶段应整套取用同名标签，并使用同一批 Phase 5 兼容修复。
+设备为 sagit，MSM8998、Adreno 540、6 GB RAM。macOS 检查覆盖源代码与宿主模拟。2026-12-17 至 2026-12-22 在 WSL2 陆续完成 R8 验收、优化版 `v17.0.1 (1797490666)`、`v17.0.2 (1797508722)`、`v17.0.3 (1797579833)`、`v17.0.4 (1797686751)`、`v17.0.5 (1797776073)`、`v17.0.6 (1797878565)` 以及最新蓝牙耳机弹窗双路扫描与协议升级版 [`v17.0.7 (1797941963)`](DELIVERY_REPORT.md#优化版-v17071797941963) 构建签名。`v17.0.7` 已在小米 6 真机通过免电脑内置「系统更新」全自动保留数据升级（含 F2FS `uncrypt`、常驻 Recovery 验签刷入与首次开机自动同步 Recovery）并完成 AirPods 4 纯 BLE 开盖实时弹窗验收。不同阶段应整套取用同名标签，并使用同一批 Phase 5 兼容修复。
 
 | 检查点 | 分支 | 新增内容 |
 | --- | --- | --- |
@@ -73,6 +73,19 @@
 - top-app 可用 0–7，后台组、system-background 和 restricted 与小核掩码取交集。GMS 在这些组内时随组限制，前台、导航和通话等不强迁。共享小核时钟无法给单一后台任务硬锁低频。用户态保留原始值和过渡状态，退出时尊重其他控制者的后续更改。
 - 可选免打扰默认关闭。开启后抑制普通应用提示音、振动与悬浮横幅，保留来电、闹钟、系统、紧急、全屏与前台服务类通知。保持用户原有全局勿扰设置。Wi-Fi 低延迟由系统请求并归因给游戏 UID，实际效果受驱动与系统策略影响。
 - 识别后台 dexopt、Play 服务和商店的部分更新维护 Job。保留前台服务及更高偏好、用户发起和加急任务。组件名混淆或由其他调度器启动的更新可能不受此规则影响。退出后由原调度器重新评估，不停用 Play 服务或推送通道。
+
+### 优化版 v17.0.7（1797941963）：多品牌蓝牙耳机弹窗架构修复、WCN3990 PASSIVE/ACTIVE 双路扫描与 Apple AAP L2CAP 电量读取
+
+控制仓 [f78b713](https://github.com/XueHua-s/PixelOS-17-Xiaomi-Mi6-sagit/commit/f78b7138ca45f786246d5a79ac100c26af00f5f3) 在 `v17.0.6 (1797878565)` 基础上新增 4 份优化补丁（`0148`–`0151`，合计 **69 份 Phase 5 补丁**：18 份公共 + 51 份优化，`series_sha256` 为 `2ac91b014ed145d8af77cc1c0e6860eaf598a8590eee59d89079768c397da354`）：
+
+1. **多品牌蓝牙耳机弹窗协议、防抖与生命周期重构（`0148`）**：
+   - 新增标准 `BleAdRecordWalker` 解析全量 AD 字段（修正多品牌厂商段与服务数据段截取边界），拆分 `EarbudsBondResolver` 与 `EarbudsConnectionMatcher` 精确关联已配对设备名与 A2DP/HFP 连接态。
+   - 修复弹窗按钮 CTA 状态、防抖状态机（`PopupDebounceTracker`）、可见窗口原位刷新与生命周期清理，覆盖 Apple / Samsung / Google Fast Pair / Xiaomi / 常见国产品牌协议，配套 Java 17 宿主协议与生命周期单元测试集（`tools/earbuds_host_tests.py` / `tools/earbuds_lifecycle_tests.py`）。
+2. **版本标识推进至 `v17.0.7`（`0149`）**：
+   - 将 `lineage_sagit.mk` 中 `CUSTOM_PLATFORM_VERSION` 递增至 `17.0.7`（保持 `ro.build.date.utc` 单调递增作为机器 OTA 比较基准），关于手机与系统更新界面统一展示 `v17.0.7 (1797941963)`。
+3. **WCN3990 `PASSIVE`/`ACTIVE` 双路 5 槽扫描与 Apple AAP L2CAP 精确电量读取（`0150` + `0151`）**：
+   - 针对小米 6 WCN3990 芯片在 `SCAN_TYPE_ACTIVE` 下对 AirPods 4 不可连接 Continuity `0x07` 广播产生高丢包的实机根因，在 `EarbudsBleScanner` 拆分为 **Callback A（`SCAN_TYPE_PASSIVE`，4 条硬件 APCF 过滤：Apple `0x004C/[0x07]`、Fast Pair `0xFE2C`、Mi Pair `0xFD2D`、Xiaomi `0x038F`）** 与 **Callback B（`SCAN_TYPE_ACTIVE`，1 条硬件 APCF 过滤：Samsung `0x0075`）** 并发运行，总计严守 5 槽硬件过滤预算（`PHY_LE_1M`、`LEGACY=false`、非 `ALL_PASS`、`ScreenOff=0`），真机实测 `PASSIVE` 扫描达到 `171/171 (100.0%)` 广播直通，AirPods 4 开盖 57 ms 即刻弹出电量卡片。
+   - 新增 `AppleAapBatteryClient` + `AppleAapPacketParser` 在经典蓝牙连接 Apple 耳机后异步查询 AAP L2CAP（PSM `0x1001`）1% 精度 L/R/Case 电量与充电状态（带 `450 ms` 预展示宽限窗、连接前硬件 watchdog 超时与 `finally` 确定性关口）；`0151` 通过反射调用 `BluetoothDevice.createL2capSocket` / `createInsecureL2capSocket` 适配 Android 17 `com.android.bt` Mainline 模块编译桩（利用平台签名特权应用 `hiddenApiEnforcementPolicy=0` 与 `usesNonSdkApi=true`，无需改动 APEX 或 SEPolicy）。
 
 ### 优化版 v17.0.6（1797878565）：侧滑返回手势、PMI8998 游戏旁路反充根治、AirPods 4 BLE 弹窗与双层版本号
 
